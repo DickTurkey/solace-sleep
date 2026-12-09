@@ -17,16 +17,16 @@ import { OvernightSimulator } from './simulator.js';
 import { BiometricWaveChart, drawHypnogram } from './charts.js';
 
 const REMOTE_SLOTS = [
-  // Fireplace (Heat-only button — flames stay on)
-  { key: 'fireplace_heat_on', label: 'Fireplace Heat On', group: 'fireplace', hint: 'Press the Heat-only button on your fireplace remote' },
-  { key: 'fireplace_heat_off', label: 'Fireplace Heat Off', group: 'fireplace', hint: 'Press Heat Off (or Heat toggle) on your fireplace remote' },
-  // Wall Mini-Split AC
-  { key: 'ac_winter_hold', label: 'Wall AC Winter Hold (~65°F)', group: 'ac', hint: 'Set remote to Heat @ 64-66°F (holds cozy temp with cracked window!), then press once' },
-  { key: 'ac_sleep_cool', label: 'Wall AC Sleep Cool', group: 'ac', hint: 'Set remote to Cool + your ideal summer night temp, then press once' },
-  { key: 'ac_step_up', label: 'Wall AC Warmer (Cold Guard)', group: 'ac', hint: 'Set remote 3-4° warmer for 4 AM comfort, then press once' },
-  { key: 'ac_off', label: 'Wall AC Off', group: 'ac', hint: 'Press Power Off on your Wall AC remote' },
-  { key: 'ac_heat_on', label: 'Wall AC Heat Boost', group: 'ac', hint: 'Set remote to Heat mode (70-72°F), then press once' },
-  { key: 'ac_display_off', label: 'Wall AC Front LED Off', group: 'ac', hint: 'Press the Display / LED button on your Wall AC remote' },
+  // Essential 4 One-Time Pairing Buttons (shown upfront!)
+  { key: 'fireplace_heat_on', label: 'Fireplace Heat On', group: 'fireplace', essential: true, hint: 'Press the Heat-only button once (used for automatic Cold Rescue & morning warm-up)' },
+  { key: 'fireplace_heat_off', label: 'Fireplace Heat Off', group: 'fireplace', essential: true, hint: 'Press Heat Off once (Solace turns heat back off automatically so you never overheat)' },
+  { key: 'ac_winter_hold', label: 'Wall AC Night Hold (~65°F)', group: 'fireplace', essential: true, hint: 'Set AC remote to Heat @ 64-66°F (or your winter night temp) and press once' },
+  { key: 'ac_off', label: 'Wall AC Off', group: 'fireplace', essential: true, hint: 'Press Power Off on your Wall AC remote once' },
+  // Optional Extra Wall AC Buttons (tucked cleanly inside expandable drawer)
+  { key: 'ac_sleep_cool', label: 'Wall AC Summer Cool', group: 'ac', hint: 'Set remote to Cool + your summer night temp, then press once' },
+  { key: 'ac_step_up', label: 'Wall AC Warmer (Summer Cold Rescue)', group: 'ac', hint: 'Set remote 3-4° warmer for summer 4 AM comfort, then press once' },
+  { key: 'ac_heat_on', label: 'Wall AC Heat Boost', group: 'ac', hint: 'Set remote to Heat @ 70-72°F for extra-fast morning warm-up, then press once' },
+  { key: 'ac_display_off', label: 'Wall AC Front LED Off', group: 'ac', hint: 'Press Display / LED off on your Wall AC remote' },
   // Future Water-Cooled Mattress Pad
   { key: 'bed_pad_power', label: 'Bed Pad Power Toggle', group: 'bed_pad', hint: 'Press Power on your water cooling pad remote' },
   { key: 'bed_pad_low', label: 'Bed Pad Low Cool', group: 'bed_pad', hint: 'Press Low / Gentle cooling speed' },
@@ -684,20 +684,21 @@ class SolaceApp {
     };
     Object.values(groups).forEach((el) => { if (el) el.innerHTML = ''; });
 
-    let learnedCount = 0;
+    let essentialLearned = 0;
+    const essentialTotal = REMOTE_SLOTS.filter((s) => s.essential).length;
     REMOTE_SLOTS.forEach((slot) => {
       const isLearned = this.learnedCodes.has(slot.key);
-      if (isLearned) learnedCount++;
+      if (isLearned && slot.essential) essentialLearned++;
       const card = document.createElement('div');
       card.className = 'remote-slot' + (isLearned ? ' learned' : '');
       card.innerHTML = `
         <div class="remote-slot-top">
           <span class="remote-slot-name">${slot.label}</span>
-          <span class="badge ${isLearned ? 'teal' : ''}">${isLearned ? 'Saved' : 'Not Set'}</span>
+          <span class="badge ${isLearned ? 'teal' : ''}">${isLearned ? 'Paired' : 'Not Paired'}</span>
         </div>
         <div class="control-help">${slot.hint}</div>
         <div class="remote-slot-actions">
-          <button class="btn btn-sm btn-primary" data-learn="${slot.key}">Learn Button</button>
+          <button class="btn btn-sm btn-primary" data-learn="${slot.key}">Pair Button</button>
           <button class="btn btn-sm" data-test-ir="${slot.key}">Test</button>
         </div>
       `;
@@ -706,7 +707,7 @@ class SolaceApp {
       groups[slot.group]?.appendChild(card);
     });
 
-    $('learnedCountBadge').textContent = `${learnedCount} / ${REMOTE_SLOTS.length} learned`;
+    $('learnedCountBadge').textContent = `${essentialLearned} / ${essentialTotal} essential paired`;
   }
 
   async _learnRemoteSlot(slot) {
