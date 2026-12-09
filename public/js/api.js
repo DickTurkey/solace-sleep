@@ -24,22 +24,22 @@ export const DEFAULT_SETTINGS = {
   onsetFadeOutSec: 45,
   onsetFallbackTimerMin: 35,
 
-  // Deep Sleep Pink Noise Bursts (Stage 3 — Ngo et al. 2013 Neuron)
+  // Deep Sleep Pink Noise Bursts (Stage 3 — Ngo et al. 2013 Neuron / 2015 J Neurosci PMC4412888)
   deepPinkEnabled: true,
   burstMode: 'fixed', // 'fixed' | 'breath'
-  fixedRateHz: 0.8,
+  fixedRateHz: 0.93, // Exact 1.075 s 2-click ISI + 2.5 s refractory rest (Ngo 2015)
   burstVolumePct: 18,
   burstDurationMs: 50,
   keepAliveLevel: 6,
   btLatencyMs: 200,
   stableMinutesRequired: 8,
-  activeWindowHours: 4.0,
+  activeWindowHours: 3.5, // Exact first 210 min (3.5h) SWS window — zero second-half REM overlap!
   maxBreathRate: 15.5,
   hrJumpStopBpm: 8,
   movementCutoffPct: 18,
   cooldownSec: 25,
 
-  // Bedside LIFX Lighting (Zero-Blue Sunset & Exponential Sunrise)
+  // Bedside LIFX Lighting (Zero-Blue Sunset & Exponential Sunrise — Brown 2022; Hilditch 2022)
   lightEnabled: true,
   sunsetDurationMin: 25,
   sunsetStartWarmthK: 2600,
@@ -49,11 +49,11 @@ export const DEFAULT_SETTINGS = {
   sunriseDurationMin: 30,
   sunriseStartPct: 1,
   sunriseMaxPct: 85,
-  sunriseEndWarmthK: 5500,
+  sunriseEndWarmthK: 6000, // Blue-enriched morning daylight cuts sleep inertia (Hilditch 2022)
 
-  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost)
+  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost — Campanella 2024; Moyen 2024)
   heatEnabled: true,
-  heatLeadTimeMin: 20,
+  heatLeadTimeMin: 30,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
   heatAutoOffAfterWakeMin: 30,
   heatAcBoostShutoffMin: 15,
