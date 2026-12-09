@@ -565,6 +565,23 @@ class SolaceBedroomHub:
                 results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off"))
             return {"ok": any(r.get("ok") for r in results), "results": results}
 
+        if command_type == "cold_rescue_heat":
+            # Automatic armband-triggered heat pulse when sleeper shows cold stress!
+            pulse_min = max(3, min(30, int(payload.get("pulseMin", 12))))
+            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
+            if not res.get("ok"):
+                res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on")
+
+            async def _auto_off_rescue():
+                await asyncio.sleep(pulse_min * 60)
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+
+            asyncio.create_task(_auto_off_rescue())
+            return {"ok": res.get("ok", False), "pulseMin": pulse_min}
+
+        if command_type == "cold_rescue_heat_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+
         if command_type == "bed_pad_precool":
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_high")
 
