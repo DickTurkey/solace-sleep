@@ -51,6 +51,7 @@ export class SolaceAudioEngine {
 
     // Master safety chain & buses
     this.masterIn = null;
+    this.masterHpf = null;
     this.onsetGain = null;
     this.burstGain = null;
     this.keepAliveGain = null;
@@ -88,6 +89,11 @@ export class SolaceAudioEngine {
 
   setOutputDevice(device) {
     this.outputDevice = device === 'headphones' ? 'headphones' : 'bose_speaker';
+    if (this.masterHpf && this.ctx) {
+      // Headphones pass full true 25-50 Hz cat purr sub-bass (18 Hz HPF); Bose speaker uses 40 Hz HPF for clean port control
+      const cutoff = this.outputDevice === 'headphones' ? 18 : 40;
+      this.masterHpf.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.05);
+    }
   }
 
   async loadCustomAudioFile(file) {
@@ -112,8 +118,9 @@ export class SolaceAudioEngine {
 
       const hpf = this.ctx.createBiquadFilter();
       hpf.type = 'highpass';
-      hpf.frequency.value = 45;
+      hpf.frequency.value = this.outputDevice === 'headphones' ? 18 : 40;
       hpf.Q.value = 0.7;
+      this.masterHpf = hpf;
 
       const calmDip = this.ctx.createBiquadFilter();
       calmDip.type = 'peaking';
@@ -485,6 +492,150 @@ export class SolaceAudioEngine {
       src.connect(this.onsetGain);
       src.start(now);
       this.onsetNodes = [src];
+    } else if (mode === 'cat_purr') {
+      // Exact scientific multi-Hz domestic cat purr synthesis (Herbst et al. 2023 Current Biology,
+      // Remmers & Gautier 1972/1988, von Muggenthaler 2001):
+      //  - Core fundamental: 25.5 Hz (shifts subtly ~25.0 Hz inhale -> ~27.5 Hz exhale)
+      //  - Vagal tactile sweet spot: 40.0 Hz sub-resonance
+      //  - Harmonic overtones: 51.0 Hz (2f0), 76.5 Hz (3f0), 102.0 Hz (4f0) shaped through warm 170 Hz chest-cavity filter
+      //  - Organic vocal-fold rumble: brown/pink airflow amplitude-modulated at 26.0 Hz across continuous dual-phase inhale/exhale
+      const isHeadphones = this.outputDevice === 'headphones';
+      const purrBus = this.ctx.createGain();
+      purrBus.gain.value = 0.72;
+
+      const chestLpf = this.ctx.createBiquadFilter();
+      chestLpf.type = 'lowpass';
+      chestLpf.frequency.value = isHeadphones ? 175 : 210;
+      chestLpf.Q.value = 0.75;
+
+      purrBus.connect(chestLpf);
+      chestLpf.connect(this.onsetGain);
+
+      const created = [purrBus, chestLpf];
+
+      // Multi-Hz harmonic stack (fundamental 25.5 Hz + 40 Hz vagal sweet spot + 51 / 76.5 / 102 Hz warm harmonics)
+      const partials = [
+        { hz: 25.5, gain: isHeadphones ? 0.52 : 0.28, type: 'sine', shiftHz: 2.2 },
+        { hz: 40.0, gain: isHeadphones ? 0.34 : 0.38, type: 'sine', shiftHz: 1.4 },
+        { hz: 51.0, gain: 0.36, type: 'sine', shiftHz: 4.4 },
+        { hz: 76.5, gain: 0.16, type: 'triangle', shiftHz: 6.6 },
+        { hz: 102.0, gain: 0.08, type: 'sine', shiftHz: 8.8 },
+      ];
+
+      // Subtle 26 Hz laryngeal flutter modulator applied across the warm rumble
+      const flutterLfo = this.ctx.createOscillator();
+      flutterLfo.type = 'sine';
+      flutterLfo.frequency.value = 26.0;
+      const flutterDepth = this.ctx.createGain();
+      flutterDepth.gain.value = 0.22;
+      flutterLfo.connect(flutterDepth);
+      flutterLfo.start(now);
+      created.push(flutterLfo, flutterDepth);
+
+      const harmonicEnv = this.ctx.createGain();
+      harmonicEnv.gain.value = 0.72;
+      flutterDepth.connect(harmonicEnv.gain);
+      harmonicEnv.connect(purrBus);
+      created.push(harmonicEnv);
+
+      const partialOscs = [];
+      partials.forEach((p, idx) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = p.type;
+        osc.frequency.setValueAtTime(p.hz, now);
+        const g = this.ctx.createGain();
+        g.gain.value = p.gain;
+
+        // In headphones mode, add ultra-gentle warm stereo chest envelopment on the 25.5 Hz & 51 Hz fundamentals
+        if (isHeadphones && (idx === 0 || idx === 2) && typeof this.ctx.createChannelMerger === 'function') {
+          const oscR = this.ctx.createOscillator();
+          oscR.type = p.type;
+          oscR.frequency.setValueAtTime(p.hz + 0.6, now); // Soft 0.6 Hz warm breathing phase drift between ears
+          const merger = this.ctx.createChannelMerger(2);
+          osc.connect(merger, 0, 0);
+          oscR.connect(merger, 0, 1);
+          merger.connect(g);
+          oscR.start(now);
+          partialOscs.push({ osc: oscR, baseHz: p.hz + 0.6, shiftHz: p.shiftHz });
+          created.push(oscR, merger);
+        } else {
+          osc.connect(g);
+        }
+        g.connect(harmonicEnv);
+        osc.start(now);
+        partialOscs.push({ osc, baseHz: p.hz, shiftHz: p.shiftHz });
+        created.push(osc, g);
+      });
+
+      // Organic soft breath-airflow texture modulated at 26 Hz (so it sounds like a living cat, not a test tone!)
+      const airSrc = this.ctx.createBufferSource();
+      airSrc.buffer = this.brownBuffer;
+      airSrc.loop = true;
+      const airBp = this.ctx.createBiquadFilter();
+      airBp.type = 'bandpass';
+      airBp.frequency.value = 95;
+      airBp.Q.value = 0.9;
+      const airGain = this.ctx.createGain();
+      airGain.gain.value = 0.28;
+      const airModDepth = this.ctx.createGain();
+      airModDepth.gain.value = 0.16;
+      flutterLfo.connect(airModDepth);
+      airModDepth.connect(airGain.gain);
+
+      airSrc.connect(airBp);
+      airBp.connect(airGain);
+      airGain.connect(purrBus);
+      airSrc.start(now);
+      created.push(airSrc, airBp, airGain, airModDepth);
+
+      this.onsetNodes = created;
+
+      // Dual-phase continuous inhale/exhale cat-purr breathing cycle (starts natural ~3.4 s cycle, glides gently to deep slow breathing)
+      let cycleElapsed = 0;
+      let lastTick = performance.now();
+      const tick = () => {
+        if (this.onsetModeRunning !== 'cat_purr' || !this.ctx) return;
+        const tNow = performance.now();
+        const dt = Math.min(0.15, (tNow - lastTick) / 1000);
+        lastTick = tNow;
+
+        // Glides from natural sleeping cat breath (~3.8s cycle) down toward deeper calming 6.5s cycle over 12 min
+        const relaxFrac = Math.min(1, (tNow - this.onsetStartedAt) / 720000);
+        const total = 3.8 + 2.7 * relaxFrac;
+        const inDur = total * 0.44;
+        const outDur = total - inDur;
+
+        cycleElapsed = (cycleElapsed + dt) % total;
+        let breathWave;
+        let isExhale = false;
+        if (cycleElapsed < inDur) {
+          // Smooth inhale swell
+          const u = cycleElapsed / inDur;
+          breathWave = Math.sin(u * Math.PI);
+        } else {
+          // Continuous exhale purr (slightly deeper, slightly higher fundamental per Remmers & Gautier)
+          isExhale = true;
+          const u = (cycleElapsed - inDur) / outDur;
+          breathWave = Math.sin(u * Math.PI) * 0.92;
+        }
+        this.currentBreathPhase = breathWave;
+
+        const ct = this.ctx.currentTime;
+        // Continuous dual-phase amplitude dip only briefly (~25%) at the turnaround between inhale & exhale
+        const envVol = 0.42 + 0.56 * breathWave;
+        purrBus.gain.setTargetAtTime(envVol, ct, 0.08);
+        chestLpf.frequency.setTargetAtTime((isHeadphones ? 145 : 180) + breathWave * 70, ct, 0.1);
+
+        // Authentic subtle pitch shift between inhale & mid-exhale (+2 Hz on fundamental)
+        const pitchShiftFactor = isExhale ? breathWave : 0.15 * breathWave;
+        partialOscs.forEach((p) => {
+          p.osc.frequency.setTargetAtTime(p.baseHz + p.shiftHz * pitchShiftFactor, ct, 0.12);
+        });
+        flutterLfo.frequency.setTargetAtTime(25.2 + 2.4 * pitchShiftFactor, ct, 0.12);
+
+        this.onsetWaveRaf = requestAnimationFrame(tick);
+      };
+      this.onsetWaveRaf = requestAnimationFrame(tick);
     } else if (mode === 'breathing_ocean') {
       const pinkSrc = this.ctx.createBufferSource();
       pinkSrc.buffer = this.pinkBuffer;
