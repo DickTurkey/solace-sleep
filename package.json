@@ -1,0 +1,17 @@
+{
+  "name": "solace-sleep",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Solace — Tranquil science-backed sleep optimization web app, Cloudflare Worker API, and local Bedroom Hub for iOS, Mac, Android, and Windows PC.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply solace-sleep-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply solace-sleep-db --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  }
+}
