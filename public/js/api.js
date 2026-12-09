@@ -1,0 +1,337 @@
+/**
+ * api.js — Cloud Account Sync (Cloudflare Worker + D1) + Local Bedroom Hub Bridge.
+ *
+ * Works seamlessly in two modes:
+ * 1. Signed-in Cloud Account: syncs settings, remote codes, sleep logs, and live
+ *    Bedroom Hub commands across iPhone, Android, Mac, and Windows PC.
+ * 2. Guest / Offline Mode: stores everything safely in localStorage so Devin can
+ *    try the entire app immediately without even creating an account first.
+ */
+
+export const DEFAULT_SETTINGS = {
+  bedtime: '22:30',
+  wakeWindowStart: '06:15',
+  wakeWindowEnd: '06:45',
+  smartLightSleepWake: true,
+
+  // Falling Asleep Audio (Stage 1)
+  audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
+  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
+  onsetVolumePct: 40,
+  onsetBreathInSec: 4.0,
+  onsetBreathOutSec: 6.0,
+  onsetAdaptivePace: true,
+  onsetFadeOutSec: 45,
+  onsetFallbackTimerMin: 35,
+
+  // Deep Sleep Pink Noise Bursts (Stage 3 — Ngo et al. 2013 Neuron)
+  deepPinkEnabled: true,
+  burstMode: 'fixed', // 'fixed' | 'breath'
+  fixedRateHz: 0.8,
+  burstVolumePct: 18,
+  burstDurationMs: 50,
+  keepAliveLevel: 6,
+  btLatencyMs: 200,
+  stableMinutesRequired: 8,
+  activeWindowHours: 4.0,
+  maxBreathRate: 15.5,
+  hrJumpStopBpm: 8,
+  movementCutoffPct: 18,
+  cooldownSec: 25,
+
+  // Bedside LIFX Lighting (Zero-Blue Sunset & Exponential Sunrise)
+  lightEnabled: true,
+  sunsetDurationMin: 25,
+  sunsetStartWarmthK: 2600,
+  sunsetEndZeroBlueRed: true,
+  sunsetAutoOffOnSleep: true,
+  sunriseEnabled: true,
+  sunriseDurationMin: 30,
+  sunriseStartPct: 1,
+  sunriseMaxPct: 85,
+  sunriseEndWarmthK: 5500,
+
+  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost)
+  heatEnabled: true,
+  heatLeadTimeMin: 20,
+  heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
+  heatAutoOffAfterWakeMin: 30,
+  heatAcBoostShutoffMin: 15,
+
+  // Wall-Mounted AC Nighttime Cooling / Winter Cracked-Window Heat Hold
+  acEnabled: true,
+  acSeasonMode: 'winter_heat_hold', // 'summer_cool' | 'winter_heat_hold'
+  acCoolOnSleep: true,
+  acDisplayLightOff: true,
+  acColdGuardEnabled: true,
+  acColdGuardAction: 'step_up', // 'step_up' | 'turn_off'
+  acColdGuardAfterHours: 4.5,
+  acColdGuardOnRestless: true,
+
+  // Future Water-Cooled Bed Pad (HydroSnooze or any IR water mattress cooler)
+  bedPadEnabled: false,
+  bedPadModel: 'HydroSnooze (Closed-Loop Water Pad)',
+  bedPadPreCoolEnabled: true,
+  bedPadPreCoolBeforeMin: 20,
+  bedPadDeepLevel: 'medium', // 'low' | 'medium' | 'high'
+  bedPadAutoOffBeforeWakeMin: 45,
+
+  // Gentle Morning Chime Backup
+  wakeChimeEnabled: true,
+  wakeChimeVolumePct: 32,
+
+  // Local Bedroom Hub URL (instant LAN control when on Surface Pro / Mac)
+  localHubUrl: 'http://localhost:8765',
+};
+
+const LS_SETTINGS = 'solace_settings_v2';
+const LS_SESSIONS = 'solace_sessions_v2';
+const LS_IR_CODES = 'solace_ir_codes_v2';
+
+export class SolaceApi {
+  constructor() {
+    this.user = null;
+    this.cloudAvailable = false;
+    this.localHubReachable = false;
+    this.localHubStatus = null;
+  }
+
+  async _fetchJson(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  async init() {
+    try {
+      const health = await this._fetchJson('/api/health');
+      this.cloudAvailable = !!health.dbReady;
+    } catch {
+      this.cloudAvailable = false;
+    }
+
+    if (this.cloudAvailable) {
+      try {
+        const me = await this._fetchJson('/api/auth/me');
+        this.user = me.user || null;
+        if (this.user && me.settings) {
+          this.saveLocalSettings(me.settings);
+          return { user: this.user, settings: { ...DEFAULT_SETTINGS, ...me.settings } };
+        }
+      } catch {
+        this.user = null;
+      }
+    }
+
+    return { user: null, settings: this.loadLocalSettings() };
+  }
+
+  loadLocalSettings() {
+    try {
+      const raw = localStorage.getItem(LS_SETTINGS);
+      return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  saveLocalSettings(settings) {
+    try {
+      localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
+    } catch {}
+  }
+
+  async saveSettings(settings) {
+    const merged = { ...DEFAULT_SETTINGS, ...settings };
+    this.saveLocalSettings(merged);
+    if (this.cloudAvailable && this.user) {
+      try {
+        await this._fetchJson('/api/settings', {
+          method: 'PUT',
+          body: JSON.stringify({ settings: merged }),
+        });
+      } catch (e) {
+        console.warn('Cloud settings sync skipped:', e.message);
+      }
+    }
+    // Also push straight to local Bedroom Hub if reachable
+    this._pushSettingsToLocalHub(merged).catch(() => {});
+    return merged;
+  }
+
+  async signup(email, password, displayName) {
+    const data = await this._fetchJson('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, displayName }),
+    });
+    this.user = data.user;
+    // Push any local settings customized before signup
+    const local = this.loadLocalSettings();
+    await this.saveSettings(local);
+    return { user: this.user, settings: local };
+  }
+
+  async login(email, password) {
+    const data = await this._fetchJson('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    this.user = data.user;
+    const merged = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+    this.saveLocalSettings(merged);
+    return { user: this.user, settings: merged };
+  }
+
+  async logout() {
+    try {
+      await this._fetchJson('/api/auth/logout', { method: 'POST' });
+    } catch {}
+    this.user = null;
+  }
+
+  async rotateHubToken() {
+    const data = await this._fetchJson('/api/auth/rotate-hub-token', { method: 'POST' });
+    if (this.user) this.user.hubToken = data.hubToken;
+    return data.hubToken;
+  }
+
+  // ---- SLEEP SESSIONS ----
+  loadLocalSessions() {
+    try {
+      return JSON.parse(localStorage.getItem(LS_SESSIONS) || '[]');
+    } catch {
+      return [];
+    }
+  }
+
+  async getSessions() {
+    if (this.cloudAvailable && this.user) {
+      try {
+        const data = await this._fetchJson('/api/sessions');
+        const list = data.sessions || [];
+        localStorage.setItem(LS_SESSIONS, JSON.stringify(list));
+        return list;
+      } catch {}
+    }
+    return this.loadLocalSessions();
+  }
+
+  async saveSession(session) {
+    const list = this.loadLocalSessions().filter((s) => s.id !== session.id);
+    list.unshift(session);
+    localStorage.setItem(LS_SESSIONS, JSON.stringify(list.slice(0, 30)));
+    if (this.cloudAvailable && this.user) {
+      try {
+        await this._fetchJson('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify(session),
+        });
+      } catch (e) {
+        console.warn('Cloud session save skipped:', e.message);
+      }
+    }
+    return list;
+  }
+
+  async deleteSession(id) {
+    const list = this.loadLocalSessions().filter((s) => s.id !== id);
+    localStorage.setItem(LS_SESSIONS, JSON.stringify(list));
+    if (this.cloudAvailable && this.user) {
+      try {
+        await this._fetchJson(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch {}
+    }
+    return list;
+  }
+
+  // ---- LEARNED REMOTE BUTTONS ----
+  async getIrCodes() {
+    if (this.cloudAvailable && this.user) {
+      try {
+        const data = await this._fetchJson('/api/ir-codes');
+        localStorage.setItem(LS_IR_CODES, JSON.stringify(data.codes || []));
+        return data.codes || [];
+      } catch {}
+    }
+    try {
+      return JSON.parse(localStorage.getItem(LS_IR_CODES) || '[]');
+    } catch {
+      return [];
+    }
+  }
+
+  // ---- BEDROOM HUB (Direct Local LAN or Cloud Relay) ----
+  async checkLocalHub(localHubUrl) {
+    if (!localHubUrl) return null;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 1600);
+      const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/status`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        this.localHubReachable = true;
+        this.localHubStatus = data;
+        return data;
+      }
+    } catch {}
+    this.localHubReachable = false;
+    return null;
+  }
+
+  async _pushSettingsToLocalHub(settings) {
+    if (!this.localHubReachable || !settings.localHubUrl) return;
+    await fetch(`${settings.localHubUrl.replace(/\/$/, '')}/settings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    });
+  }
+
+  async getHubStatus(localHubUrl) {
+    const local = await this.checkLocalHub(localHubUrl);
+    if (local) {
+      return { online: true, mode: 'local', status: local, recentCommands: [] };
+    }
+    if (this.cloudAvailable && this.user) {
+      try {
+        const cloud = await this._fetchJson('/api/hub/status');
+        return { ...cloud, mode: 'cloud' };
+      } catch {}
+    }
+    return { online: false, mode: 'none', status: null, recentCommands: [] };
+  }
+
+  async sendHubCommand(commandType, payload = {}, localHubUrl = '') {
+    // 1. Try direct zero-latency local Bedroom Hub first (when on Surface Pro / Mac)
+    if (this.localHubReachable && localHubUrl) {
+      try {
+        const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/command`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ commandType, payload }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return { via: 'local', ...data };
+      } catch {}
+    }
+
+    // 2. Fallback to Cloud Command Queue (works from iPhone / Android / anywhere!)
+    if (this.cloudAvailable && this.user) {
+      const data = await this._fetchJson('/api/hub/command', {
+        method: 'POST',
+        body: JSON.stringify({ commandType, payload }),
+      });
+      return { via: 'cloud', ...data };
+    }
+
+    return { via: 'offline', ok: false, message: 'Bedroom Hub not connected yet (running in preview mode).' };
+  }
+}
