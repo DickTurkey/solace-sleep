@@ -412,9 +412,10 @@ export class SolaceAudioEngine {
       pinkSrc.start(now);
       created.push(pinkSrc, breathLpf1, breathLpf2, breathGain);
 
-      // 4) Bus 3: Subtle -28 dB 180 Hz entrainment layer (Lee 2019 30:60 dB comfort ratio)
-      //    Bose Speaker Mode = MONAURAL sum (6 -> 4 -> 2.5 Hz); Headphone Mode = true dichotic BINAURAL (6 -> 3 -> 2 Hz)
-      const carrierHz = 180.0;
+      // 4) Bus 3: Subtle -30 dB 250 Hz entrainment layer (Pratt 2010; Lee 2019 30:60 dB comfort ratio; Jirakittayakorn 2018)
+      //    Bose Speaker Mode = MONAURAL sum (stronger cortical ASSR per Orozco Perez 2020 & Pratt 2010);
+      //    Headphone Mode = true dichotic BINAURAL (6 Hz theta -> 3 Hz delta)
+      const carrierHz = 250.0;
       const modA = this.ctx.createOscillator();
       const modB = this.ctx.createOscillator();
       modA.type = 'sine';
@@ -423,12 +424,12 @@ export class SolaceAudioEngine {
 
       const isHeadphones = this.outputDevice === 'headphones';
       modB.frequency.setValueAtTime(carrierHz + 6.0, now);
-      modB.frequency.linearRampToValueAtTime(carrierHz + (isHeadphones ? 3.0 : 4.0), now + 720);
-      modB.frequency.linearRampToValueAtTime(carrierHz + (isHeadphones ? 2.0 : 2.5), now + 1500);
+      modB.frequency.linearRampToValueAtTime(carrierHz + 3.0, now + 900);
+      modB.frequency.linearRampToValueAtTime(carrierHz + (isHeadphones ? 3.0 : 3.0), now + 1500);
 
       const modGain = this.ctx.createGain();
-      modGain.gain.setValueAtTime(0.036, now); // ~ -28 dB relative to main pad/surf bed
-      modGain.gain.setValueAtTime(0.036, now + 1440);
+      modGain.gain.setValueAtTime(0.032, now); // ~ -30 dB (exact Lee 2019 30:60 dB non-fatiguing ratio)
+      modGain.gain.setValueAtTime(0.032, now + 1440);
       modGain.gain.exponentialRampToValueAtTime(0.0001, now + 1620); // Fades out cleanly by min 27
 
       if (isHeadphones && typeof this.ctx.createChannelMerger === 'function') {
@@ -692,19 +693,20 @@ export class SolaceAudioEngine {
       };
       this.onsetWaveRaf = requestAnimationFrame(tick);
     } else if (mode === 'stereo_sleep_tones') {
-      // 180 Hz warm carrier sweeping 6 Hz -> 2 Hz over 20 min at -26 dB under soft pink rain
+      // 250 Hz warm carrier sweeping 6 Hz theta -> 3 Hz delta over 20 min at -30 dB under soft pink rain
+      // (Pratt 2010 Hearing Res; Lee 2019 30:60 dB comfort ratio; Jirakittayakorn 2018 3 Hz N3 delta; Orozco Perez 2020 monaural ASSR)
       const leftOsc = this.ctx.createOscillator();
       const rightOsc = this.ctx.createOscillator();
       leftOsc.type = 'sine';
       rightOsc.type = 'sine';
-      const baseHz = 180.0;
+      const baseHz = 250.0;
       const isHeadphones = this.outputDevice === 'headphones';
       leftOsc.frequency.setValueAtTime(baseHz, now);
       rightOsc.frequency.setValueAtTime(baseHz + 6.0, now);
-      rightOsc.frequency.linearRampToValueAtTime(baseHz + (isHeadphones ? 2.0 : 2.5), now + 1200);
+      rightOsc.frequency.linearRampToValueAtTime(baseHz + 3.0, now + 1200);
 
       const toneGain = this.ctx.createGain();
-      toneGain.gain.value = 0.055; // Subtle Lee 2019 non-fatiguing ratio
+      toneGain.gain.value = 0.036; // Subtle Lee 2019 30:60 dB non-fatiguing comfort ratio
       const nodes = [leftOsc, rightOsc, toneGain];
 
       if (isHeadphones && typeof this.ctx.createChannelMerger === 'function') {
@@ -954,12 +956,12 @@ export class SolaceAudioEngine {
     this.activeBurstNodes.clear();
   }
 
-  /** Previews Ngo et al. (2015) paired 0.8 Hz deep-sleep bursts (2 pulses @ 1.25s + 2.75s rest). */
-  async previewFixedRhythm(rateHz = 0.8, onPulse = null) {
+  /** Previews Ngo et al. (2015, PMC4412888) paired 2-click slow-wave bursts (1.075 s ISI + 2.5 s refractory rest). */
+  async previewFixedRhythm(rateHz = 0.93, onPulse = null) {
     this.stopPreview();
     await this.ensureContext();
     const pairGapMs = Math.round(1000 / Math.max(0.5, Math.min(1.2, rateHz)));
-    const schedule = [0, pairGapMs, pairGapMs + 2750, pairGapMs * 2 + 2750];
+    const schedule = [0, pairGapMs, pairGapMs + 2500, pairGapMs * 2 + 2500];
     this._previewTimers = [];
     schedule.forEach((ms) => {
       const id = setTimeout(() => {
@@ -981,29 +983,80 @@ export class SolaceAudioEngine {
     }
   }
 
-  // ---- STAGE 4: GENTLE HARMONIC MORNING WAKE CHIME ----
+  // ---- STAGE 4: MELODIC ANTI-INERTIA MORNING WAKE MELODY (McFarlane 2020a/b/c: 105 BPM, Key of C, ~500 Hz) ----
   async playGentleWakeChime(volumePct = 32) {
     await this.ensureContext();
-    const notes = [293.66, 369.99, 440.0, 554.37, 587.33]; // Dmaj9 peaceful morning chord
+    // McFarlane et al. (2020 PLOS ONE PMC6986749; Clocks & Sleep PMC7445849/PMC7711682):
+    // Singable melodic phrasing in C Major at 105 BPM (0.571 s/beat) centered around ~500 Hz (C5 = 523.25 Hz)
+    // significantly reduces morning sleep inertia & attention lapses vs flat beeps/chords,
+    // while a gradual fade-in avoids abrupt emergency-alarm cortisol spikes (Hall 2016 PMC4918669).
+    const beatSec = 60 / 105; // Exact 105 BPM
+    const phrase = [
+      // Gentle rising melodic motif around C5 (~523 Hz)
+      { hz: 392.00, beat: 0.0, dur: 1.0 },  // G4
+      { hz: 440.00, beat: 1.0, dur: 1.0 },  // A4
+      { hz: 523.25, beat: 2.0, dur: 1.5 },  // C5 (~523 Hz center)
+      { hz: 587.33, beat: 3.5, dur: 0.5 },  // D5
+      { hz: 659.25, beat: 4.0, dur: 1.5 },  // E5
+      { hz: 587.33, beat: 5.5, dur: 0.5 },  // D5
+      { hz: 523.25, beat: 6.0, dur: 2.0 },  // C5
+      // Second uplifting answering phrase
+      { hz: 440.00, beat: 8.0, dur: 1.0 },  // A4
+      { hz: 523.25, beat: 9.0, dur: 1.0 },  // C5
+      { hz: 659.25, beat: 10.0, dur: 1.5 }, // E5
+      { hz: 587.33, beat: 11.5, dur: 0.5 }, // D5
+      { hz: 523.25, beat: 12.0, dur: 1.0 }, // C5
+      { hz: 493.88, beat: 13.0, dur: 1.0 }, // B4
+      { hz: 523.25, beat: 14.0, dur: 2.5 }, // C5 warm resolve
+    ];
+
     const master = this.ctx.createGain();
-    master.gain.value = this._percentToLinear(volumePct) * 0.42;
+    const targetLin = this._percentToLinear(volumePct) * 0.44;
+    const now = this.ctx.currentTime;
+    // Gradual 4-second gentle swell so there is zero abrupt startle
+    master.gain.setValueAtTime(0.0001, now);
+    master.gain.exponentialRampToValueAtTime(Math.max(0.001, targetLin), now + 4.0);
     master.connect(this.masterIn);
 
-    const now = this.ctx.currentTime;
-    notes.forEach((freq, idx) => {
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const g = this.ctx.createGain();
-      const t0 = now + idx * 0.68;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.34, t0 + 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 4.2);
-      osc.connect(g);
-      g.connect(master);
-      osc.start(t0);
-      osc.stop(t0 + 4.4);
-    });
+    // Repeat twice smoothly (~18.5 seconds total uplifting morning melody)
+    for (let rep = 0; rep < 2; rep++) {
+      const repOffset = rep * 16.5 * beatSec;
+      phrase.forEach((n) => {
+        const t0 = now + repOffset + n.beat * beatSec;
+        const dur = n.dur * beatSec;
+
+        const osc1 = this.ctx.createOscillator();
+        osc1.type = 'sine';
+        osc1.frequency.value = n.hz;
+
+        const osc2 = this.ctx.createOscillator();
+        osc2.type = 'triangle';
+        osc2.frequency.value = n.hz * 0.5; // Warm subtle octave-below body
+
+        const lpf = this.ctx.createBiquadFilter();
+        lpf.type = 'lowpass';
+        lpf.frequency.value = 1600;
+
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.32, t0 + 0.06);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur + 0.45);
+
+        const g2 = this.ctx.createGain();
+        g2.gain.value = 0.22;
+
+        osc1.connect(lpf);
+        osc2.connect(g2);
+        g2.connect(lpf);
+        lpf.connect(g);
+        g.connect(master);
+
+        osc1.start(t0);
+        osc2.start(t0);
+        osc1.stop(t0 + dur + 0.55);
+        osc2.stop(t0 + dur + 0.55);
+      });
+    }
   }
 
   stopAll() {
