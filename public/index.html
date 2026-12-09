@@ -298,10 +298,10 @@
               </button>
               <button class="choice-card" data-onset="cat_purr">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">Scientific Cat Purr Rumble (25–50 Hz)</span>
-                  <span class="badge gold">25–50 Hz Vagal</span>
+                  <span class="choice-card-title">Cat Purr Rumble (25–50 Hz)</span>
+                  <span class="badge gold">Headphones Comfort</span>
                 </div>
-                <div class="choice-card-desc">True multi-Hz sleeping cat purr built for Bose headphones (25.5 Hz fundamental, 40 Hz calming sweet spot, 51/76/102 Hz warm chest harmonics &amp; dual-phase inhale/exhale rumble) — fades completely off once asleep!</div>
+                <div class="choice-card-desc">Cozy low-frequency sleeping cat purr tuned for Bose headphones (25.5 Hz feline fundamental per Herbst 2023 + 40 Hz warm rumble + 51/76/102 Hz chest harmonics &amp; inhale/exhale sway) — auto-fades silent once asleep!</div>
               </button>
               <button class="choice-card" data-onset="breathing_ocean">
                 <div class="choice-card-top">
@@ -423,10 +423,10 @@
             <div class="choice-grid" id="burstModeGrid">
               <button class="choice-card selected" data-burst="fixed">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">Steady Slow-Wave Rhythm</span>
-                  <span class="badge teal">Lab Proven</span>
+                  <span class="choice-card-title">Paired Slow-Wave Rhythm</span>
+                  <span class="badge teal">Ngo 2015 Lab Spec</span>
                 </div>
-                <div class="choice-card-desc">Plays two whisper-soft pulses 1.25 seconds apart followed by a brief 2.75-second rest — the exact self-limiting slow-wave pattern proven in sleep labs to deepen restorative sleep without brain fatigue.</div>
+                <div class="choice-card-desc">Plays two 50 ms whisper-soft pink bursts 1.075 seconds apart (5 ms smooth ramps) followed by a mandatory 2.5-second brain rest — strictly during the first 3.5 hours of low-heart-rate deep sleep so morning REM stays 100% untouched.</div>
               </button>
               <button class="choice-card" data-burst="breath">
                 <div class="choice-card-top">
@@ -441,17 +441,17 @@
               <div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Deep-Sleep Pulse Volume (whisper quiet)</span>
+                    <span class="control-label">Deep-Sleep Pulse Volume (aim for 30–50 dB whisper)</span>
                     <span class="control-val" id="valBurstVol">18%</span>
                   </div>
                   <input type="range" id="rngBurstVol" min="4" max="50" value="18" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Active Deep-Sleep Window (first part of night)</span>
-                    <span class="control-val" id="valActiveWin">4.0 hrs</span>
+                    <span class="control-label">Active Deep-Sleep Window (exact 210-min lab cap)</span>
+                    <span class="control-val" id="valActiveWin">3.5 hrs</span>
                   </div>
-                  <input type="range" id="rngActiveWin" min="2" max="6" step="0.5" value="4" />
+                  <input type="range" id="rngActiveWin" min="2" max="6" step="0.5" value="3.5" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
@@ -581,8 +581,8 @@
                 </div>
                 <div class="control-row">
                   <div>
-                    <div class="control-label">Gentle Morning Chime Backup</div>
-                    <div class="control-help">Soft peaceful chord at the end of sunrise in case you're still cozy.</div>
+                    <div class="control-label">Melodic Anti-Grogginess Wake Melody</div>
+                    <div class="control-help">Gentle 105 BPM melodic morning phrase (~500 Hz, McFarlane 2020) proven to clear grogginess better than harsh alarms.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkWakeChime" checked /><span class="switch-track"></span></label>
                 </div>
@@ -603,9 +603,9 @@
             <div class="slider-group">
               <div class="slider-head">
                 <span class="control-label">Start Heating BEFORE Wake Cycle Begins</span>
-                <span class="control-val" id="valHeatLead">20 min early</span>
+                <span class="control-val" id="valHeatLead">30 min early</span>
               </div>
-              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="20" />
+              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="30" />
             </div>
 
             <div style="margin:14px 0 8px;font-size:0.88rem;font-weight:600;">Choose Your Morning Heat Source</div>
@@ -660,8 +660,8 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Automatic Cold Rescue &amp; Night Climate</h2>
-                  <p class="card-desc">Solace watches your armband all night for cold-stress signs (restless stirring, heart-rate jump, and calmness drop) and automatically turns your heat up — or eases AC cooling in summer.</p>
+                  <h2 class="card-title">Automatic Cold Rescue &amp; Overheating Guard</h2>
+                  <p class="card-desc">Separates cold from overheating using real sleep-lab physiology: protects cool early deep sleep (first 3.25 hrs), blocks heat if rising resting HR shows overheating, and automatically pulses Fireplace Heat for 12 min when late-night cool resting HR + clustered stirring or sharp REM flips signal chilliness.</p>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkAcEnabled" checked /><span class="switch-track"></span></label>
               </div>
