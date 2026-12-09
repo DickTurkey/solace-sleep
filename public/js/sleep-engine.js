@@ -10,7 +10,7 @@
  *  3. DEEP_SLEEP: Calm low heart rate + slow metronome-steady breathing for stable
  *     minutes inside the first N hours -> activates rhythmic 0.8 Hz pink-noise bursts.
  *  4. PAUSED_STIR: Instant burst shutoff on movement, HR jump, or irregular breathing;
- *     triggers automatic Cold Rescue if armband shows signs of getting too cold.
+ *     triggers Wall AC Cold Guard if late-night restlessness suggests you're getting chilly.
  *  5. WAKE_PREHEAT: Fires `heatLeadTimeMin` minutes BEFORE wake window -> switches
  *     Wall AC Cool OFF, turns Bed Cooler Pad OFF early, and fires Fireplace Heat
  *     (and/or Wall AC Heat Boost) so the room is warm before you wake!
@@ -87,6 +87,11 @@ export class OvernightSleepEngine {
     this.lastColdRescueSec = -9999;
     this.coldRescueOffAtSec = null;
     this.rmssdBaseline = null;
+    this.tonicHrAvg = null;
+    this.tonicRmssdAvg = null;
+    this.stirTimestampsSec = [];
+    this.lastStirRecordSec = -9999;
+    this.didHeatStressGuard = false;
     this.didBedPadWakeOff = false;
     this.didPreHeat = false;
     this.didAcBoostOff = false;
@@ -182,12 +187,13 @@ export class OvernightSleepEngine {
     const wakeWindowSpanMin = this._wakeWindowSpanMinutes();
     const wakeWindowEndMin = wakeWindowStartMin + wakeWindowSpanMin;
 
-    // 1. Track vitals
+    // 1. Track vitals (separating slow tonic baseline from acute phasic spikes — Okamoto-Mizuno 2009; Kräuchi 2025; O'Connor 2025)
     if (typeof reading.hr === 'number' && !Number.isNaN(reading.hr)) {
       if (this.hrBaseline === null) this.hrBaseline = reading.hr;
       if (this.lowestHr === null || reading.hr < this.lowestHr) this.lowestHr = reading.hr;
       if (reading.movement < this.settings.movementCutoffPct && Math.abs(reading.hr - this.hrBaseline) < this.settings.hrJumpStopBpm) {
         this.hrBaseline = this.hrBaseline * 0.99 + reading.hr * 0.01;
+        this.tonicHrAvg = this.tonicHrAvg === null ? reading.hr : this.tonicHrAvg * 0.995 + reading.hr * 0.005;
       }
     }
     if (typeof reading.rmssd === 'number' && !Number.isNaN(reading.rmssd)) {
@@ -195,6 +201,7 @@ export class OvernightSleepEngine {
       if (this.rmssdHistory.length > 180) this.rmssdHistory.shift();
       if (this.asleepConfirmed && reading.movement < this.settings.movementCutoffPct) {
         this.rmssdBaseline = this.rmssdBaseline === null ? reading.rmssd : this.rmssdBaseline * 0.985 + reading.rmssd * 0.015;
+        this.tonicRmssdAvg = this.tonicRmssdAvg === null ? reading.rmssd : this.tonicRmssdAvg * 0.995 + reading.rmssd * 0.005;
       }
     }
     if (typeof reading.br === 'number' && !Number.isNaN(reading.br)) {
@@ -320,18 +327,74 @@ export class OvernightSleepEngine {
       }
     }
 
-    // 6. Automatic Body-Driven Cold Rescue (Works in BOTH Winter & Summer!)
-    //    Auto-shuts off a winter Fireplace Cold Rescue pulse after 12 min so you never overheat
+    // 6. Medically-Exact Body-Driven Cold Rescue vs. Overheating Guard
+    //    Peer-reviewed physiology (Okamoto-Mizuno 2009/2012; Kuo 2014; Hong 2016; Ko & Lee 2018;
+    //    Herberger 2024; Kräuchi 2025; O'Connor/Xu 2025):
+    //    - Getting TOO HOT elevates tonic NREM HR (+4-5+ bpm) & crushes RMSSD -> NEVER fire heat!
+    //    - Getting TOO COLD lowers tonic NREM HR (cold bradycardia) early, then hits REM HARDEST
+    //      in hours 3.25-7.5 via clustered tossing/micro-arousals (+80% movement, 2x awakenings)
+    //      and sharp NREM->REM HR/LF:HF autonomic flips!
     if (this.coldRescueOffAtSec !== null && this.simElapsedSec >= this.coldRescueOffAtSec && !this.didPreHeat) {
       this.coldRescueOffAtSec = null;
       this._roomAction('cold_rescue_heat_off', { reason: 'Room warmed back into comfort zone' });
-      this._logEvent('Cold Rescue warm-up finished — turned heat back off so you stay comfortable.');
+      this._logEvent('Cold Rescue warm-up finished — turned heat back off so you never overheat.');
     }
 
-    //    Continuous live armband cold-stress check (restless stir + heart-rate rise / calmness drop)
-    const hrStress = reading.hr !== null && this.hrBaseline !== null && reading.hr - this.hrBaseline >= 6;
-    const calmnessDrop = reading.rmssd !== null && this.rmssdBaseline !== null && reading.rmssd < this.rmssdBaseline * 0.78;
-    const restlessColdCue = ((reading.movement ?? 0) >= this.settings.movementCutoffPct || hrStress) && (calmnessDrop || hrStress);
+    //    Track micro-arousal / restlessness clusters over a rolling 20-min window
+    const acuteStir =
+      (reading.movement ?? 0) >= this.settings.movementCutoffPct ||
+      steadiness < 62;
+    if (this.asleepConfirmed && acuteStir && this.simElapsedSec - this.lastStirRecordSec >= 90) {
+      this.lastStirRecordSec = this.simElapsedSec;
+      this.stirTimestampsSec.push(this.simElapsedSec);
+    }
+    while (this.stirTimestampsSec.length && this.simElapsedSec - this.stirTimestampsSec[0] > 1200) {
+      this.stirTimestampsSec.shift();
+    }
+
+    //    Overheating Safety Interlock (O'Connor/Xu 2025 PMC12751657):
+    //    Elevated tonic calm HR (+4 bpm over lowest settled HR) + chronically depressed tonic RMSSD = HEAT STRESS!
+    const tonicOverheated =
+      this.tonicHrAvg !== null &&
+      this.lowestHr !== null &&
+      this.tonicHrAvg - this.lowestHr >= 4.0 &&
+      (this.tonicRmssdAvg === null || this.rmssdBaseline === null || this.tonicRmssdAvg < this.rmssdBaseline * 0.80);
+
+    if (
+      this.asleepConfirmed &&
+      tonicOverheated &&
+      !this.didHeatStressGuard &&
+      !this.didPreHeat &&
+      !this.didSunrise &&
+      elapsedHours >= 1.5
+    ) {
+      this.didHeatStressGuard = true;
+      if (this.coldRescueOffAtSec !== null) {
+        this.coldRescueOffAtSec = null;
+        this._roomAction('cold_rescue_heat_off', { reason: 'Heat-stress safety shutoff' });
+      }
+      if (this.settings.acEnabled && this.settings.acSeasonMode === 'summer_cool') {
+        this._roomAction('ac_sleep_cool', { displayOff: this.settings.acDisplayLightOff });
+        this._logEvent('Armband caught heat-stress signs (rising resting HR + lower calmness) — kept heat blocked and reinforced cooling.');
+      } else {
+        this._logEvent('Armband caught warm/overheated resting HR — automatically keeping Cold Rescue heat blocked.');
+      }
+    }
+
+    //    True Late-Night Cold-Stress Trigger (Armed at >= 3.25 hrs so early cool N3 deep sleep is preserved!)
+    //    Requires NOT overheated (cool/settled tonic HR) + EITHER:
+    //      (a) >= 2 restless / irregular-breathing micro-arousals within 20 min (Ko & Lee 2018; Kuo 2014), OR
+    //      (b) Sharp phasic NREM->REM cold flip (+6 bpm acute jump + sudden calmness drop out of a cool tonic trough; Hong 2016)
+    const coolTonicGate =
+      !tonicOverheated &&
+      (this.tonicHrAvg === null || this.hrBaseline === null || this.tonicHrAvg <= this.hrBaseline + 2.0);
+    const phasicFlip =
+      reading.hr !== null &&
+      this.tonicHrAvg !== null &&
+      reading.hr - this.tonicHrAvg >= 6 &&
+      (reading.rmssd === null || this.tonicRmssdAvg === null || reading.rmssd < this.tonicRmssdAvg * 0.78);
+    const coldFragmentationCluster = this.stirTimestampsSec.length >= 2;
+    const coldRescueCue = coolTonicGate && (coldFragmentationCluster || phasicFlip);
 
     if (
       this.asleepConfirmed &&
@@ -339,28 +402,29 @@ export class OvernightSleepEngine {
       this.settings.acColdGuardOnRestless &&
       !this.didPreHeat &&
       !this.didSunrise &&
-      elapsedHours >= 1.5 &&
-      restlessColdCue &&
+      elapsedHours >= 3.25 &&
+      coldRescueCue &&
       this.coldRescueCount < 3 &&
       this.simElapsedSec - this.lastColdRescueSec >= 2700 // 45-min cooldown between rescues
     ) {
       this.lastColdRescueSec = this.simElapsedSec;
       this.coldRescueCount++;
+      this.stirTimestampsSec = [];
       if (this.settings.acSeasonMode === 'winter_heat_hold') {
-        this.coldRescueOffAtSec = this.simElapsedSec + 12 * 60; // 12-min warm-up pulse
+        this.coldRescueOffAtSec = this.simElapsedSec + 12 * 60; // 12-min gentle warm-up pulse
         this._roomAction('cold_rescue_heat', { pulseMin: 12, source: this.settings.heatSource });
-        this._logEvent('Armband caught signs of getting cold — automatically turned heat up for a 12-min warm-up pulse!');
+        this._logEvent('Armband caught late-night cold fragmentation (cool resting HR + stirring) — automatically pulsing Fireplace Heat for 12 min!');
       } else if (!this.didColdGuard) {
         this.didColdGuard = true;
         this._roomAction(this.settings.acColdGuardAction === 'turn_off' ? 'ac_off' : 'ac_step_up', {
-          reason: 'Cold-stress restlessness detected by armband',
+          reason: 'Late-night cold fragmentation detected by armband',
         });
-        this._logEvent('Armband caught signs of getting cold — automatically warmed up Wall AC setting!');
+        this._logEvent('Armband caught late-night cold fragmentation — automatically eased Wall AC warmer!');
       } else {
-        // Already eased AC earlier and STILL showing cold stress -> fire gentle heat pulse!
+        // Already eased AC earlier and STILL showing cold fragmentation -> fire gentle heat pulse!
         this.coldRescueOffAtSec = this.simElapsedSec + 10 * 60;
         this._roomAction('cold_rescue_heat', { pulseMin: 10, source: this.settings.heatSource });
-        this._logEvent('Still showing cold signs after easing AC — firing a 10-min gentle heat pulse!');
+        this._logEvent('Still showing late-night cold signs after easing AC — firing a 10-min gentle heat pulse!');
       }
     }
 
@@ -417,7 +481,7 @@ export class OvernightSleepEngine {
         this.lightSleepTotalSec += dtSec;
         if (this.cooldownSec > 0) {
           this.cooldownSec = Math.max(0, this.cooldownSec - dtSec);
-        } else if (inDeepWindow && !safetyBreak && isStill && steadiness >= 74 && (reading.br === null || reading.br <= this.settings.maxBreathRate)) {
+        } else if (inDeepWindow && !safetyBreak && isStill && hrCalm && steadiness >= 74 && (reading.br === null || reading.br <= this.settings.maxBreathRate)) {
           this.deepStableSec += dtSec;
           const reqSec = this.simulatedMode
             ? Math.min(90, this.settings.stableMinutesRequired * 60)
@@ -504,10 +568,10 @@ export class OvernightSleepEngine {
       return;
     }
 
-    // Default: Ngo et al. (2015, J Neurosci) self-limiting paired slow-wave rhythm:
-    // 2 soft pulses spaced 1.25 s apart (0.8 Hz) followed by a 2.75 s quiet cortical refractory rest!
-    const pairGapMs = 1000 / Math.max(0.5, Math.min(1.2, this.settings.fixedRateHz || 0.8));
-    const neededGapMs = this.pairPulseIndex === 1 ? pairGapMs : 2750;
+    // Default: Ngo et al. (2015, J Neurosci PMC4412888) self-limiting 2-click slow-wave protocol:
+    // 2 soft 50 ms bursts spaced 1.075 s apart (~0.93 Hz) followed by a mandatory 2.5 s refractory lockout!
+    const pairGapMs = 1000 / Math.max(0.5, Math.min(1.2, this.settings.fixedRateHz || 0.93));
+    const neededGapMs = this.pairPulseIndex === 1 ? pairGapMs : 2500;
     if (this.lastBurstTs === 0 || now - this.lastBurstTs >= neededGapMs) {
       this.lastBurstTs = now;
       this.pairPulseIndex = this.pairPulseIndex === 1 ? 0 : 1;
