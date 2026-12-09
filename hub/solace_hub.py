@@ -151,31 +151,31 @@ class LifxLanController:
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
-            # Turn on gently at warm candle amber
-            self.set_hsbk(28, 35, 38, start_warmth_k, duration_ms=1500)
+            # Turn on gently at soft warm candle amber (28% max -> keeps melanopic lux low per Brown 2022 / Pan 2023)
+            self.set_hsbk(28, 38, 28, start_warmth_k, duration_ms=1500)
             self.set_power(True, duration_ms=1500)
             await asyncio.sleep(1.6)
 
             for i in range(1, steps + 1):
                 t = i / steps
-                # Smooth glide: 2600K warm candle -> 1500K ember -> pure 0° hue deep zero-blue crimson -> 1% dim
+                # Smooth glide: 2600K warm candle -> 1500K ember -> ultra-dim 1% pure zero-blue crimson -> off on sleep
                 if end_zero_blue_red:
                     if t < 0.5:
                         u = t / 0.5
                         hue = 28 - 18 * u
-                        sat = 35 + 65 * u
-                        bri = 38 - 22 * u
+                        sat = 38 + 62 * u
+                        bri = 28 - 16 * u
                         kel = int(start_warmth_k - (start_warmth_k - 1500) * u)
                     else:
                         u = (t - 0.5) / 0.5
                         hue = max(0, 10 * (1 - u))
                         sat = 100
-                        bri = max(1.0, 16 * ((1 - u) ** 1.4))
+                        bri = max(1.0, 12 * ((1 - u) ** 1.5))
                         kel = 1500
                 else:
                     hue = 28
-                    sat = 35
-                    bri = max(1.0, 38 * ((1 - t) ** 1.5))
+                    sat = 38
+                    bri = max(1.0, 28 * ((1 - t) ** 1.5))
                     kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
 
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
@@ -183,7 +183,7 @@ class LifxLanController:
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
-    def start_sunrise(self, duration_min: float = 30, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5500):
+    def start_sunrise(self, duration_min: float = 30, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 6000):
         self.cancel_ramp()
 
         async def _runner():
@@ -485,13 +485,14 @@ class SolaceBedroomHub:
                 duration_min=payload.get("durationMin", 30),
                 start_pct=payload.get("startPct", 1),
                 max_pct=payload.get("maxPct", 85),
-                end_warmth_k=payload.get("endWarmthK", 5500),
+                end_warmth_k=payload.get("endWarmthK", 6000),
             )
             return {"ok": True}
 
         if command_type == "light_zero_blue":
+            # Ultra-dim 8% zero-blue deep red (Pan 2023 PMC10484593: bright red raises alertness; dim red spares melatonin)
             self.lifx.cancel_ramp()
-            self.lifx.set_hsbk(0, 100, 18, 1500, duration_ms=1200)
+            self.lifx.set_hsbk(0, 100, 8, 1500, duration_ms=1200)
             self.lifx.set_power(True, duration_ms=1200)
             return {"ok": True}
 
