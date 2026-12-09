@@ -1,0 +1,1267 @@
+/**
+ * app.js — Solace Personal Sleep Sanctuary Frontend Controller.
+ *
+ * Connects the serene UI to:
+ *  - Cloud Account & Device Sync (Cloudflare Worker + D1)
+ *  - Local Bedroom Hub Bridge (Windows Surface Pro / Mac)
+ *  - Science-Backed Multi-Stage Audio Engine (Bose Speaker + Headphones + Logic Pro import)
+ *  - Direct Bluetooth Armband Manager + 8-Hour Fast-Forward Sleep Simulator
+ *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
+ */
+
+import { DEFAULT_SETTINGS, SolaceApi } from './api.js';
+import { SolaceAudioEngine } from './audio-engine.js';
+import { BleArmbandManager } from './ble-armband.js';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js';
+import { OvernightSimulator } from './simulator.js';
+import { BiometricWaveChart, drawHypnogram } from './charts.js';
+
+const REMOTE_SLOTS = [
+  // Fireplace (Heat-only button — flames stay on)
+  { key: 'fireplace_heat_on', label: 'Fireplace Heat On', group: 'fireplace', hint: 'Press the Heat-only button on your fireplace remote' },
+  { key: 'fireplace_heat_off', label: 'Fireplace Heat Off', group: 'fireplace', hint: 'Press Heat Off (or Heat toggle) on your fireplace remote' },
+  // Wall Mini-Split AC
+  { key: 'ac_winter_hold', label: 'Wall AC Winter Hold (~65°F)', group: 'ac', hint: 'Set remote to Heat @ 64-66°F (holds cozy temp with cracked window!), then press once' },
+  { key: 'ac_sleep_cool', label: 'Wall AC Sleep Cool', group: 'ac', hint: 'Set remote to Cool + your ideal summer night temp, then press once' },
+  { key: 'ac_step_up', label: 'Wall AC Warmer (Cold Guard)', group: 'ac', hint: 'Set remote 3-4° warmer for 4 AM comfort, then press once' },
+  { key: 'ac_off', label: 'Wall AC Off', group: 'ac', hint: 'Press Power Off on your Wall AC remote' },
+  { key: 'ac_heat_on', label: 'Wall AC Heat Boost', group: 'ac', hint: 'Set remote to Heat mode (70-72°F), then press once' },
+  { key: 'ac_display_off', label: 'Wall AC Front LED Off', group: 'ac', hint: 'Press the Display / LED button on your Wall AC remote' },
+  // Future Water-Cooled Mattress Pad
+  { key: 'bed_pad_power', label: 'Bed Pad Power Toggle', group: 'bed_pad', hint: 'Press Power on your water cooling pad remote' },
+  { key: 'bed_pad_low', label: 'Bed Pad Low Cool', group: 'bed_pad', hint: 'Press Low / Gentle cooling speed' },
+  { key: 'bed_pad_medium', label: 'Bed Pad Medium Cool', group: 'bed_pad', hint: 'Press Medium cooling speed' },
+  { key: 'bed_pad_high', label: 'Bed Pad High Pre-Chill', group: 'bed_pad', hint: 'Press High / Turbo pre-chill speed' },
+  { key: 'bed_pad_off', label: 'Bed Pad Off', group: 'bed_pad', hint: 'Press Off on your bed cooling pad remote' },
+];
+
+const $ = (id) => document.getElementById(id);
+
+class SolaceApp {
+  constructor() {
+    this.api = new SolaceApi();
+    this.audio = new SolaceAudioEngine();
+    this.settings = { ...DEFAULT_SETTINGS };
+    this.sessions = [];
+    this.learnedCodes = new Map();
+    this.selectedSessionId = null;
+
+    this.saveDebounce = null;
+    this.onsetPreviewPlaying = false;
+    this.authMode = 'login';
+    this.wakeLock = null;
+    this.deferredInstallPrompt = null;
+    this.hubPollTimer = null;
+    this.clockTimer = null;
+    this.bedPadQuickOn = false;
+    this.hubArmbandLive = false;
+
+    this.waveChart = new BiometricWaveChart($('waveCanvas'));
+
+    this.ble = new BleArmbandManager({
+      onReading: (r) => this._handleBiometricReading(r),
+      onStatusChange: (s) => this._handleBleStatus(s),
+    });
+
+    this.simulator = new OvernightSimulator({
+      onReading: (r) => this._handleBiometricReading(r),
+    });
+
+    this.sleepEngine = new OvernightSleepEngine({
+      onPhaseChange: (next, prev, msg) => this._onPhaseChange(next, prev, msg),
+      onBurstDue: () => this._onBurstDue(),
+      onRoomAction: (action, payload) => this._onRoomAction(action, payload),
+      onEvent: (entry) => this._appendEvent(entry),
+      onMetrics: (m) => this._updateLiveMetrics(m),
+      onSessionComplete: (rec) => this._onSessionComplete(rec),
+    });
+  }
+
+  async init() {
+    this._bindNavigation();
+    this._bindTonightControls();
+    this._bindAudioControls();
+    this._bindRoomControls();
+    this._bindHubControls();
+    this._bindAccountControls();
+    this._bindOledAndPwa();
+
+    this._renderRemoteGrid();
+    this._updateGreetingAndClock();
+    this.waveChart.draw();
+    window.addEventListener('resize', () => this.waveChart.draw());
+    this.clockTimer = setInterval(() => this._updateGreetingAndClock(), 10000);
+
+    // Register Service Worker for offline / Home Screen install across iOS, Android, Mac, PC
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    // Load Cloud Account + Synced Settings (or offline local defaults)
+    const { user, settings } = await this.api.init();
+    this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this._applySettingsToUI();
+    this._renderAccountState(user);
+
+    // Load saved sessions & learned IR buttons
+    await this._refreshSessions();
+    await this._refreshIrCodes();
+
+    // Poll Bedroom Hub (Direct Local LAN or Cloud Relay)
+    await this._pollHubStatus();
+    this.hubPollTimer = setInterval(() => this._pollHubStatus(), 6000);
+  }
+
+  // =========================================================================
+  // NAVIGATION & GREETING
+  // =========================================================================
+  _bindNavigation() {
+    const switchView = (viewName) => {
+      document.querySelectorAll('.view-panel').forEach((p) => p.classList.remove('active'));
+      const target = $(`view-${viewName}`);
+      if (target) target.classList.add('active');
+
+      document.querySelectorAll('[data-view]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.view === viewName);
+      });
+
+      if (viewName === 'history') {
+        setTimeout(() => this._renderSelectedSession(), 40);
+      }
+      if (viewName === 'tonight') {
+        setTimeout(() => this.waveChart.draw(), 40);
+      }
+    };
+
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    $('btnTopAccount').addEventListener('click', () => switchView('history'));
+    this.switchView = switchView;
+  }
+
+  _updateGreetingAndClock() {
+    const now = new Date();
+    const hr = now.getHours();
+    const name = this.api.user?.displayName ? `, ${this.api.user.displayName}` : '';
+    const greet = hr < 5 ? 'Rest easy' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+    $('greetingTitle').textContent = `${greet}${name}`;
+
+    const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    $('oledClock').textContent = timeStr;
+    if (!this.sleepEngine.running) {
+      $('orbClock').textContent = timeStr;
+    }
+  }
+
+  // =========================================================================
+  // TONIGHT VIEW & SESSION LIFECYCLE
+  // =========================================================================
+  _bindTonightControls() {
+    $('btnStartNight').addEventListener('click', () => this._startSleepSession(false));
+    $('btnStopNight').addEventListener('click', () => this._stopSleepSession());
+    $('btnRunPreview').addEventListener('click', () => this._startSleepSession(true));
+
+    $('btnConnectArmbandHero').addEventListener('click', () => this._connectDirectArmband());
+    $('btnOledMode').addEventListener('click', () => this._enterOledMode());
+
+    $('simSpeedSelect').addEventListener('change', (e) => {
+      const spd = Number(e.target.value) || 60;
+      this.simulator.setSpeed(spd);
+      this._toast(`Preview speed set to ${spd}×`);
+    });
+
+    $('btnSimStir').addEventListener('click', () => {
+      this.simulator.triggerStir(4);
+      this._toast('Simulated toss & turn — watch pink noise pause instantly!');
+    });
+
+    $('btnSimJumpHeat').addEventListener('click', () => {
+      const targetMin = Math.max(210, Math.round(this.sleepEngine.targetNightHours * 60 - this.settings.heatLeadTimeMin - 3));
+      this.simulator.jumpToMinute(targetMin);
+      this.sleepEngine.simElapsedSec = targetMin * 60;
+      this._toast('Jumped right before pre-wake room heating & sunrise!');
+    });
+
+    // Bedtime & Wake Window pickers
+    ['inpBedtime', 'inpWakeStart', 'inpWakeEnd'].forEach((id) => {
+      $(id).addEventListener('change', () => {
+        this.settings.bedtime = $('inpBedtime').value || '22:30';
+        this.settings.wakeWindowStart = $('inpWakeStart').value || '06:15';
+        this.settings.wakeWindowEnd = $('inpWakeEnd').value || '06:45';
+        this._renderNightTimeline();
+        this._renderPreHeatBanner();
+        this._scheduleSave();
+      });
+    });
+
+    // Quick Bedroom Controls (work across both Tonight and Room tabs)
+    document.querySelectorAll('[data-quick]').forEach((btn) => {
+      btn.addEventListener('click', () => this._handleQuickControl(btn.dataset.quick));
+    });
+  }
+
+  async _startSleepSession(simulated = false) {
+    if (this.onsetPreviewPlaying) this._toggleOnsetPreview(false);
+
+    // Unlock audio engine immediately on user gesture
+    await this.audio.ensureContext();
+    this.audio.setOutputDevice(this.settings.audioOutputDevice);
+    this.audio.setOnsetVolume(this.settings.onsetVolumePct);
+    this.audio.setBurstVolume(this.settings.burstVolumePct);
+    this.audio.setBurstDurationMs(this.settings.burstDurationMs);
+    this.audio.setKeepAliveLevel(this.settings.keepAliveLevel);
+    this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
+
+    await this.audio.startKeepAlive();
+    if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+      await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
+        breathInSec: this.settings.onsetBreathInSec,
+        breathOutSec: this.settings.onsetBreathOutSec,
+        volumePct: this.settings.onsetVolumePct,
+        outputDevice: this.settings.audioOutputDevice,
+      });
+    }
+
+    $('eventFeed').innerHTML = '';
+    this.waveChart.clear();
+    this.sleepEngine.start(this.settings, {
+      simulated,
+      targetNightHours: simulated ? 7.75 : undefined,
+    });
+
+    $('btnStartNight').style.display = 'none';
+    $('btnRunPreview').style.display = 'none';
+    $('btnStopNight').style.display = 'inline-flex';
+    $('simBar').classList.toggle('active', simulated);
+
+    if (simulated) {
+      const spd = Number($('simSpeedSelect').value) || 60;
+      this.simulator.start(spd);
+      this._toast(`Fast Sleep Preview started (${spd}× speed) — listen to the sunset & audio!`);
+    } else {
+      this._requestWakeLock();
+      this._toast('Sleep Sanctuary active — goodnight!');
+    }
+  }
+
+  _stopSleepSession() {
+    this.simulator.stop();
+    this.audio.stopAll();
+    this._releaseWakeLock();
+    const record = this.sleepEngine.stop(true);
+
+    $('btnStartNight').style.display = 'inline-flex';
+    $('btnRunPreview').style.display = 'inline-flex';
+    $('btnStopNight').style.display = 'none';
+    $('simBar').classList.remove('active');
+    $('celestialOrb').dataset.mood = 'idle';
+    $('orbPhaseLabel').textContent = 'Ready for Bed';
+    $('orbSub').textContent = "Tap Begin Tonight's Sleep";
+    $('oledStatus').textContent = 'Ready for Bed';
+    this._updateGreetingAndClock();
+
+    if (record && record.summary.totalDurationMin >= 1) {
+      this._toast('Sleep session saved to your Morning Report.');
+    }
+  }
+
+  _handleBiometricReading(reading) {
+    if (reading.hr !== null && reading.hr !== undefined) {
+      $('valHr').textContent = Math.round(reading.hr);
+    }
+    if (reading.br !== null && reading.br !== undefined) {
+      $('valBr').textContent = reading.br.toFixed(1);
+    }
+    if (reading.rmssd !== null && reading.rmssd !== undefined) {
+      $('valRmssd').textContent = reading.rmssd;
+    }
+
+    const meta = PHASE_META[this.sleepEngine.phase] || PHASE_META.IDLE;
+    const waveVal = typeof reading.wave === 'number' ? reading.wave : Math.sin(Date.now() / 1200) * 0.4;
+    this.waveChart.push(waveVal, meta.color);
+
+    // Adaptive breathing-ocean pacing gently stays ~10% slower than live breathing rate
+    if (
+      this.sleepEngine.running &&
+      this.sleepEngine.phase === PHASES.FALLING_ASLEEP &&
+      this.settings.onsetAdaptivePace &&
+      reading.br &&
+      reading.br >= 8 &&
+      reading.br <= 22
+    ) {
+      const targetBr = Math.max(5.5, reading.br * 0.88);
+      const cycleSec = 60 / targetBr;
+      this.audio.setBreathPace(cycleSec * 0.4, cycleSec * 0.6);
+    }
+
+    if (this.sleepEngine.running) {
+      this.sleepEngine.ingest(reading);
+    }
+  }
+
+  _onPhaseChange(next, prev) {
+    const meta = PHASE_META[next] || PHASE_META.IDLE;
+    $('celestialOrb').dataset.mood = meta.orb;
+    $('orbPhaseLabel').textContent = meta.label;
+    $('orbSub').textContent = meta.badge;
+    $('oledStatus').textContent = meta.label;
+
+    if (next === PHASES.PAUSED_STIR || next === PHASES.SUNRISE_WAKE || next === PHASES.IDLE) {
+      this.audio.emergencySilenceBursts();
+    }
+    this._renderNightTimeline(next);
+  }
+
+  _onBurstDue() {
+    this.audio.triggerPinkBurst();
+    this.waveChart.flashBurst();
+  }
+
+  async _onRoomAction(action, payload = {}) {
+    // Handle local browser audio actions directly
+    if (action === 'onset_audio_fade_off') {
+      this.audio.fadeOutOnset(payload.fadeSec || this.settings.onsetFadeOutSec);
+      return;
+    }
+    if (action === 'wake_chime') {
+      this.audio.playGentleWakeChime(payload.volumePct || this.settings.wakeChimeVolumePct);
+      return;
+    }
+
+    // In Fast Sleep Preview, log hardware actions cleanly without blasting real bedroom gear mid-day
+    if (this.sleepEngine.simulatedMode) {
+      return;
+    }
+
+    // Send real bedroom command to Local Hub (or Cloud Relay)
+    const res = await this.api.sendHubCommand(action, payload, this.settings.localHubUrl);
+    if (res.via === 'offline') {
+      this._appendEvent({
+        simMin: Math.round(this.sleepEngine.simElapsedSec / 60),
+        message: `Queued ${action.replace(/_/g, ' ')} (connect Bedroom Hub to trigger live gear).`,
+      });
+    }
+  }
+
+  async _handleQuickControl(action) {
+    if (action === 'wake_chime') {
+      await this.audio.playGentleWakeChime(this.settings.wakeChimeVolumePct);
+      this._toast('Playing gentle morning wake chime');
+      return;
+    }
+
+    let cmd = action;
+    let payload = {};
+    if (action === 'sunset_start') {
+      payload = {
+        durationMin: this.settings.sunsetDurationMin,
+        startWarmthK: this.settings.sunsetStartWarmthK,
+        endZeroBlueRed: this.settings.sunsetEndZeroBlueRed,
+      };
+    } else if (action === 'sunrise_start') {
+      payload = {
+        durationMin: this.settings.sunriseDurationMin,
+        startPct: this.settings.sunriseStartPct,
+        maxPct: this.settings.sunriseMaxPct,
+        endWarmthK: this.settings.sunriseEndWarmthK,
+      };
+    } else if (action === 'preheat_start') {
+      payload = { source: this.settings.heatSource, leadTimeMin: this.settings.heatLeadTimeMin };
+    } else if (action === 'bed_pad_toggle') {
+      this.bedPadQuickOn = !this.bedPadQuickOn;
+      cmd = this.bedPadQuickOn ? 'bed_pad_night_level' : 'bed_pad_off';
+      payload = { level: this.settings.bedPadDeepLevel };
+    }
+
+    const res = await this.api.sendHubCommand(cmd, payload, this.settings.localHubUrl);
+    if (res.via === 'local') {
+      this._toast(`Sent directly to Bedroom Hub: ${cmd.replace(/_/g, ' ')}`);
+    } else if (res.via === 'cloud') {
+      this._toast(`Sent over Cloud Sync to your Bedroom Hub!`);
+    } else {
+      this._toast('Preview mode — start your Bedroom Hub on Surface Pro/Mac to control live gear.');
+    }
+  }
+
+  _updateLiveMetrics(m) {
+    $('valDeep').textContent = m.deepMinutes;
+    $('badgeBurstCounter').textContent = `${m.burstCount} bursts`;
+
+    const hrs = Math.floor(m.elapsedSec / 3600);
+    const mins = Math.floor((m.elapsedSec % 3600) / 60);
+    const label = hrs > 0 ? `${hrs}h ${String(mins).padStart(2, '0')}m` : `${mins}m`;
+    $('orbClock').textContent = label;
+    if (this.sleepEngine.simulatedMode) {
+      $('simElapsedText').textContent = `${label} into night • ${m.safetyPauses} safety pauses`;
+    }
+  }
+
+  _appendEvent(entry) {
+    const feed = $('eventFeed');
+    const div = document.createElement('div');
+    div.className = 'event-item';
+    const timeLabel = typeof entry.simMin === 'number' ? `+${entry.simMin}m` : 'Now';
+    div.innerHTML = `<span class="event-time">${timeLabel}</span><span></span>`;
+    div.querySelector('span:last-child').textContent = entry.message;
+    feed.prepend(div);
+    while (feed.children.length > 40) feed.removeChild(feed.lastChild);
+  }
+
+  async _onSessionComplete(record) {
+    this.sessions = await this.api.saveSession(record);
+    this.selectedSessionId = record.id;
+    this._renderSessionList();
+    this._renderSelectedSession();
+  }
+
+  // =========================================================================
+  // AUDIO & SCIENCE VIEW
+  // =========================================================================
+  _bindAudioControls() {
+    // Output device (Bose Speaker vs Headphones)
+    $('outputDeviceGrid').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-output]');
+      if (!card) return;
+      this.settings.audioOutputDevice = card.dataset.output;
+      this.audio.setOutputDevice(this.settings.audioOutputDevice);
+      this._applyOutputDeviceUI();
+      this._scheduleSave();
+      if (this.onsetPreviewPlaying) {
+        this._toggleOnsetPreview(true);
+      }
+    });
+
+    // Stage 1 soundscape choice
+    $('onsetModeGrid').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-onset]');
+      if (!card) return;
+      this.settings.onsetSoundMode = card.dataset.onset;
+      this._selectChoiceCard('onsetModeGrid', 'data-onset', this.settings.onsetSoundMode);
+      this._scheduleSave();
+      if (this.onsetPreviewPlaying) {
+        this._toggleOnsetPreview(this.settings.onsetSoundMode !== 'off');
+      }
+      if (this.settings.onsetSoundMode === 'custom_track' && !this.audio.customTrackBuffer) {
+        $('inpCustomTrack').click();
+      }
+    });
+
+    // Logic Pro custom audio track loader
+    $('btnChooseCustomTrack').addEventListener('click', () => $('inpCustomTrack').click());
+    $('inpCustomTrack').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const info = await this.audio.loadCustomAudioFile(file);
+        const mins = Math.floor(info.durationSec / 60);
+        const secs = String(info.durationSec % 60).padStart(2, '0');
+        $('customTrackStatus').textContent = `Loaded: ${info.name} (${mins}:${secs}) — ready to play & auto-fade off on sleep!`;
+        $('customTrackDesc').textContent = `Loaded "${info.name}" — plays gently at bedtime and fades off automatically once asleep.`;
+        this.settings.onsetSoundMode = 'custom_track';
+        this._selectChoiceCard('onsetModeGrid', 'data-onset', 'custom_track');
+        this._toast(`Loaded "${info.name}"`);
+      } catch {
+        this._toast('Could not read that audio file — try WAV, M4A, or MP3.');
+      }
+    });
+
+    $('btnPreviewOnset').addEventListener('click', () => {
+      this._toggleOnsetPreview(!this.onsetPreviewPlaying);
+    });
+
+    // Stage 2 deep-sleep burst mode
+    $('burstModeGrid').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-burst]');
+      if (!card) return;
+      this.settings.burstMode = card.dataset.burst;
+      this._selectChoiceCard('burstModeGrid', 'data-burst', this.settings.burstMode);
+      this._scheduleSave();
+    });
+
+    $('btnTestBursts').addEventListener('click', async () => {
+      this.audio.setBurstVolume(this.settings.burstVolumePct);
+      this.audio.setBurstDurationMs(this.settings.burstDurationMs);
+      await this.audio.previewFixedRhythm(this.settings.fixedRateHz, () => this.waveChart.flashBurst());
+      this._toast('Playing 5 whisper-soft deep-sleep pink noise pulses...');
+    });
+
+    // Audio Sliders & Switches
+    this._bindRange('rngOnsetVol', 'valOnsetVol', 'onsetVolumePct', (v) => `${v}%`, (v) => this.audio.setOnsetVolume(v));
+    this._bindRange('rngBreathIn', 'valBreathIn', 'onsetBreathInSec', (v) => `${Number(v).toFixed(1)} s`, () =>
+      this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec)
+    );
+    this._bindRange('rngBreathOut', 'valBreathOut', 'onsetBreathOutSec', (v) => `${Number(v).toFixed(1)} s`, () =>
+      this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec)
+    );
+    this._bindSwitch('chkAdaptivePace', 'onsetAdaptivePace');
+    this._bindRange('rngFadeOut', 'valFadeOut', 'onsetFadeOutSec', (v) => `${v} s`);
+    this._bindRange('rngFallbackMin', 'valFallbackMin', 'onsetFallbackTimerMin', (v) => `${v} min`);
+
+    this._bindSwitch('chkDeepPink', 'deepPinkEnabled');
+    this._bindRange('rngBurstVol', 'valBurstVol', 'burstVolumePct', (v) => `${v}%`, (v) => this.audio.setBurstVolume(v));
+    this._bindRange('rngActiveWin', 'valActiveWin', 'activeWindowHours', (v) => `${Number(v).toFixed(1)} hrs`);
+    this._bindRange('rngKeepAlive', 'valKeepAlive', 'keepAliveLevel', (v) => `Level ${v}`, (v) => this.audio.setKeepAliveLevel(v));
+    this._bindRange('rngStableMin', 'valStableMin', 'stableMinutesRequired', (v) => `${v} min`);
+    this._bindRange('rngHrJump', 'valHrJump', 'hrJumpStopBpm', (v) => `+${v} bpm`);
+    this._bindRange('rngCooldown', 'valCooldown', 'cooldownSec', (v) => `${v} s`);
+  }
+
+  async _toggleOnsetPreview(shouldPlay) {
+    if (!shouldPlay) {
+      this.onsetPreviewPlaying = false;
+      this.audio.stopOnsetSound(0.4);
+      $('btnPreviewOnset').textContent = 'Listen to Preview';
+      return;
+    }
+    if (this.settings.onsetSoundMode === 'off') {
+      this._toast('Choose a soundscape first to listen.');
+      return;
+    }
+    this.onsetPreviewPlaying = true;
+    $('btnPreviewOnset').textContent = 'Stop Preview';
+    await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
+      breathInSec: this.settings.onsetBreathInSec,
+      breathOutSec: this.settings.onsetBreathOutSec,
+      volumePct: this.settings.onsetVolumePct,
+      outputDevice: this.settings.audioOutputDevice,
+    });
+  }
+
+  // =========================================================================
+  // LIGHT, HEAT & COOLING (+ BED COOLER PAD) VIEW
+  // =========================================================================
+  _bindRoomControls() {
+    this._bindSwitch('chkLightEnabled', 'lightEnabled', () => this._renderNightTimeline());
+    this._bindRange('rngSunsetMin', 'valSunsetMin', 'sunsetDurationMin', (v) => `${v} min`, () => this._renderNightTimeline());
+    this._bindSwitch('chkZeroBlue', 'sunsetEndZeroBlueRed');
+    this._bindSwitch('chkSunsetAutoOff', 'sunsetAutoOffOnSleep');
+    this._bindRange('rngSunriseMin', 'valSunriseMin', 'sunriseDurationMin', (v) => `${v} min`, () => this._renderNightTimeline());
+    this._bindRange('rngSunriseMax', 'valSunriseMax', 'sunriseMaxPct', (v) => `${v}%`);
+    this._bindSwitch('chkSmartWake', 'smartLightSleepWake');
+    this._bindSwitch('chkWakeChime', 'wakeChimeEnabled');
+
+    // Pre-Wake Room Heating
+    this._bindSwitch('chkHeatEnabled', 'heatEnabled', () => {
+      this._renderPreHeatBanner();
+      this._renderNightTimeline();
+    });
+    this._bindRange('rngHeatLead', 'valHeatLead', 'heatLeadTimeMin', (v) => `${v} min early`, () => {
+      this._renderPreHeatBanner();
+      this._renderNightTimeline();
+    });
+    this._bindRange('rngAcBoostOff', 'valAcBoostOff', 'heatAcBoostShutoffMin', (v) => `${v} min`, () => this._renderPreHeatBanner());
+    this._bindRange('rngHeatAutoOff', 'valHeatAutoOff', 'heatAutoOffAfterWakeMin', (v) => `${v} min after`);
+
+    $('heatSourceGrid').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-heat]');
+      if (!card) return;
+      this.settings.heatSource = card.dataset.heat;
+      this._selectChoiceCard('heatSourceGrid', 'data-heat', this.settings.heatSource);
+      this._renderPreHeatBanner();
+      this._renderNightTimeline();
+      this._scheduleSave();
+    });
+
+    // Wall AC & Cold Guard
+    this._bindSwitch('chkAcEnabled', 'acEnabled', () => this._renderNightTimeline());
+    $('selAcSeasonMode').addEventListener('change', (e) => {
+      this.settings.acSeasonMode = e.target.value;
+      this._renderNightTimeline();
+      this._scheduleSave();
+    });
+    this._bindSwitch('chkAcCoolOnSleep', 'acCoolOnSleep');
+    this._bindSwitch('chkAcDisplayOff', 'acDisplayLightOff');
+    this._bindSwitch('chkColdGuard', 'acColdGuardEnabled');
+    $('selColdGuardAction').addEventListener('change', (e) => {
+      this.settings.acColdGuardAction = e.target.value;
+      this._scheduleSave();
+    });
+    this._bindRange('rngColdGuardHrs', 'valColdGuardHrs', 'acColdGuardAfterHours', (v) => `${Number(v).toFixed(1)} hrs`);
+    this._bindSwitch('chkColdGuardRestless', 'acColdGuardOnRestless');
+
+    // Water-Cooled Bed Pad (Future Ready)
+    this._bindSwitch('chkBedPadEnabled', 'bedPadEnabled', () => {
+      this._renderNightTimeline();
+      this._updateQuickLabels();
+    });
+    this._bindSwitch('chkBedPadPreCool', 'bedPadPreCoolEnabled');
+    this._bindRange('rngPadPreMin', 'valPadPreMin', 'bedPadPreCoolBeforeMin', (v) => `${v} min`);
+    $('selBedPadLevel').addEventListener('change', (e) => {
+      this.settings.bedPadDeepLevel = e.target.value;
+      this._scheduleSave();
+    });
+    this._bindRange('rngPadOffMin', 'valPadOffMin', 'bedPadAutoOffBeforeWakeMin', (v) => `${v} min early`, () => this._renderNightTimeline());
+  }
+
+  // =========================================================================
+  // BEDROOM HUB, LIFX, BESTCON PUCK & REMOTE LEARNING
+  // =========================================================================
+  _bindHubControls() {
+    $('inpLocalHubUrl').addEventListener('change', (e) => {
+      this.settings.localHubUrl = e.target.value.trim() || 'http://localhost:8765';
+      this._scheduleSave();
+      this._pollHubStatus();
+    });
+
+    $('btnCheckHub').addEventListener('click', async () => {
+      this.settings.localHubUrl = $('inpLocalHubUrl').value.trim() || 'http://localhost:8765';
+      await this._pollHubStatus();
+      this._toast(this.api.localHubReachable ? 'Connected to your Bedroom Hub!' : 'Bedroom Hub not detected yet.');
+    });
+
+    $('btnDiscoverLights').addEventListener('click', async () => {
+      const res = await this.api.sendHubCommand('discover_lights', {}, this.settings.localHubUrl);
+      if (res.lights && res.lights.length) {
+        $('lifxDeviceList').textContent = `Found ${res.lights.length} LIFX bulb(s): ${res.lights.map((l) => l.label || l.ip).join(', ')}`;
+        this._toast(`Found ${res.lights.length} LIFX bulb(s)!`);
+      } else if (res.via === 'cloud') {
+        this._toast('Asked your Bedroom Hub to scan for LIFX bulbs...');
+      } else {
+        this._toast('Start your Bedroom Hub first to scan for LIFX bulbs on Wi-Fi.');
+      }
+    });
+
+    $('btnDiscoverPuck').addEventListener('click', async () => {
+      const res = await this.api.sendHubCommand('discover_puck', {}, this.settings.localHubUrl);
+      if (res.puck) {
+        $('puckStatusText').textContent = `Found BestCon Puck (${res.puck.ip})`;
+        this._toast('Found your BestCon wireless remote puck!');
+      } else if (res.via === 'cloud') {
+        this._toast('Asked your Bedroom Hub to look for the BestCon puck...');
+      } else {
+        this._toast('Start your Bedroom Hub first to detect the BestCon puck.');
+      }
+    });
+
+    $('btnSetupPuckWifi').addEventListener('click', async () => {
+      const ssid = $('inpWifiSsid').value.trim();
+      const password = $('inpWifiPass').value;
+      if (!ssid) {
+        this._toast('Enter your home 2.4 GHz Wi-Fi name first.');
+        return;
+      }
+      $('puckStatusText').textContent = 'Sending Wi-Fi credentials to BestCon puck...';
+      const res = await this.api.sendHubCommand('setup_puck_wifi', { ssid, password }, this.settings.localHubUrl);
+      if (res.ok) {
+        $('puckStatusText').textContent = 'Wi-Fi sent! Reconnect your computer to home Wi-Fi, then tap Find Puck.';
+        this._toast('Puck Wi-Fi setup sent!');
+      } else {
+        $('puckStatusText').textContent = res.message || 'Make sure your Bedroom Hub is running on this computer.';
+        this._toast(res.message || 'Start the Bedroom Hub on your Surface Pro/Mac to run Wi-Fi setup.');
+      }
+    });
+
+    $('btnConnectArmbandSetup').addEventListener('click', () => this._connectDirectArmband());
+    $('btnDisconnectArmband').addEventListener('click', () => this.ble.disconnect());
+  }
+
+  async _connectDirectArmband() {
+    try {
+      await this.ble.connect();
+    } catch (err) {
+      if (err?.name !== 'NotFoundError') {
+        this._toast(err.message || 'Could not connect to armband.');
+      }
+    }
+  }
+
+  _handleBleStatus(s) {
+    const dot = $('dotArmband');
+    const txt = $('txtArmband');
+    dot.className = 'status-dot' + (s.connected ? ' online' : s.status === 'connecting' || s.status === 'reconnecting' ? ' warm' : '');
+    txt.textContent = s.connected ? s.deviceName || 'Armband Connected' : s.status === 'connecting' ? 'Searching Armband...' : 'Armband Standby';
+    $('btnDisconnectArmband').style.display = s.connected ? 'inline-flex' : 'none';
+    $('btnConnectArmbandHero').textContent = s.connected ? 'Armband Connected' : 'Connect Armband';
+  }
+
+  _renderRemoteGrid() {
+    const groups = {
+      fireplace: $('remoteGridFireplace'),
+      ac: $('remoteGridAc'),
+      bed_pad: $('remoteGridBedPad'),
+    };
+    Object.values(groups).forEach((el) => { if (el) el.innerHTML = ''; });
+
+    let learnedCount = 0;
+    REMOTE_SLOTS.forEach((slot) => {
+      const isLearned = this.learnedCodes.has(slot.key);
+      if (isLearned) learnedCount++;
+      const card = document.createElement('div');
+      card.className = 'remote-slot' + (isLearned ? ' learned' : '');
+      card.innerHTML = `
+        <div class="remote-slot-top">
+          <span class="remote-slot-name">${slot.label}</span>
+          <span class="badge ${isLearned ? 'teal' : ''}">${isLearned ? 'Saved' : 'Not Set'}</span>
+        </div>
+        <div class="control-help">${slot.hint}</div>
+        <div class="remote-slot-actions">
+          <button class="btn btn-sm btn-primary" data-learn="${slot.key}">Learn Button</button>
+          <button class="btn btn-sm" data-test-ir="${slot.key}">Test</button>
+        </div>
+      `;
+      card.querySelector('[data-learn]').addEventListener('click', () => this._learnRemoteSlot(slot));
+      card.querySelector('[data-test-ir]').addEventListener('click', () => this._testRemoteSlot(slot));
+      groups[slot.group]?.appendChild(card);
+    });
+
+    $('learnedCountBadge').textContent = `${learnedCount} / ${REMOTE_SLOTS.length} learned`;
+  }
+
+  async _learnRemoteSlot(slot) {
+    this._toast(`Point your real remote at the puck and press "${slot.label}" once!`);
+    const res = await this.api.sendHubCommand(
+      'learn_ir',
+      { slotKey: slot.key, label: slot.label, deviceGroup: slot.group },
+      this.settings.localHubUrl
+    );
+    if (res.ok && res.codeB64) {
+      this.learnedCodes.set(slot.key, { slot_key: slot.key, label: slot.label, code_b64: res.codeB64 });
+      this._renderRemoteGrid();
+      this._toast(`Learned "${slot.label}" and saved to your account!`);
+    } else if (res.via === 'cloud') {
+      this._toast(`Listening on Bedroom Hub — press "${slot.label}" on your remote now!`);
+      setTimeout(() => this._refreshIrCodes(), 9000);
+    } else {
+      this._toast(res.message || 'Connect your Bedroom Hub & BestCon puck first to learn buttons.');
+    }
+  }
+
+  async _testRemoteSlot(slot) {
+    const res = await this.api.sendHubCommand('send_ir', { slotKey: slot.key }, this.settings.localHubUrl);
+    if (res.via === 'local' || res.via === 'cloud') {
+      this._toast(`Fired "${slot.label}" via BestCon puck!`);
+    } else {
+      this._toast('Start your Bedroom Hub first to test remote buttons.');
+    }
+  }
+
+  async _refreshIrCodes() {
+    const codes = await this.api.getIrCodes();
+    this.learnedCodes.clear();
+    for (const c of codes) {
+      this.learnedCodes.set(c.slot_key || c.slotKey, c);
+    }
+    this._renderRemoteGrid();
+  }
+
+  async _pollHubStatus() {
+    const info = await this.api.getHubStatus(this.settings.localHubUrl);
+    const dot = $('dotHub');
+    const txt = $('txtHub');
+    const badge = $('hubViewBadge');
+    const quickBadge = $('quickHubModeBadge');
+
+    if (info.online) {
+      dot.className = 'status-dot online';
+      txt.textContent = info.mode === 'local' ? 'Bedroom Hub Direct' : 'Bedroom Hub Online';
+      badge.className = 'badge teal';
+      badge.textContent = info.mode === 'local' ? 'Direct LAN Connected' : 'Cloud Sync Connected';
+      quickBadge.className = 'badge teal';
+      quickBadge.textContent = info.mode === 'local' ? 'Live Direct' : 'Live Cloud';
+
+      const st = info.status || {};
+      const parts = [];
+      parts.push(st.lifxCount ? `${st.lifxCount} LIFX bulb(s)` : 'LIFX standby');
+      parts.push(st.puckConnected ? `BestCon Puck ready` : 'Puck standby');
+      parts.push(st.armbandConnected ? `Armband ${st.hr || '--'} bpm` : 'Armband standby');
+      $('hubHardwareSummary').textContent = `Connected hardware: ${parts.join(' • ')}`;
+
+      if (st.lifxLabels && st.lifxLabels.length) {
+        $('lifxDeviceList').textContent = `Ready: ${st.lifxLabels.join(', ')}`;
+      }
+      if (st.puckIp) {
+        $('puckStatusText').textContent = `Ready on home Wi-Fi (${st.puckIp})`;
+      }
+
+      // Feed live armband vitals streamed by Bedroom Hub (lets iPhone watch Surface Pro's armband!)
+      if (st.armbandConnected && typeof st.hr === 'number' && !this.ble.connected && !this.simulator.running) {
+        this.hubArmbandLive = true;
+        $('dotArmband').className = 'status-dot online';
+        $('txtArmband').textContent = `Armband (${st.hr} bpm)`;
+        this._handleBiometricReading({
+          t: Date.now(),
+          hr: st.hr,
+          rmssd: st.rmssd ?? null,
+          br: st.br ?? null,
+          movement: st.movement ?? 2,
+          present: true,
+          hasWaveform: false,
+          wave: Math.sin(Date.now() / 1100) * 0.5,
+        });
+      }
+    } else {
+      dot.className = 'status-dot';
+      txt.textContent = 'Bedroom Hub Offline';
+      badge.className = 'badge';
+      badge.textContent = 'Offline / Preview';
+      quickBadge.className = 'badge';
+      quickBadge.textContent = 'Preview Mode';
+    }
+  }
+
+  // =========================================================================
+  // ACCOUNT SYNC & SLEEP LOG HISTORY
+  // =========================================================================
+  _bindAccountControls() {
+    $('tabLogin').addEventListener('click', () => this._setAuthMode('login'));
+    $('tabSignup').addEventListener('click', () => this._setAuthMode('signup'));
+
+    $('authForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('inpAuthEmail').value.trim();
+      const password = $('inpAuthPass').value;
+      const displayName = $('inpAuthName').value.trim();
+      const errEl = $('authErrorMsg');
+      errEl.style.display = 'none';
+
+      try {
+        $('btnAuthSubmit').disabled = true;
+        const result =
+          this.authMode === 'signup'
+            ? await this.api.signup(email, password, displayName)
+            : await this.api.login(email, password);
+        this.settings = { ...DEFAULT_SETTINGS, ...result.settings };
+        this._applySettingsToUI();
+        this._renderAccountState(result.user);
+        await this._refreshSessions();
+        await this._refreshIrCodes();
+        this._toast(this.authMode === 'signup' ? 'Account created & synced!' : 'Welcome back — settings synced!');
+      } catch (err) {
+        errEl.textContent = err.message || 'Sign-in failed. Please try again.';
+        errEl.style.display = 'block';
+      } finally {
+        $('btnAuthSubmit').disabled = false;
+      }
+    });
+
+    $('btnLogout').addEventListener('click', async () => {
+      await this.api.logout();
+      this._renderAccountState(null);
+      this._toast('Signed out.');
+    });
+
+    $('btnCopyHubToken').addEventListener('click', async () => {
+      const token = this.api.user?.hubToken;
+      if (!token) return;
+      try {
+        await navigator.clipboard.writeText(token);
+        this._toast('Copied Bedroom Hub Pairing Key!');
+      } catch {
+        this._toast('Select and copy the key from the box above.');
+      }
+    });
+
+    $('btnRotateHubToken').addEventListener('click', async () => {
+      try {
+        const next = await this.api.rotateHubToken();
+        $('hubTokenDisplay').textContent = next;
+        this._toast('Generated a fresh Bedroom Hub Pairing Key.');
+      } catch (err) {
+        this._toast(err.message || 'Could not rotate key.');
+      }
+    });
+  }
+
+  _setAuthMode(mode) {
+    this.authMode = mode;
+    $('tabLogin').classList.toggle('active', mode === 'login');
+    $('tabSignup').classList.toggle('active', mode === 'signup');
+    $('fieldNameWrap').style.display = mode === 'signup' ? 'flex' : 'none';
+    $('btnAuthSubmit').textContent = mode === 'signup' ? 'Create Synced Account' : 'Sign In';
+    $('authErrorMsg').style.display = 'none';
+  }
+
+  _renderAccountState(user) {
+    const signedIn = !!user;
+    $('authSignedOutBox').style.display = signedIn ? 'none' : 'block';
+    $('authSignedInBox').style.display = signedIn ? 'block' : 'none';
+    $('accountStatusBadge').textContent = signedIn ? 'Synced' : 'Guest';
+    $('accountStatusBadge').className = signedIn ? 'badge teal' : 'badge';
+    $('btnTopAccount').textContent = signedIn ? user.displayName || 'Account' : 'Sign In';
+
+    $('sideAccountName').textContent = signedIn ? user.displayName || user.email : 'Guest Mode';
+    $('sideAccountSub').textContent = signedIn
+      ? `Cloud synced (${user.email})`
+      : 'Sign in to sync across iPhone, Mac, Android & Surface Pro.';
+    $('sideSyncDot').className = signedIn ? 'status-dot online' : 'status-dot';
+
+    if (signedIn) {
+      $('profileName').textContent = user.displayName || 'Sleeper';
+      $('profileEmail').textContent = user.email;
+      $('hubTokenDisplay').textContent = user.hubToken || '';
+    }
+    this._updateGreetingAndClock();
+  }
+
+  async _refreshSessions() {
+    this.sessions = await this.api.getSessions();
+    if (this.sessions.length && !this.selectedSessionId) {
+      this.selectedSessionId = this.sessions[0].id;
+    }
+    this._renderSessionList();
+    this._renderSelectedSession();
+  }
+
+  _renderSessionList() {
+    const list = $('sessionList');
+    if (!this.sessions.length) {
+      list.innerHTML =
+        '<div class="muted-note">No saved nights yet — run a night or Fast Sleep Preview and your morning report will appear here automatically.</div>';
+      return;
+    }
+    list.innerHTML = '';
+    this.sessions.forEach((s) => {
+      const sm = s.summary || {};
+      const dateStr = new Date(s.startedAt).toLocaleString([], {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      const item = document.createElement('div');
+      item.className = 'session-item' + (s.id === this.selectedSessionId ? ' selected' : '');
+      item.innerHTML = `
+        <div>
+          <div style="font-weight:600;font-size:0.9rem;">${dateStr} ${sm.simulated ? '<span class="badge" style="margin-left:6px;">Preview</span>' : ''}</div>
+          <div class="session-meta">Total: ${this._fmtMins(sm.totalSleepMin)} • Deep: ${this._fmtMins(sm.deepSleepMin)} • Lowest HR: ${sm.lowestHr || '--'} bpm • ${sm.burstCount || 0} bursts</div>
+        </div>
+        <button class="btn btn-sm btn-danger" data-del="${s.id}">Delete</button>
+      `;
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('[data-del]')) return;
+        this.selectedSessionId = s.id;
+        this._renderSessionList();
+        this._renderSelectedSession();
+      });
+      item.querySelector('[data-del]').addEventListener('click', async () => {
+        this.sessions = await this.api.deleteSession(s.id);
+        this.selectedSessionId = this.sessions[0]?.id || null;
+        this._renderSessionList();
+        this._renderSelectedSession();
+        this._toast('Removed session.');
+      });
+      list.appendChild(item);
+    });
+  }
+
+  _renderSelectedSession() {
+    const sess = this.sessions.find((s) => s.id === this.selectedSessionId) || this.sessions[0];
+    if (!sess) {
+      drawHypnogram($('hypnoCanvas'), []);
+      $('repTotal').textContent = '--';
+      $('repDeep').textContent = '--';
+      $('repLowHr').textContent = '--';
+      $('repBursts').textContent = '--';
+      return;
+    }
+    const sm = sess.summary || {};
+    $('reportDateSub').textContent = new Date(sess.startedAt).toLocaleString([], {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    $('reportTagBadge').textContent = sm.simulated ? 'Preview Run' : 'Saved Night';
+    $('repTotal').textContent = this._fmtMins(sm.totalSleepMin);
+    $('repDeep').textContent = this._fmtMins(sm.deepSleepMin);
+    $('repLowHr').textContent = sm.lowestHr ? `${sm.lowestHr} bpm` : '--';
+    $('repBursts').textContent = String(sm.burstCount ?? 0);
+    drawHypnogram($('hypnoCanvas'), sess.timeline || []);
+  }
+
+  // =========================================================================
+  // SETTINGS <-> UI SYNC & DYNAMIC TIMELINE / PRE-HEAT CALCULATIONS
+  // =========================================================================
+  _applySettingsToUI() {
+    const s = this.settings;
+    $('inpBedtime').value = s.bedtime;
+    $('inpWakeStart').value = s.wakeWindowStart;
+    $('inpWakeEnd').value = s.wakeWindowEnd;
+    $('inpLocalHubUrl').value = s.localHubUrl || 'http://localhost:8765';
+
+    this._applyOutputDeviceUI();
+    this._selectChoiceCard('onsetModeGrid', 'data-onset', s.onsetSoundMode);
+    this._selectChoiceCard('burstModeGrid', 'data-burst', s.burstMode);
+    this._selectChoiceCard('heatSourceGrid', 'data-heat', s.heatSource);
+
+    // Ranges
+    const setRange = (id, valId, val, fmt) => {
+      $(id).value = val;
+      $(valId).textContent = fmt(val);
+    };
+    setRange('rngOnsetVol', 'valOnsetVol', s.onsetVolumePct, (v) => `${v}%`);
+    setRange('rngBreathIn', 'valBreathIn', s.onsetBreathInSec, (v) => `${Number(v).toFixed(1)} s`);
+    setRange('rngBreathOut', 'valBreathOut', s.onsetBreathOutSec, (v) => `${Number(v).toFixed(1)} s`);
+    setRange('rngFadeOut', 'valFadeOut', s.onsetFadeOutSec, (v) => `${v} s`);
+    setRange('rngFallbackMin', 'valFallbackMin', s.onsetFallbackTimerMin, (v) => `${v} min`);
+    setRange('rngBurstVol', 'valBurstVol', s.burstVolumePct, (v) => `${v}%`);
+    setRange('rngActiveWin', 'valActiveWin', s.activeWindowHours, (v) => `${Number(v).toFixed(1)} hrs`);
+    setRange('rngKeepAlive', 'valKeepAlive', s.keepAliveLevel, (v) => `Level ${v}`);
+    setRange('rngStableMin', 'valStableMin', s.stableMinutesRequired, (v) => `${v} min`);
+    setRange('rngHrJump', 'valHrJump', s.hrJumpStopBpm, (v) => `+${v} bpm`);
+    setRange('rngCooldown', 'valCooldown', s.cooldownSec, (v) => `${v} s`);
+
+    setRange('rngSunsetMin', 'valSunsetMin', s.sunsetDurationMin, (v) => `${v} min`);
+    setRange('rngSunriseMin', 'valSunriseMin', s.sunriseDurationMin, (v) => `${v} min`);
+    setRange('rngSunriseMax', 'valSunriseMax', s.sunriseMaxPct, (v) => `${v}%`);
+    setRange('rngHeatLead', 'valHeatLead', s.heatLeadTimeMin, (v) => `${v} min early`);
+    setRange('rngAcBoostOff', 'valAcBoostOff', s.heatAcBoostShutoffMin, (v) => `${v} min`);
+    setRange('rngHeatAutoOff', 'valHeatAutoOff', s.heatAutoOffAfterWakeMin, (v) => `${v} min after`);
+    setRange('rngColdGuardHrs', 'valColdGuardHrs', s.acColdGuardAfterHours, (v) => `${Number(v).toFixed(1)} hrs`);
+    setRange('rngPadPreMin', 'valPadPreMin', s.bedPadPreCoolBeforeMin, (v) => `${v} min`);
+    setRange('rngPadOffMin', 'valPadOffMin', s.bedPadAutoOffBeforeWakeMin, (v) => `${v} min early`);
+
+    // Switches & Selects
+    $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
+    $('chkDeepPink').checked = !!s.deepPinkEnabled;
+    $('chkLightEnabled').checked = !!s.lightEnabled;
+    $('chkZeroBlue').checked = !!s.sunsetEndZeroBlueRed;
+    $('chkSunsetAutoOff').checked = !!s.sunsetAutoOffOnSleep;
+    $('chkSmartWake').checked = !!s.smartLightSleepWake;
+    $('chkWakeChime').checked = !!s.wakeChimeEnabled;
+    $('chkHeatEnabled').checked = !!s.heatEnabled;
+    $('chkAcEnabled').checked = !!s.acEnabled;
+    $('selAcSeasonMode').value = s.acSeasonMode || 'winter_heat_hold';
+    $('chkAcCoolOnSleep').checked = !!s.acCoolOnSleep;
+    $('chkAcDisplayOff').checked = !!s.acDisplayLightOff;
+    $('chkColdGuard').checked = !!s.acColdGuardEnabled;
+    $('chkColdGuardRestless').checked = !!s.acColdGuardOnRestless;
+    $('selColdGuardAction').value = s.acColdGuardAction || 'step_up';
+    $('chkBedPadEnabled').checked = !!s.bedPadEnabled;
+    $('chkBedPadPreCool').checked = !!s.bedPadPreCoolEnabled;
+    $('selBedPadLevel').value = s.bedPadDeepLevel || 'medium';
+
+    this.audio.setOutputDevice(s.audioOutputDevice);
+    this._renderPreHeatBanner();
+    this._renderNightTimeline();
+    this._updateQuickLabels();
+  }
+
+  _applyOutputDeviceUI() {
+    const dev = this.settings.audioOutputDevice === 'headphones' ? 'headphones' : 'bose_speaker';
+    this._selectChoiceCard('outputDeviceGrid', 'data-output', dev);
+    $('badgeAudioOutput').textContent = dev === 'headphones' ? 'Headphones Mode' : 'Bose Speaker Mode';
+  }
+
+  _updateQuickLabels() {
+    const heatLabel =
+      this.settings.heatSource === 'both_boost'
+        ? 'Fireplace + AC boost'
+        : this.settings.heatSource === 'ac_heat_only'
+          ? 'Wall AC heat on'
+          : 'Fireplace heat on';
+    $('quickHeatSub').textContent = heatLabel;
+    $('quickPadSub').textContent = this.settings.bedPadEnabled
+      ? `Night level: ${this.settings.bedPadDeepLevel}`
+      : 'Ready when added';
+  }
+
+  _renderPreHeatBanner() {
+    const s = this.settings;
+    const banner = $('preheatBanner');
+    if (!s.heatEnabled) {
+      banner.innerHTML = 'Pre-wake heating is currently turned <strong>off</strong>. Flip the switch above whenever you want your room warmed up before sunrise.';
+      return;
+    }
+    const wakeStart = this._parseHM(s.wakeWindowStart, '06:15');
+    const heatStart = (wakeStart - s.heatLeadTimeMin + 1440) % 1440;
+    const srcText =
+      s.heatSource === 'both_boost'
+        ? `<strong>Fireplace Heat + Wall AC Boost</strong> (AC shuts off after ${s.heatAcBoostShutoffMin} min)`
+        : s.heatSource === 'ac_heat_only'
+          ? '<strong>Wall AC Heat</strong>'
+          : '<strong>Fireplace Heat</strong> (flames stay on)';
+    banner.innerHTML = `Wake window opens at <strong>${this._fmtHM(wakeStart)}</strong> → Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early).`;
+    this._updateQuickLabels();
+  }
+
+  _renderNightTimeline(activePhase = null) {
+    const s = this.settings;
+    const bedMin = this._parseHM(s.bedtime, '22:30');
+    const wakeMin = this._parseHM(s.wakeWindowStart, '06:15');
+    const heatMin = (wakeMin - s.heatLeadTimeMin + 1440) % 1440;
+    const coldGuardMin = (bedMin + Math.round(s.acColdGuardAfterHours * 60)) % 1440;
+
+    const heatDesc =
+      !s.heatEnabled
+        ? 'Heating off'
+        : s.heatSource === 'both_boost'
+          ? 'AC Cool off → Fireplace + AC Boost'
+          : s.heatSource === 'ac_heat_only'
+            ? 'AC Cool off → Wall AC Heat'
+            : 'AC Cool off → Fireplace Heat';
+
+    const steps = [
+      {
+        time: this._fmtHM(bedMin),
+        name: 'Zero-Blue Sunset & Audio',
+        note: s.bedPadEnabled && s.bedPadPreCoolEnabled
+          ? `${s.sunsetDurationMin}m dim-down + bed pad pre-chill`
+          : `${s.sunsetDurationMin}m sunset + calming audio`,
+        active: activePhase === PHASES.FALLING_ASLEEP,
+      },
+      {
+        time: 'On Sleep',
+        name: 'Audio Off & Room Cool',
+        note: s.acEnabled && s.acCoolOnSleep ? 'Fades audio off + Wall AC Cool' : 'Fades audio & lamp off',
+        active: activePhase === PHASES.ASLEEP_LIGHT,
+      },
+      {
+        time: `First ${s.activeWindowHours}h`,
+        name: 'Deep-Sleep Pink Pulses',
+        note: s.deepPinkEnabled ? 'Gentle bursts with instant stir pause' : 'Quiet deep-sleep tracking',
+        active: activePhase === PHASES.DEEP_SLEEP,
+      },
+      {
+        time: s.heatEnabled ? this._fmtHM(heatMin) : this._fmtHM(coldGuardMin),
+        name: s.heatEnabled ? 'Pre-Wake Room Heat' : '4 AM Cold Guard',
+        note: s.heatEnabled
+          ? `${s.heatLeadTimeMin}m early: ${heatDesc}`
+          : s.acColdGuardEnabled
+            ? 'Eases AC before dream sleep'
+            : 'Steady room temperature',
+        active: activePhase === PHASES.WAKE_PREHEAT,
+      },
+      {
+        time: this._fmtHM(wakeMin),
+        name: 'Light-Sleep Sunrise',
+        note: `${s.sunriseDurationMin}m natural dawn${s.wakeChimeEnabled ? ' + soft chime' : ''}`,
+        active: activePhase === PHASES.SUNRISE_WAKE,
+      },
+    ];
+
+    const strip = $('timelineStrip');
+    strip.innerHTML = '';
+    steps.forEach((st) => {
+      const el = document.createElement('div');
+      el.className = 'step-chip' + (st.active ? ' active' : '');
+      el.innerHTML = `
+        <div class="step-chip-time">${st.time}</div>
+        <div class="step-chip-name">${st.name}</div>
+        <div class="step-chip-note">${st.note}</div>
+      `;
+      strip.appendChild(el);
+    });
+  }
+
+  _bindRange(inputId, valId, key, formatter, extraFn = null) {
+    $(inputId).addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      this.settings[key] = val;
+      $(valId).textContent = formatter(val);
+      this.sleepEngine.updateSettings(this.settings);
+      if (extraFn) extraFn(val);
+      this._scheduleSave();
+    });
+  }
+
+  _bindSwitch(inputId, key, extraFn = null) {
+    $(inputId).addEventListener('change', (e) => {
+      this.settings[key] = !!e.target.checked;
+      this.sleepEngine.updateSettings(this.settings);
+      if (extraFn) extraFn(this.settings[key]);
+      this._scheduleSave();
+    });
+  }
+
+  _selectChoiceCard(gridId, attr, value) {
+    document.querySelectorAll(`#${gridId} .choice-card`).forEach((c) => {
+      c.classList.toggle('selected', c.getAttribute(attr) === value);
+    });
+  }
+
+  _scheduleSave() {
+    clearTimeout(this.saveDebounce);
+    this.saveDebounce = setTimeout(() => {
+      this.api.saveSettings(this.settings).catch(() => {});
+    }, 350);
+  }
+
+  // =========================================================================
+  // OLED PITCH-BLACK SCREEN, WAKE LOCK & INSTALLABLE APP PROMPT
+  // =========================================================================
+  _bindOledAndPwa() {
+    const overlay = $('oledOverlay');
+    const exit = () => overlay.classList.remove('active');
+    overlay.addEventListener('click', exit);
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') exit();
+    });
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      this.deferredInstallPrompt = e;
+      $('btnInstallApp').style.display = 'inline-flex';
+    });
+
+    $('btnInstallApp').addEventListener('click', async () => {
+      if (!this.deferredInstallPrompt) return;
+      this.deferredInstallPrompt.prompt();
+      await this.deferredInstallPrompt.userChoice;
+      this.deferredInstallPrompt = null;
+      $('btnInstallApp').style.display = 'none';
+    });
+  }
+
+  _enterOledMode() {
+    this._updateGreetingAndClock();
+    $('oledOverlay').classList.add('active');
+    this._requestWakeLock();
+  }
+
+  async _requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !this.wakeLock) {
+        this.wakeLock = await navigator.wakeLock.request('screen');
+        this.wakeLock.addEventListener('release', () => { this.wakeLock = null; });
+      }
+    } catch {}
+  }
+
+  _releaseWakeLock() {
+    if (this.wakeLock) {
+      this.wakeLock.release().catch(() => {});
+      this.wakeLock = null;
+    }
+  }
+
+  // =========================================================================
+  // HELPERS
+  // =========================================================================
+  _parseHM(str, fallback = '06:15') {
+    const m = String(str || fallback).match(/^(\d{1,2}):(\d{2})$/);
+    return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : 0;
+  }
+
+  _fmtHM(totalMin) {
+    const m = ((totalMin % 1440) + 1440) % 1440;
+    const h24 = Math.floor(m / 60);
+    const min = m % 60;
+    const suffix = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return `${h12}:${String(min).padStart(2, '0')} ${suffix}`;
+  }
+
+  _fmtMins(mins) {
+    if (mins === null || mins === undefined) return '--';
+    if (mins < 60) return `${mins}m`;
+    const h = Math.floor(mins / 60);
+    const r = mins % 60;
+    return `${h}h ${r}m`;
+  }
+
+  _toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+  }
+}
+
+const app = new SolaceApp();
+app.init();
