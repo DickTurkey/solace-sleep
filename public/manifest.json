@@ -1,0 +1,19 @@
+{
+  "name": "Solace — Tranquil Sleep Sanctuary",
+  "short_name": "Solace",
+  "description": "Science-backed falling-asleep audio, deep-sleep pink noise, zero-blue sunset, dynamic sunrise, and automatic bedroom climate & pre-heat control.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#060913",
+  "theme_color": "#090e1d",
+  "categories": ["health", "lifestyle", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
