@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#1d2648"/>
+      <stop offset="55%" stop-color="#0d1328"/>
+      <stop offset="100%" stop-color="#060812"/>
+    </radialGradient>
+    <radialGradient id="aurora" cx="50%" cy="62%" r="48%">
+      <stop offset="0%" stop-color="#f29263" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#8b7cf6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#060812" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="moon" x1="20%" y1="15%" x2="85%" y2="88%">
+      <stop offset="0%" stop-color="#ffe7c7"/>
+      <stop offset="55%" stop-color="#f5a97f"/>
+      <stop offset="100%" stop-color="#c48cf7"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#64c4b8" stop-opacity="0.2"/>
+      <stop offset="50%" stop-color="#9d8df1" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#f29263" stop-opacity="0.25"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <circle cx="256" cy="276" r="210" fill="url(#aurora)"/>
+  <path d="M294 128c-66 12-116 70-116 140 0 78 64 142 142 142 29 0 56-9 78-24-21 7-44 10-68 7-69-9-118-72-109-141 6-52 41-95 89-111-5-5-10-10-16-13z" fill="url(#moon)"/>
+  <path d="M96 368c44-24 88-24 132 0s88 24 132 0 48-18 56-16" fill="none" stroke="url(#wave)" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="348" cy="176" r="5" fill="#ffe7c7" opacity="0.85"/>
+  <circle cx="386" cy="224" r="3.5" fill="#c48cf7" opacity="0.7"/>
+  <circle cx="152" cy="166" r="4" fill="#9be7de" opacity="0.65"/>
+</svg>
