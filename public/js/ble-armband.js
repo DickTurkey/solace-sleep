@@ -1,0 +1,208 @@
+/**
+ * ble-armband.js — Direct Web Bluetooth Manager for Coospo HW807 Armband.
+ *
+ * Works natively in Chrome/Edge on Windows PC (Surface Pro), Mac, Android,
+ * and Bluefy browser on iOS. Extracts:
+ * - Live Heart Rate (bpm)
+ * - Exact Beat-to-Beat Intervals (RR ms)
+ * - Calmness / Recovery Score (RMSSD ms)
+ * - Natural Breathing Rate & Smooth Breathing Wave (via Respiratory Sinus Arrhythmia)
+ * - Restlessness / Arousal Proxy (for instant burst shutoff & AC Cold Guard)
+ */
+
+const HR_SERVICE_UUID = 0x180d;
+const HR_MEASUREMENT_CHAR_UUID = 0x2a37;
+
+export class BleArmbandManager {
+  constructor({ onReading, onStatusChange }) {
+    this.onReading = onReading;
+    this.onStatusChange = onStatusChange;
+    this.device = null;
+    this.server = null;
+    this.characteristic = null;
+    this.connected = false;
+    this.manualDisconnect = false;
+
+    this.rrBuffer = [];
+    this.hrBuffer = [];
+    this.lastHr = null;
+  }
+
+  static isSupported() {
+    return typeof navigator !== 'undefined' && !!navigator.bluetooth;
+  }
+
+  async connect() {
+    if (!BleArmbandManager.isSupported()) {
+      throw new Error(
+        'Direct Bluetooth is not built into Safari on iPhone. Either run your Bedroom Hub on your Surface Pro/Mac (it streams live to your iPhone automatically), or open this page in Chrome/Edge on PC, Mac, or Android.'
+      );
+    }
+
+    this.disconnect();
+    this.manualDisconnect = false;
+    this._emit('connecting', 'Searching for your Coospo armband...');
+
+    this.device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [HR_SERVICE_UUID] }],
+    });
+    this.device.addEventListener('gattserverdisconnected', () => this._handleDisconnect());
+    await this._connectGatt();
+  }
+
+  async _connectGatt() {
+    if (!this.device) return;
+    this._emit('connecting', `Connecting to ${this.device.name || 'Armband'}...`);
+    this.server = await this.device.gatt.connect();
+    const svc = await this.server.getPrimaryService(HR_SERVICE_UUID);
+    this.characteristic = await svc.getCharacteristic(HR_MEASUREMENT_CHAR_UUID);
+    this.characteristic.addEventListener('characteristicvaluechanged', (e) => this._parsePacket(e));
+    await this.characteristic.startNotifications();
+    this.connected = true;
+    this._emit('connected', `Connected to ${this.device.name || 'Coospo Armband'}`);
+  }
+
+  disconnect() {
+    this.manualDisconnect = true;
+    this.connected = false;
+    if (this.device?.gatt?.connected) {
+      try { this.device.gatt.disconnect(); } catch {}
+    }
+    this.device = null;
+    this.server = null;
+    this.characteristic = null;
+    this._emit('disconnected', 'Armband not connected');
+  }
+
+  async _handleDisconnect() {
+    this.connected = false;
+    if (this.manualDisconnect) return;
+    this._emit('reconnecting', 'Armband signal paused — reconnecting...');
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      if (this.manualDisconnect || !this.device) return;
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      try {
+        await this._connectGatt();
+        return;
+      } catch {}
+    }
+    this._emit('disconnected', 'Armband disconnected. Tap Connect Armband to resume.');
+  }
+
+  _parsePacket(event) {
+    const dv = event.target.value;
+    if (!dv || dv.byteLength < 2) return;
+
+    const flags = dv.getUint8(0);
+    const is16Bit = (flags & 0x01) !== 0;
+    const contactSupported = (flags & 0x04) !== 0;
+    const contactDetected = (flags & 0x02) !== 0;
+    const hasEnergy = (flags & 0x08) !== 0;
+    const hasRR = (flags & 0x10) !== 0;
+
+    let offset = 1;
+    const hr = is16Bit ? dv.getUint16(offset, true) : dv.getUint8(offset);
+    offset += is16Bit ? 2 : 1;
+    if (hasEnergy) offset += 2;
+
+    const now = Date.now();
+    if (hasRR) {
+      while (offset + 1 < dv.byteLength) {
+        const rrRaw = dv.getUint16(offset, true);
+        offset += 2;
+        const rrMs = (rrRaw / 1024) * 1000;
+        if (rrMs >= 320 && rrMs <= 1900) {
+          this.rrBuffer.push({ t: now, rr: rrMs });
+        }
+      }
+      const cutoff = now - 60000;
+      while (this.rrBuffer.length && this.rrBuffer[0].t < cutoff) this.rrBuffer.shift();
+    }
+
+    this.hrBuffer.push({ t: now, hr });
+    while (this.hrBuffer.length && this.hrBuffer[0].t < now - 30000) this.hrBuffer.shift();
+
+    let movement = 2;
+    if (this.lastHr !== null) {
+      movement = Math.min(100, Math.abs(hr - this.lastHr) * 5.0);
+    }
+    this.lastHr = hr;
+
+    const rmssd = this._computeRmssd();
+    const rsa = this._estimateBreathingFromRR();
+    const present = contactSupported ? contactDetected : hr > 28;
+
+    this.onReading({
+      t: now,
+      hr,
+      rmssd,
+      br: rsa.br,
+      phase: rsa.phase,
+      hasWaveform: rsa.hasWave,
+      wave: rsa.wave,
+      movement,
+      present,
+      sourceLabel: this.device?.name || 'Coospo Armband',
+    });
+  }
+
+  _computeRmssd() {
+    if (this.rrBuffer.length < 8) return null;
+    const slice = this.rrBuffer.slice(-30);
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 1; i < slice.length; i++) {
+      const diff = slice[i].rr - slice[i - 1].rr;
+      if (Math.abs(diff) < 280) {
+        sumSq += diff * diff;
+        count++;
+      }
+    }
+    if (count < 4) return null;
+    return Math.round(Math.sqrt(sumSq / count));
+  }
+
+  /** Band-smoothed RSA respiratory estimator from beat-to-beat RR intervals. */
+  _estimateBreathingFromRR() {
+    if (this.rrBuffer.length < 18) {
+      return { br: null, phase: null, hasWave: false, wave: 0 };
+    }
+    // 3-point moving average to remove single-beat noise
+    const smooth = [];
+    for (let i = 1; i < this.rrBuffer.length - 1; i++) {
+      smooth.push({
+        t: this.rrBuffer[i].t,
+        v: (this.rrBuffer[i - 1].rr + this.rrBuffer[i].rr + this.rrBuffer[i + 1].rr) / 3,
+      });
+    }
+    const mean = smooth.reduce((a, b) => a + b.v, 0) / smooth.length;
+
+    // Count clean local peaks (exhale troughs / inhale peaks) separated by >= 2.2s
+    const peaks = [];
+    for (let i = 1; i < smooth.length - 1; i++) {
+      if (smooth[i].v < smooth[i - 1].v && smooth[i].v <= smooth[i + 1].v && smooth[i].v < mean - 6) {
+        if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2200) {
+          peaks.push(smooth[i].t);
+        }
+      }
+    }
+    let br = null;
+    if (peaks.length >= 3) {
+      const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
+      if (spanMin > 0.18) {
+        const est = (peaks.length - 1) / spanMin;
+        if (est >= 6 && est <= 24) br = Number(est.toFixed(1));
+      }
+    }
+    const last = smooth[smooth.length - 1];
+    const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
+    const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
+    return { br, phase, hasWave: br !== null, wave: normWave };
+  }
+
+  _emit(status, message) {
+    if (this.onStatusChange) {
+      this.onStatusChange({ status, message, connected: this.connected, deviceName: this.device?.name || null });
+    }
+  }
+}
