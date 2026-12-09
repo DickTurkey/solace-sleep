@@ -10,7 +10,7 @@
  *  3. DEEP_SLEEP: Calm low heart rate + slow metronome-steady breathing for stable
  *     minutes inside the first N hours -> activates rhythmic 0.8 Hz pink-noise bursts.
  *  4. PAUSED_STIR: Instant burst shutoff on movement, HR jump, or irregular breathing;
- *     triggers Wall AC Cold Guard if late-night restlessness suggests you're getting chilly.
+ *     triggers automatic Cold Rescue if armband shows signs of getting too cold.
  *  5. WAKE_PREHEAT: Fires `heatLeadTimeMin` minutes BEFORE wake window -> switches
  *     Wall AC Cool OFF, turns Bed Cooler Pad OFF early, and fires Fireplace Heat
  *     (and/or Wall AC Heat Boost) so the room is warm before you wake!
@@ -83,6 +83,10 @@ export class OvernightSleepEngine {
     this.didSleepAcCool = false;
     this.didBedPadNight = false;
     this.didColdGuard = false;
+    this.coldRescueCount = 0;
+    this.lastColdRescueSec = -9999;
+    this.coldRescueOffAtSec = null;
+    this.rmssdBaseline = null;
     this.didBedPadWakeOff = false;
     this.didPreHeat = false;
     this.didAcBoostOff = false;
@@ -189,6 +193,9 @@ export class OvernightSleepEngine {
     if (typeof reading.rmssd === 'number' && !Number.isNaN(reading.rmssd)) {
       this.rmssdHistory.push(reading.rmssd);
       if (this.rmssdHistory.length > 180) this.rmssdHistory.shift();
+      if (this.asleepConfirmed && reading.movement < this.settings.movementCutoffPct) {
+        this.rmssdBaseline = this.rmssdBaseline === null ? reading.rmssd : this.rmssdBaseline * 0.985 + reading.rmssd * 0.015;
+      }
     }
     if (typeof reading.br === 'number' && !Number.isNaN(reading.br)) {
       this.breathHistory.push({ t: this.simElapsedSec, br: reading.br });
@@ -313,7 +320,51 @@ export class OvernightSleepEngine {
       }
     }
 
-    // 6. Nighttime Wall AC Cold Guard (Summer Cooling Mode only — prevents 4 AM freezing!)
+    // 6. Automatic Body-Driven Cold Rescue (Works in BOTH Winter & Summer!)
+    //    Auto-shuts off a winter Fireplace Cold Rescue pulse after 12 min so you never overheat
+    if (this.coldRescueOffAtSec !== null && this.simElapsedSec >= this.coldRescueOffAtSec && !this.didPreHeat) {
+      this.coldRescueOffAtSec = null;
+      this._roomAction('cold_rescue_heat_off', { reason: 'Room warmed back into comfort zone' });
+      this._logEvent('Cold Rescue warm-up finished — turned heat back off so you stay comfortable.');
+    }
+
+    //    Continuous live armband cold-stress check (restless stir + heart-rate rise / calmness drop)
+    const hrStress = reading.hr !== null && this.hrBaseline !== null && reading.hr - this.hrBaseline >= 6;
+    const calmnessDrop = reading.rmssd !== null && this.rmssdBaseline !== null && reading.rmssd < this.rmssdBaseline * 0.78;
+    const restlessColdCue = ((reading.movement ?? 0) >= this.settings.movementCutoffPct || hrStress) && (calmnessDrop || hrStress);
+
+    if (
+      this.asleepConfirmed &&
+      this.settings.acColdGuardEnabled &&
+      this.settings.acColdGuardOnRestless &&
+      !this.didPreHeat &&
+      !this.didSunrise &&
+      elapsedHours >= 1.5 &&
+      restlessColdCue &&
+      this.coldRescueCount < 3 &&
+      this.simElapsedSec - this.lastColdRescueSec >= 2700 // 45-min cooldown between rescues
+    ) {
+      this.lastColdRescueSec = this.simElapsedSec;
+      this.coldRescueCount++;
+      if (this.settings.acSeasonMode === 'winter_heat_hold') {
+        this.coldRescueOffAtSec = this.simElapsedSec + 12 * 60; // 12-min warm-up pulse
+        this._roomAction('cold_rescue_heat', { pulseMin: 12, source: this.settings.heatSource });
+        this._logEvent('Armband caught signs of getting cold — automatically turned heat up for a 12-min warm-up pulse!');
+      } else if (!this.didColdGuard) {
+        this.didColdGuard = true;
+        this._roomAction(this.settings.acColdGuardAction === 'turn_off' ? 'ac_off' : 'ac_step_up', {
+          reason: 'Cold-stress restlessness detected by armband',
+        });
+        this._logEvent('Armband caught signs of getting cold — automatically warmed up Wall AC setting!');
+      } else {
+        // Already eased AC earlier and STILL showing cold stress -> fire gentle heat pulse!
+        this.coldRescueOffAtSec = this.simElapsedSec + 10 * 60;
+        this._roomAction('cold_rescue_heat', { pulseMin: 10, source: this.settings.heatSource });
+        this._logEvent('Still showing cold signs after easing AC — firing a 10-min gentle heat pulse!');
+      }
+    }
+
+    //    Scheduled 4.5h backup Cold Guard in Summer Cooling Mode (before dream-sleep temp drop)
     if (
       this.asleepConfirmed &&
       this.settings.acEnabled &&
@@ -329,8 +380,8 @@ export class OvernightSleepEngine {
       });
       this._logEvent(
         this.settings.acColdGuardAction === 'turn_off'
-          ? 'Cold Guard: turned Wall AC off before early-morning dream sleep.'
-          : 'Cold Guard: bumped Wall AC temperature up before early-morning dream sleep.'
+          ? 'Cold Rescue: turned Wall AC off before early-morning dream sleep.'
+          : 'Cold Rescue: bumped Wall AC temperature up before early-morning dream sleep.'
       );
     }
 
@@ -358,23 +409,6 @@ export class OvernightSleepEngine {
                 ? `Heart rate jumped (+${Math.round(reading.hr - this.hrBaseline)} bpm)`
                 : 'Breathing rhythm shifted';
           this._setPhase(PHASES.PAUSED_STIR, `Pink noise paused immediately (${reason}).`);
-
-          // Late-night cold-stress restlessness check -> trigger Cold Guard early!
-          if (
-            this.settings.acEnabled &&
-            this.settings.acColdGuardEnabled &&
-            this.settings.acColdGuardOnRestless &&
-            !this.didColdGuard &&
-            !this.didPreHeat &&
-            elapsedHours >= 2.5 &&
-            hrJump
-          ) {
-            this.didColdGuard = true;
-            this._roomAction(this.settings.acColdGuardAction === 'turn_off' ? 'ac_off' : 'ac_step_up', {
-              reason: 'Cold-stress restlessness detected by armband',
-            });
-            this._logEvent('Cold Guard noticed restless stirring — warming Wall AC setting.');
-          }
         } else {
           this.deepSleepTotalSec += dtSec;
           if (this.settings.deepPinkEnabled) this._maybeScheduleBurst(now, reading);
