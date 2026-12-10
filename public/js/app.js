@@ -22,6 +22,9 @@ const REMOTE_SLOTS = [
   { key: 'fireplace_heat_off', label: 'Fireplace Heat Off', group: 'fireplace', essential: true, hint: 'Press Heat Off once (Solace turns heat back off automatically so you never overheat)' },
   { key: 'ac_winter_hold', label: 'Wall AC Night Hold (~65°F)', group: 'fireplace', essential: true, hint: 'Set AC remote to Heat @ 64-66°F (or your winter night temp) and press once' },
   { key: 'ac_off', label: 'Wall AC Off', group: 'fireplace', essential: true, hint: 'Press Power Off on your Wall AC remote once' },
+  // Optional Downstairs AC Buttons (2nd BestCon Puck — Morning Coffee Pre-Heat!)
+  { key: 'downstairs_heat_on', label: 'Downstairs AC Heat On', group: 'downstairs', hint: 'Point your downstairs AC remote at your 2nd puck set to Heat (70–72°F) and press once' },
+  { key: 'downstairs_heat_off', label: 'Downstairs AC Off', group: 'downstairs', hint: 'Press Power Off on your downstairs AC remote pointed at the 2nd puck' },
   // Optional Extra Wall AC Buttons (tucked cleanly inside expandable drawer)
   { key: 'ac_sleep_cool', label: 'Wall AC Summer Cool', group: 'ac', hint: 'Set remote to Cool + your summer night temp, then press once' },
   { key: 'ac_step_up', label: 'Wall AC Warmer (Summer Cold Rescue)', group: 'ac', hint: 'Set remote 3-4° warmer for summer 4 AM comfort, then press once' },
@@ -33,6 +36,15 @@ const REMOTE_SLOTS = [
   { key: 'bed_pad_medium', label: 'Bed Pad Medium Cool', group: 'bed_pad', hint: 'Press Medium cooling speed' },
   { key: 'bed_pad_high', label: 'Bed Pad High Pre-Chill', group: 'bed_pad', hint: 'Press High / Turbo pre-chill speed' },
   { key: 'bed_pad_off', label: 'Bed Pad Off', group: 'bed_pad', hint: 'Press Off on your bed cooling pad remote' },
+  // Optional Roku TV IR Backup (only needed if TV isn't on home Wi-Fi)
+  { key: 'tv_power', label: 'Roku TV Power', group: 'tv', hint: 'Press Power on your Roku TV remote once' },
+  { key: 'tv_options_star', label: 'Roku Star (*) Button', group: 'tv', hint: 'Press the Star (*) Options button on your Roku remote' },
+  { key: 'tv_up', label: 'Roku Up Arrow', group: 'tv', hint: 'Press Up Arrow on your Roku remote' },
+  { key: 'tv_down', label: 'Roku Down Arrow', group: 'tv', hint: 'Press Down Arrow on your Roku remote' },
+  { key: 'tv_left', label: 'Roku Left Arrow', group: 'tv', hint: 'Press Left Arrow on your Roku remote' },
+  { key: 'tv_right', label: 'Roku Right Arrow', group: 'tv', hint: 'Press Right Arrow on your Roku remote' },
+  { key: 'tv_ok', label: 'Roku OK / Select', group: 'tv', hint: 'Press OK / Select on your Roku remote' },
+  { key: 'tv_back', label: 'Roku Back', group: 'tv', hint: 'Press Back on your Roku remote' },
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -54,6 +66,7 @@ class SolaceApp {
     this.hubPollTimer = null;
     this.clockTimer = null;
     this.bedPadQuickOn = false;
+    this.catPadQuickOn = false;
     this.hubArmbandLive = false;
 
     this.waveChart = new BiometricWaveChart($('waveCanvas'));
@@ -329,6 +342,10 @@ class SolaceApp {
       this.audio.playGentleWakeChime(payload.volumePct || this.settings.wakeChimeVolumePct);
       return;
     }
+    if (action === 'stop_sleep_audio') {
+      this.audio.stopAll();
+      return;
+    }
 
     // In Fast Sleep Preview, log hardware actions cleanly without blasting real bedroom gear mid-day
     if (this.sleepEngine.simulatedMode) {
@@ -337,7 +354,15 @@ class SolaceApp {
 
     // Send real bedroom command to Local Hub (or Cloud Relay)
     const res = await this.api.sendHubCommand(action, payload, this.settings.localHubUrl);
+    if (action === 'tv_night_mode_on' && res.skipped) {
+      this.sleepEngine.markTvNightModeSkipped();
+    }
     if (res.via === 'offline') {
+      if (action === 'pandora_play') {
+        const url = payload.stationUrl || this.settings.pandoraStationUrl || 'https://www.pandora.com';
+        window.open(url, '_blank', 'noopener');
+        return;
+      }
       this._appendEvent({
         simMin: Math.round(this.sleepEngine.simElapsedSec / 60),
         message: `Queued ${action.replace(/_/g, ' ')} (connect Bedroom Hub to trigger live gear).`,
@@ -373,13 +398,43 @@ class SolaceApp {
       this.bedPadQuickOn = !this.bedPadQuickOn;
       cmd = this.bedPadQuickOn ? 'bed_pad_night_level' : 'bed_pad_off';
       payload = { level: this.settings.bedPadDeepLevel };
+    } else if (action === 'cat_pad_toggle') {
+      this.catPadQuickOn = !this.catPadQuickOn;
+      cmd = this.catPadQuickOn ? 'cat_pad_on' : 'cat_pad_off';
+      payload = { plugIp: this.settings.catPadPlugIp || '' };
+    } else if (action === 'cat_pad_on' || action === 'cat_pad_off') {
+      this.catPadQuickOn = action === 'cat_pad_on';
+      payload = { plugIp: this.settings.catPadPlugIp || '' };
+    } else if (action === 'tv_night_mode_on') {
+      payload = {
+        ip: this.settings.rokuTvIp || '',
+        macro: this.settings.rokuTvNightMacro || 'Info,Down,Select,Down,Right,Back',
+        delayMs: this.settings.rokuTvStepDelayMs || 600,
+        force: true,
+      };
+    } else if (action === 'tv_power_off') {
+      payload = { ip: this.settings.rokuTvIp || '', usedNightMode: true };
+    } else if (action === 'tv_morning_restore') {
+      payload = {
+        ip: this.settings.rokuTvIp || '',
+        macro: this.settings.rokuTvNormalMacro || 'Info,Down,Select,Down,Left,Back',
+        delayMs: this.settings.rokuTvStepDelayMs || 600,
+        wakeWaitSec: 6.0,
+      };
+    } else if (action === 'pandora_play') {
+      this.audio.stopAll();
+      payload = { stationUrl: this.settings.pandoraStationUrl || 'https://www.pandora.com' };
     }
 
     const res = await this.api.sendHubCommand(cmd, payload, this.settings.localHubUrl);
     if (res.via === 'local') {
-      this._toast(`Sent directly to Bedroom Hub: ${cmd.replace(/_/g, ' ')}`);
+      this._toast(res.message || `Sent directly to Bedroom Hub: ${cmd.replace(/_/g, ' ')}`);
     } else if (res.via === 'cloud') {
       this._toast(`Sent over Cloud Sync to your Bedroom Hub!`);
+    } else if (action === 'pandora_play') {
+      const url = (this.settings.pandoraStationUrl || '').trim() || 'https://www.pandora.com';
+      window.open(url, '_blank', 'noopener');
+      this._toast('Opened your Pandora station!');
     } else {
       this._toast('Preview mode — start your Bedroom Hub on Surface Pro/Mac to control live gear.');
     }
@@ -593,6 +648,44 @@ class SolaceApp {
       this._scheduleSave();
     });
     this._bindRange('rngPadOffMin', 'valPadOffMin', 'bedPadAutoOffBeforeWakeMin', (v) => `${v} min early`, () => this._renderNightTimeline());
+
+    // Cat Heated Bed (Kasa Wi-Fi Smart Plug) & Downstairs Morning Coffee Pre-Heat (2nd Puck)
+    this._bindSwitch('chkCatPadEnabled', 'catPadEnabled');
+    this._bindSwitch('chkCatPadBedtime', 'catPadAutoOnAtBedtime');
+    this._bindSwitch('chkCatPadWakeOff', 'catPadAutoOffAtWake');
+    this._bindSwitch('chkDownstairsHeat', 'downstairsHeatEnabled');
+    this._bindRange('rngDownstairsLead', 'valDownstairsLead', 'downstairsHeatLeadTimeMin', (v) => `${v} min early`);
+    this._bindRange('rngDownstairsOff', 'valDownstairsOff', 'downstairsHeatAutoOffAfterWakeMin', (v) => `${v} min after`);
+
+    // Bedtime Roku TV & Morning Pandora Music
+    this._bindSwitch('chkRokuTvEnabled', 'rokuTvEnabled', () => this._renderNightTimeline());
+    this._bindSwitch('chkRokuTvNight', 'rokuTvNightModeAtBedtime');
+    this._bindSwitch('chkRokuTvAutoOff', 'rokuTvAutoOffOnSleep');
+    this._bindSwitch('chkRokuTvMorningRestore', 'rokuTvMorningRestore');
+    $('inpRokuTvIp').addEventListener('change', (e) => {
+      this.settings.rokuTvIp = e.target.value.trim();
+      this.sleepEngine.updateSettings(this.settings);
+      this._scheduleSave();
+    });
+    $('inpRokuNightMacro').addEventListener('change', (e) => {
+      this.settings.rokuTvNightMacro = e.target.value.trim() || 'Info,Down,Select,Down,Right,Back';
+      this.sleepEngine.updateSettings(this.settings);
+      this._scheduleSave();
+    });
+    $('inpRokuNormalMacro').addEventListener('change', (e) => {
+      this.settings.rokuTvNormalMacro = e.target.value.trim() || 'Info,Down,Select,Down,Left,Back';
+      this.sleepEngine.updateSettings(this.settings);
+      this._scheduleSave();
+    });
+
+    this._bindSwitch('chkPandoraEnabled', 'pandoraEnabled', () => this._renderNightTimeline());
+    $('inpPandoraUrl').addEventListener('change', (e) => {
+      this.settings.pandoraStationUrl = e.target.value.trim();
+      this.sleepEngine.updateSettings(this.settings);
+      this._scheduleSave();
+    });
+    this._bindSwitch('chkPandoraOnMoving', 'pandoraTriggerOnMoving');
+    this._bindSwitch('chkPandoraOnBandOff', 'pandoraTriggerOnBandOff');
   }
 
   // =========================================================================
@@ -655,6 +748,37 @@ class SolaceApp {
 
     $('btnConnectArmbandSetup').addEventListener('click', () => this._connectDirectArmband());
     $('btnDisconnectArmband').addEventListener('click', () => this.ble.disconnect());
+
+    $('btnDiscoverPlugs').addEventListener('click', async () => {
+      const res = await this.api.sendHubCommand('discover_plugs', {}, this.settings.localHubUrl);
+      if (res.plugs && res.plugs.length) {
+        if (res.catPlugIp) {
+          this.settings.catPadPlugIp = res.catPlugIp;
+          this._scheduleSave();
+        }
+        $('kasaPlugList').textContent = `Found ${res.plugs.length} Kasa plug(s): ${res.plugs.map((p) => `${p.alias} (${p.ip})`).join(', ')}`;
+        this._toast(`Found ${res.plugs.length} Kasa smart plug(s)!`);
+      } else if (res.via === 'cloud') {
+        this._toast('Asked your Bedroom Hub to scan for Kasa smart plugs...');
+      } else {
+        this._toast('Start your Bedroom Hub first to scan for Kasa Wi-Fi plugs.');
+      }
+    });
+
+    $('btnDiscoverRoku').addEventListener('click', async () => {
+      const res = await this.api.sendHubCommand('discover_roku', { ip: this.settings.rokuTvIp || '' }, this.settings.localHubUrl);
+      if (res.ok && res.roku?.ip) {
+        this.settings.rokuTvIp = res.roku.ip;
+        $('inpRokuTvIp').value = res.roku.ip;
+        this._scheduleSave();
+        $('rokuTvStatusList').textContent = `Ready: ${res.roku.name || 'Roku TV'} (${res.roku.ip} • ${res.roku.isOn ? 'Currently On' : 'Standby'})`;
+        this._toast(`Found ${res.roku.name || 'your Roku TV'} on home Wi-Fi!`);
+      } else if (res.via === 'cloud') {
+        this._toast('Asked your Bedroom Hub to scan for your Roku TV...');
+      } else {
+        this._toast(res.message || 'Start your Bedroom Hub first to find your Roku TV on Wi-Fi.');
+      }
+    });
   }
 
   async _connectDirectArmband() {
@@ -674,13 +798,18 @@ class SolaceApp {
     txt.textContent = s.connected ? s.deviceName || 'Armband Connected' : s.status === 'connecting' ? 'Searching Armband...' : 'Armband Standby';
     $('btnDisconnectArmband').style.display = s.connected ? 'inline-flex' : 'none';
     $('btnConnectArmbandHero').textContent = s.connected ? 'Armband Connected' : 'Connect Armband';
+    if (!s.connected && (s.status === 'reconnecting' || s.status === 'disconnected') && this.sleepEngine.running) {
+      this.sleepEngine.notifyArmbandRemoved();
+    }
   }
 
   _renderRemoteGrid() {
     const groups = {
       fireplace: $('remoteGridFireplace'),
+      downstairs: $('remoteGridDownstairs'),
       ac: $('remoteGridAc'),
       bed_pad: $('remoteGridBedPad'),
+      tv: $('remoteGridTv'),
     };
     Object.values(groups).forEach((el) => { if (el) el.innerHTML = ''; });
 
@@ -766,6 +895,7 @@ class SolaceApp {
       const parts = [];
       parts.push(st.lifxCount ? `${st.lifxCount} LIFX bulb(s)` : 'LIFX standby');
       parts.push(st.puckConnected ? `BestCon Puck ready` : 'Puck standby');
+      if (st.rokuTvIp) parts.push(`${st.rokuTvName || 'Roku TV'} ready`);
       parts.push(st.armbandConnected ? `Armband ${st.hr || '--'} bpm` : 'Armband standby');
       $('hubHardwareSummary').textContent = `Connected hardware: ${parts.join(' • ')}`;
 
@@ -773,24 +903,40 @@ class SolaceApp {
         $('lifxDeviceList').textContent = `Ready: ${st.lifxLabels.join(', ')}`;
       }
       if (st.puckIp) {
-        $('puckStatusText').textContent = `Ready on home Wi-Fi (${st.puckIp})`;
+        $('puckStatusText').textContent = st.downstairsPuckIp
+          ? `Bedroom Puck (${st.puckIp}) + Downstairs Puck (${st.downstairsPuckIp})`
+          : `Ready on home Wi-Fi (${st.puckIp})`;
+      }
+      if (st.kasaPlugs && st.kasaPlugs.length) {
+        $('kasaPlugList').textContent = `Ready: ${st.kasaPlugs.map((p) => `${p.alias} (${p.ip})`).join(', ')}`;
+      }
+      if (st.rokuTvIp) {
+        $('rokuTvStatusList').textContent = `Ready: ${st.rokuTvName || 'Roku TV'} (${st.rokuTvIp})`;
       }
 
       // Feed live armband vitals streamed by Bedroom Hub (lets iPhone watch Surface Pro's armband!)
       if (st.armbandConnected && typeof st.hr === 'number' && !this.ble.connected && !this.simulator.running) {
         this.hubArmbandLive = true;
-        $('dotArmband').className = 'status-dot online';
-        $('txtArmband').textContent = `Armband (${st.hr} bpm)`;
+        const present = st.armbandPresent !== false;
+        $('dotArmband').className = 'status-dot' + (present ? ' online' : ' warm');
+        $('txtArmband').textContent = present ? `Armband (${st.hr} bpm)` : 'Armband Off Arm';
         this._handleBiometricReading({
           t: Date.now(),
           hr: st.hr,
           rmssd: st.rmssd ?? null,
           br: st.br ?? null,
           movement: st.movement ?? 2,
-          present: true,
+          present,
           hasWaveform: false,
           wave: Math.sin(Date.now() / 1100) * 0.5,
         });
+      } else if (this.hubArmbandLive && !st.armbandConnected && !this.ble.connected && !this.simulator.running) {
+        this.hubArmbandLive = false;
+        $('dotArmband').className = 'status-dot';
+        $('txtArmband').textContent = 'Armband Standby';
+        if (this.sleepEngine.running) {
+          this.sleepEngine.notifyArmbandRemoved();
+        }
       }
     } else {
       dot.className = 'status-dot';
@@ -1015,6 +1161,8 @@ class SolaceApp {
     setRange('rngColdGuardHrs', 'valColdGuardHrs', s.acColdGuardAfterHours, (v) => `${Number(v).toFixed(1)} hrs`);
     setRange('rngPadPreMin', 'valPadPreMin', s.bedPadPreCoolBeforeMin, (v) => `${v} min`);
     setRange('rngPadOffMin', 'valPadOffMin', s.bedPadAutoOffBeforeWakeMin, (v) => `${v} min early`);
+    setRange('rngDownstairsLead', 'valDownstairsLead', s.downstairsHeatLeadTimeMin ?? 30, (v) => `${v} min early`);
+    setRange('rngDownstairsOff', 'valDownstairsOff', s.downstairsHeatAutoOffAfterWakeMin ?? 60, (v) => `${v} min after`);
 
     // Switches & Selects
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
@@ -1035,6 +1183,21 @@ class SolaceApp {
     $('chkBedPadEnabled').checked = !!s.bedPadEnabled;
     $('chkBedPadPreCool').checked = !!s.bedPadPreCoolEnabled;
     $('selBedPadLevel').value = s.bedPadDeepLevel || 'medium';
+    $('chkCatPadEnabled').checked = s.catPadEnabled !== false;
+    $('chkCatPadBedtime').checked = s.catPadAutoOnAtBedtime !== false;
+    $('chkCatPadWakeOff').checked = s.catPadAutoOffAtWake !== false;
+    $('chkDownstairsHeat').checked = s.downstairsHeatEnabled !== false;
+    $('chkRokuTvEnabled').checked = s.rokuTvEnabled !== false;
+    $('chkRokuTvNight').checked = s.rokuTvNightModeAtBedtime !== false;
+    $('chkRokuTvAutoOff').checked = s.rokuTvAutoOffOnSleep !== false;
+    $('chkRokuTvMorningRestore').checked = s.rokuTvMorningRestore !== false;
+    $('inpRokuTvIp').value = s.rokuTvIp || '';
+    $('inpRokuNightMacro').value = s.rokuTvNightMacro || 'Info,Down,Select,Down,Right,Back';
+    $('inpRokuNormalMacro').value = s.rokuTvNormalMacro || 'Info,Down,Select,Down,Left,Back';
+    $('chkPandoraEnabled').checked = s.pandoraEnabled !== false;
+    $('inpPandoraUrl').value = s.pandoraStationUrl || '';
+    $('chkPandoraOnMoving').checked = s.pandoraTriggerOnMoving !== false;
+    $('chkPandoraOnBandOff').checked = s.pandoraTriggerOnBandOff !== false;
 
     this.audio.setOutputDevice(s.audioOutputDevice);
     this._renderPreHeatBanner();
@@ -1100,15 +1263,21 @@ class SolaceApp {
       {
         time: this._fmtHM(bedMin),
         name: 'Zero-Blue Sunset & Audio',
-        note: s.bedPadEnabled && s.bedPadPreCoolEnabled
-          ? `${s.sunsetDurationMin}m dim-down + bed pad pre-chill`
-          : `${s.sunsetDurationMin}m sunset + calming audio`,
+        note: s.rokuTvEnabled && s.rokuTvNightModeAtBedtime
+          ? `${s.sunsetDurationMin}m sunset + Roku TV warm mode`
+          : s.bedPadEnabled && s.bedPadPreCoolEnabled
+            ? `${s.sunsetDurationMin}m dim-down + bed pad pre-chill`
+            : `${s.sunsetDurationMin}m sunset + calming audio`,
         active: activePhase === PHASES.FALLING_ASLEEP,
       },
       {
         time: 'On Sleep',
-        name: 'Audio Off & Room Cool',
-        note: s.acEnabled && s.acCoolOnSleep ? 'Fades audio off + Wall AC Cool' : 'Fades audio & lamp off',
+        name: 'Audio & TV Off',
+        note: s.rokuTvEnabled && s.rokuTvAutoOffOnSleep
+          ? 'TV & audio off + night climate'
+          : s.acEnabled && s.acCoolOnSleep
+            ? 'Fades audio off + Wall AC Cool'
+            : 'Fades audio & lamp off',
         active: activePhase === PHASES.ASLEEP_LIGHT,
       },
       {
@@ -1130,7 +1299,7 @@ class SolaceApp {
       {
         time: this._fmtHM(wakeMin),
         name: 'Light-Sleep Sunrise',
-        note: `${s.sunriseDurationMin}m natural dawn${s.wakeChimeEnabled ? ' + soft chime' : ''}`,
+        note: `${s.sunriseDurationMin}m dawn${s.pandoraEnabled ? ' → morning Pandora' : s.wakeChimeEnabled ? ' + soft chime' : ''}`,
         active: activePhase === PHASES.SUNRISE_WAKE,
       },
     ];
