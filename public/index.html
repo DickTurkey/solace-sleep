@@ -41,6 +41,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         <span>Light, Heat &amp; Cool</span>
       </button>
+      <button class="nav-btn" data-view="schedules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>Schedules &amp; All-Off</span>
+      </button>
       <button class="nav-btn" data-view="hub">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
         <span>Bedroom Hub</span>
@@ -171,6 +175,45 @@
               </div>
             </div>
             <div class="timeline-strip" id="timelineStrip"></div>
+          </div>
+
+          <!-- Mobile Cloud Remote: PC Music, Pandora & Bose Speaker Volume -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Remote Music &amp; Speaker Control (Bedside PC Hub)</h2>
+                <p class="card-desc" id="pcRemoteStatusText">Control your bedside PC speaker volume, Pandora playback, and sleep mode straight from your phone over cloud sync.</p>
+              </div>
+              <span class="badge teal" id="badgePcVolume">Speaker 55%</span>
+            </div>
+
+            <div class="slider-group" style="margin-bottom:10px;">
+              <div class="slider-head">
+                <span class="control-label">PC / Bluetooth Bose Speaker Volume</span>
+                <span class="control-val" id="valPcVolume">55%</span>
+              </div>
+              <input type="range" id="rngPcVolume" min="0" max="100" step="1" value="55" />
+            </div>
+
+            <div class="remote-music-controls">
+              <button class="btn btn-sm btn-primary" data-quick="pandora_play">Play Pandora</button>
+              <button class="btn btn-sm" data-quick="media_play_pause">Play / Pause</button>
+              <button class="btn btn-sm" data-quick="media_next">Next Song</button>
+              <button class="btn btn-sm" data-quick="pandora_stop">Stop Music</button>
+              <button class="btn btn-sm" id="btnVolDown">Vol -5%</button>
+              <button class="btn btn-sm" id="btnVolUp">Vol +5%</button>
+              <button class="btn btn-sm" data-quick="volume_mute_toggle" id="btnPcMute">Mute</button>
+              <button class="btn btn-sm btn-warm" data-quick="pc_start_sleep">Start Sleep on PC</button>
+              <button class="btn btn-sm" data-quick="pc_stop_sleep">Stop Sleep on PC</button>
+            </div>
+
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div class="muted-note" id="tonightAllOffLabel">Daily Master All-Off is armed for <strong>7:20 AM</strong> (turns off heat, AC, downstairs, cat pad, light, TV, and music).</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-danger" data-quick="master_all_off">Turn Everything Off Now</button>
+                <button class="btn btn-sm" id="btnJumpSchedules">Edit Schedules</button>
+              </div>
+            </div>
           </div>
 
           <div class="grid-2">
@@ -951,7 +994,73 @@
       </section>
 
       <!-- ================================================================
-           VIEW 4: BEDROOM HUB & ZERO-APP SETUP
+           VIEW 4: DAILY SCHEDULES & MASTER ALL-OFF (PC CENTRAL HUB)
+           ================================================================ -->
+      <section class="view-panel" id="view-schedules">
+        <div class="stack">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Master Daily All-Off Shutoff (PC Central Hub)</h2>
+                <p class="card-desc">Runs automatically every morning on your bedside PC even if your phone is away or closed. Adjust the time from your phone anytime and it syncs to your PC within 2 seconds.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="chkMasterAllOffEnabled" checked /><span class="switch-track"></span></label>
+            </div>
+
+            <div class="grid-2">
+              <div class="field-stack">
+                <label for="inpMasterAllOffTime">Turn Everything Off At</label>
+                <input type="time" id="inpMasterAllOffTime" value="07:20" />
+              </div>
+              <div class="field-stack">
+                <label for="selMasterAllOffDays">Active Days</label>
+                <select id="selMasterAllOffDays">
+                  <option value="all" selected>Every Day</option>
+                  <option value="weekdays">Weekdays Only (Mon - Fri)</option>
+                  <option value="weekends">Weekends Only (Sat - Sun)</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="margin-top:16px;">
+              <strong style="font-size:0.88rem;display:block;margin-bottom:4px;">Choose Everything Included in Master All-Off</strong>
+              <div class="check-grid">
+                <label class="check-pill"><input type="checkbox" id="chkAllOffHeat" checked /><span>Bedroom Fireplace &amp; Wall Heat</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffAc" checked /><span>Bedroom Wall AC (Cool / Hold)</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffDownstairs" checked /><span>Downstairs Morning Coffee Heat</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffBedPad" checked /><span>Water-Cooled Bed Pad</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffCatPad" checked /><span>Cat Heated Bed (Kasa Plug)</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffLight" checked /><span>Bedside LIFX Light</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffTv" checked /><span>Bedroom Roku TV</span></label>
+                <label class="check-pill"><input type="checkbox" id="chkAllOffMusic" checked /><span>Pandora &amp; Bedside Sleep Audio</span></label>
+              </div>
+            </div>
+
+            <div class="preheat-banner" id="schedulerLiveNote" style="margin-top:16px;">
+              Master All-Off is armed for <strong>7:20 AM</strong> (Every Day). Your bedside PC Hub runs this schedule automatically by local clock.
+            </div>
+
+            <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;">
+              <button class="btn btn-danger btn-sm" data-quick="master_all_off">Turn Everything Off Right Now</button>
+              <button class="btn btn-sm btn-primary" id="btnSyncAllOffTimes">Set All Device Off Times to Match Master Time</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Individual Device Schedules (Turn On &amp; Turn Off Times)</h2>
+                <p class="card-desc">Set exact daily ON and OFF clock times for every device in your bedroom and downstairs. Leave Turn ON blank if you only want a scheduled Turn OFF time.</p>
+              </div>
+              <span class="badge teal" id="badgeArmedSchedules">2 schedules armed</span>
+            </div>
+            <div class="schedule-grid" id="deviceSchedulesGrid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           VIEW 5: BEDROOM HUB & ZERO-APP SETUP
            ================================================================ -->
       <section class="view-panel" id="view-hub">
         <div class="stack">
@@ -1248,6 +1357,10 @@
     <button class="mobile-nav-btn" data-view="room">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
       <span>Room</span>
+    </button>
+    <button class="mobile-nav-btn" data-view="schedules">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>Times</span>
     </button>
     <button class="mobile-nav-btn" data-view="hub">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
