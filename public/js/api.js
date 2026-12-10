@@ -98,11 +98,39 @@ export const DEFAULT_SETTINGS = {
   rokuTvNormalMacro: 'Info,Down,Select,Down,Left,Back',
   rokuTvStepDelayMs: 600,
 
-  // Morning Up-and-Moving Pandora Auto-Play (Bluetooth Bose Speaker)
+  // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (Bluetooth Bose Speaker)
   pandoraEnabled: true,
   pandoraStationUrl: '',
   pandoraTriggerOnMoving: true,
   pandoraTriggerOnBandOff: true,
+  pcSpeakerVolumePct: 55,
+
+  // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler — default 7:20 AM!)
+  masterAllOffEnabled: true,
+  masterAllOffTime: '07:20',
+  masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
+  masterAllOffTargets: {
+    heat: true,
+    ac: true,
+    downstairs: true,
+    bedPad: true,
+    catPad: true,
+    light: true,
+    tv: true,
+    music: true,
+  },
+
+  // Individual 24/7 Device Schedules (PC Hub runs these by local clock!)
+  deviceSchedules: {
+    light: { enabled: false, onTime: '22:30', offTime: '07:20', days: 'all' },
+    heat: { enabled: false, onTime: '05:45', offTime: '07:20', days: 'all' },
+    ac: { enabled: false, onTime: '23:00', offTime: '07:20', days: 'all' },
+    downstairs: { enabled: true, onTime: '05:45', offTime: '07:20', days: 'all' },
+    catPad: { enabled: true, onTime: '22:30', offTime: '07:20', days: 'all' },
+    bedPad: { enabled: false, onTime: '22:10', offTime: '07:20', days: 'all' },
+    tv: { enabled: false, onTime: '22:30', offTime: '07:20', days: 'all' },
+    pandora: { enabled: false, onTime: '06:45', offTime: '07:20', days: 'all' },
+  },
 
   // Gentle Morning Chime Backup
   wakeChimeEnabled: true,
@@ -116,12 +144,27 @@ const LS_SETTINGS = 'solace_settings_v2';
 const LS_SESSIONS = 'solace_sessions_v2';
 const LS_IR_CODES = 'solace_ir_codes_v2';
 
+export function mergeWithDefaults(raw = {}) {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  merged.masterAllOffTargets = {
+    ...DEFAULT_SETTINGS.masterAllOffTargets,
+    ...((raw && raw.masterAllOffTargets) || {}),
+  };
+  const sched = {};
+  for (const [k, def] of Object.entries(DEFAULT_SETTINGS.deviceSchedules)) {
+    sched[k] = { ...def, ...((raw && raw.deviceSchedules && raw.deviceSchedules[k]) || {}) };
+  }
+  merged.deviceSchedules = sched;
+  return merged;
+}
+
 export class SolaceApi {
   constructor() {
     this.user = null;
     this.cloudAvailable = false;
     this.localHubReachable = false;
     this.localHubStatus = null;
+    this.lastSettingsUpdatedAt = null;
   }
 
   async _fetchJson(url, opts = {}) {
@@ -150,8 +193,10 @@ export class SolaceApi {
         const me = await this._fetchJson('/api/auth/me');
         this.user = me.user || null;
         if (this.user && me.settings) {
-          this.saveLocalSettings(me.settings);
-          return { user: this.user, settings: { ...DEFAULT_SETTINGS, ...me.settings } };
+          this.lastSettingsUpdatedAt = me.settingsUpdatedAt || null;
+          const merged = mergeWithDefaults(me.settings);
+          this.saveLocalSettings(merged);
+          return { user: this.user, settings: merged };
         }
       } catch {
         this.user = null;
@@ -164,9 +209,9 @@ export class SolaceApi {
   loadLocalSettings() {
     try {
       const raw = localStorage.getItem(LS_SETTINGS);
-      return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+      return raw ? mergeWithDefaults(JSON.parse(raw)) : mergeWithDefaults({});
     } catch {
-      return { ...DEFAULT_SETTINGS };
+      return mergeWithDefaults({});
     }
   }
 
@@ -177,14 +222,15 @@ export class SolaceApi {
   }
 
   async saveSettings(settings) {
-    const merged = { ...DEFAULT_SETTINGS, ...settings };
+    const merged = mergeWithDefaults(settings);
     this.saveLocalSettings(merged);
     if (this.cloudAvailable && this.user) {
       try {
-        await this._fetchJson('/api/settings', {
+        const res = await this._fetchJson('/api/settings', {
           method: 'PUT',
           body: JSON.stringify({ settings: merged }),
         });
+        if (res.updatedAt) this.lastSettingsUpdatedAt = res.updatedAt;
       } catch (e) {
         console.warn('Cloud settings sync skipped:', e.message);
       }
@@ -192,6 +238,22 @@ export class SolaceApi {
     // Also push straight to local Bedroom Hub if reachable
     this._pushSettingsToLocalHub(merged).catch(() => {});
     return merged;
+  }
+
+  async pullRemoteSettingsIfChanged(remoteUpdatedAt) {
+    if (!this.cloudAvailable || !this.user) return null;
+    if (remoteUpdatedAt && remoteUpdatedAt === this.lastSettingsUpdatedAt) return null;
+    try {
+      const res = await this._fetchJson('/api/settings');
+      if (res.settings) {
+        this.lastSettingsUpdatedAt = res.updatedAt || remoteUpdatedAt || this.lastSettingsUpdatedAt;
+        const merged = mergeWithDefaults(res.settings);
+        this.saveLocalSettings(merged);
+        this._pushSettingsToLocalHub(merged).catch(() => {});
+        return merged;
+      }
+    } catch {}
+    return null;
   }
 
   async signup(email, password, displayName) {
@@ -212,7 +274,7 @@ export class SolaceApi {
       body: JSON.stringify({ email, password }),
     });
     this.user = data.user;
-    const merged = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+    const merged = mergeWithDefaults(data.settings || {});
     this.saveLocalSettings(merged);
     return { user: this.user, settings: merged };
   }
@@ -326,7 +388,13 @@ export class SolaceApi {
   async getHubStatus(localHubUrl) {
     const local = await this.checkLocalHub(localHubUrl);
     if (local) {
-      return { online: true, mode: 'local', status: local, recentCommands: [] };
+      return {
+        online: true,
+        mode: 'local',
+        status: local,
+        settingsUpdatedAt: local.settingsUpdatedAt || null,
+        recentCommands: [],
+      };
     }
     if (this.cloudAvailable && this.user) {
       try {
@@ -334,7 +402,7 @@ export class SolaceApi {
         return { ...cloud, mode: 'cloud' };
       } catch {}
     }
-    return { online: false, mode: 'none', status: null, recentCommands: [] };
+    return { online: false, mode: 'none', status: null, settingsUpdatedAt: null, recentCommands: [] };
   }
 
   async sendHubCommand(commandType, payload = {}, localHubUrl = '') {
