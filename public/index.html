@@ -212,9 +212,25 @@
                   <span class="quick-btn-title">Water Bed Pad</span>
                   <span class="quick-btn-sub" id="quickPadSub">Ready when added</span>
                 </button>
+                <button class="quick-btn" data-quick="cat_pad_toggle">
+                  <span class="quick-btn-title">Cat Heated Bed</span>
+                  <span class="quick-btn-sub" id="quickCatSub">Warm pad in his room</span>
+                </button>
+                <button class="quick-btn" data-quick="downstairs_heat_on">
+                  <span class="quick-btn-title">Warm Downstairs</span>
+                  <span class="quick-btn-sub" id="quickDownstairsSub">Morning coffee pre-heat</span>
+                </button>
+                <button class="quick-btn" data-quick="tv_night_mode_on">
+                  <span class="quick-btn-title">Roku TV Night Mode</span>
+                  <span class="quick-btn-sub">Warm no-blue TV picture</span>
+                </button>
+                <button class="quick-btn" data-quick="pandora_play">
+                  <span class="quick-btn-title">Morning Pandora</span>
+                  <span class="quick-btn-sub">Play station on Bose</span>
+                </button>
                 <button class="quick-btn" data-quick="wake_chime">
                   <span class="quick-btn-title">Preview Wake Chime</span>
-                  <span class="quick-btn-sub">Soft morning chord</span>
+                  <span class="quick-btn-sub">105 BPM melodic wake</span>
                 </button>
               </div>
             </div>
@@ -774,6 +790,163 @@
               </div>
             </div>
           </div>
+
+          <!-- Cat Heated Bed & Downstairs Morning Coffee Heat -->
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Cat Heated Bed (Kasa Wi-Fi Smart Plug)</h2>
+                  <p class="card-desc">Turns on your cat's claw-proof heated pad in his own room at bedtime so he curls up cozy and leaves you alone all night.</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkCatPadEnabled" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="control-row">
+                <div>
+                  <div class="control-label">Turn Cat Pad On at Bedtime</div>
+                  <div class="control-help">Automatically flips his Kasa Wi-Fi plug on the instant you start your night.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkCatPadBedtime" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="control-row">
+                <div>
+                  <div class="control-label">Turn Cat Pad Off After Wake-Up</div>
+                  <div class="control-help">Shuts his heated pad off cleanly 15 minutes after sunrise finishes.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkCatPadWakeOff" checked /><span class="switch-track"></span></label>
+              </div>
+              <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-primary" data-quick="cat_pad_on">Turn Cat Pad ON</button>
+                <button class="btn btn-sm" data-quick="cat_pad_off">Turn Cat Pad OFF</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Downstairs Morning Coffee Heat (2nd Puck)</h2>
+                  <p class="card-desc">Pre-heats your downstairs AC early via your 2nd BestCon puck so the kitchen is already cozy when you walk down for coffee.</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkDownstairsHeat" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Start Warming Downstairs Early</span>
+                  <span class="control-val" id="valDownstairsLead">30 min early</span>
+                </div>
+                <input type="range" id="rngDownstairsLead" min="5" max="60" step="5" value="30" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Auto-Off After Wake-Up</span>
+                  <span class="control-val" id="valDownstairsOff">60 min after</span>
+                </div>
+                <input type="range" id="rngDownstairsOff" min="15" max="120" step="15" value="60" />
+              </div>
+              <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-warm" data-quick="downstairs_heat_on">Warm Downstairs Now</button>
+                <button class="btn btn-sm" data-quick="downstairs_heat_off">Downstairs Heat Off</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bedtime Roku TV & Morning Pandora Music -->
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Bedtime Roku TV (No-Blue Mode &amp; Auto-Off)</h2>
+                  <p class="card-desc">Follows your bedtime sunset timeline: switches your Roku TV to warm low-blue night picture mode, shuts the TV off automatically when your armband sees you drifting to sleep, and turns it on briefly when you take your armband off in the morning to reset picture mode back to Normal before shutting it back off.</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkRokuTvEnabled" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="control-row">
+                <div>
+                  <div class="control-label">Switch TV to Warm No-Blue Mode at Bedtime</div>
+                  <div class="control-help">Only runs if your Roku TV is already turned on when you start bedtime.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkRokuTvNight" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="control-row">
+                <div>
+                  <div class="control-label">Auto-Turn TV Off When About to Sleep</div>
+                  <div class="control-help">Shuts the TV off cleanly as soon as your armband detects you drifting off.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkRokuTvAutoOff" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="control-row">
+                <div>
+                  <div class="control-label">Morning Picture Restore When Armband Comes Off</div>
+                  <div class="control-help">Wakes TV briefly, switches picture back to Normal, and turns the TV right back off.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkRokuTvMorningRestore" checked /><span class="switch-track"></span></label>
+              </div>
+
+              <details style="margin-top:12px;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:12px;padding:10px 12px;">
+                <summary style="cursor:pointer;font-weight:600;font-size:0.84rem;color:var(--text-dim);">Customize Your Roku TV Picture Menu Clicks</summary>
+                <div class="stack" style="gap:10px;margin-top:10px;">
+                  <div class="control-help">Different Roku TV brands put Picture Mode in slightly different menu rows after pressing the Star (*) button (<code>Info</code>). Tap Test Night Mode while watching TV once and tweak the clicks below if needed.</div>
+                  <div class="field-stack">
+                    <label for="inpRokuTvIp">Roku TV Address (optional, auto-found on Wi-Fi)</label>
+                    <input type="text" id="inpRokuTvIp" placeholder="Auto-detect on home Wi-Fi" />
+                  </div>
+                  <div class="field-stack">
+                    <label for="inpRokuNightMacro">Bedtime Warm / Night Mode Remote Clicks</label>
+                    <input type="text" id="inpRokuNightMacro" value="Info,Down,Select,Down,Right,Back" />
+                  </div>
+                  <div class="field-stack">
+                    <label for="inpRokuNormalMacro">Morning Back-to-Normal Remote Clicks</label>
+                    <input type="text" id="inpRokuNormalMacro" value="Info,Down,Select,Down,Left,Back" />
+                  </div>
+                </div>
+              </details>
+
+              <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-primary" data-quick="tv_night_mode_on">Test Night Mode</button>
+                <button class="btn btn-sm" data-quick="tv_power_off">Turn TV Off</button>
+                <button class="btn btn-sm btn-warm" data-quick="tv_morning_restore">Test Morning Restore</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Morning Pandora Music (Bose Speaker)</h2>
+                  <p class="card-desc">Once your armband detects you are awake and moving around, Solace silences sleep audio and automatically starts your favorite Pandora station straight through your Bluetooth Bose speaker.</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkPandoraEnabled" checked /><span class="switch-track"></span></label>
+              </div>
+
+              <div class="field-stack" style="margin-top:4px;">
+                <label for="inpPandoraUrl">Your Pandora Station Web Link</label>
+                <input type="url" id="inpPandoraUrl" placeholder="https://www.pandora.com/station/play/..." />
+                <div class="control-help">Open Pandora on your bedside computer, pick your favorite morning station, copy the link from the address bar, and paste it here (leave blank to open your default Pandora home page).</div>
+              </div>
+
+              <div class="control-row" style="margin-top:10px;">
+                <div>
+                  <div class="control-label">Start Pandora When Up &amp; Moving</div>
+                  <div class="control-help">Fires automatically once morning movement or rising heart rate confirms you're awake.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkPandoraOnMoving" checked /><span class="switch-track"></span></label>
+              </div>
+              <div class="control-row">
+                <div>
+                  <div class="control-label">Also Start When Armband Comes Off</div>
+                  <div class="control-help">Starts your station right when you take the armband off in the morning.</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkPandoraOnBandOff" checked /><span class="switch-track"></span></label>
+              </div>
+
+              <div class="science-note" style="margin-top:10px;">
+                <strong>One-time setup (10 seconds):</strong> Stay signed into <strong>pandora.com</strong> in Chrome or Edge on your bedside Surface Pro / Mac and allow sound autoplay for <strong>pandora.com</strong> in browser site settings so music starts automatically without clicking Play.
+              </div>
+
+              <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-primary" data-quick="pandora_play">Play My Pandora Now</button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -884,6 +1057,10 @@
                 <summary style="cursor:pointer;font-weight:600;font-size:0.88rem;color:var(--text-dim);">Optional Extra Wall AC &amp; Future Water Bed Pad Buttons</summary>
                 <div class="stack" style="gap:16px;margin-top:14px;">
                   <div>
+                    <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--sunset);">Downstairs AC (2nd BestCon Puck — Morning Coffee Pre-Heat)</strong>
+                    <div class="remote-grid" id="remoteGridDownstairs"></div>
+                  </div>
+                  <div>
                     <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--sky);">Extra Wall AC Buttons (Summer Cooling, Display Off, Heat Boost)</strong>
                     <div class="remote-grid" id="remoteGridAc"></div>
                   </div>
@@ -891,8 +1068,37 @@
                     <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--teal);">Water-Cooled Mattress Pad (For Whenever You Add One)</strong>
                     <div class="remote-grid" id="remoteGridBedPad"></div>
                   </div>
+                  <div>
+                    <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--accent);">Roku TV IR Backup (Only Needed If Your TV Isn't On Home Wi-Fi)</strong>
+                    <div class="remote-grid" id="remoteGridTv"></div>
+                  </div>
                 </div>
               </details>
+            </div>
+          </div>
+
+          <!-- Kasa Wi-Fi Smart Plug & Roku TV Discovery Cards -->
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Cat Room Smart Plug (TP-Link Kasa Wi-Fi)</h2>
+                  <p class="card-desc">Controls your cat's claw-proof heating pad in his own room right over home Wi-Fi.</p>
+                </div>
+                <button class="btn btn-sm btn-primary" id="btnDiscoverPlugs">Find Kasa Plugs</button>
+              </div>
+              <div class="muted-note" id="kasaPlugList">Plug your Kasa smart plug into the wall in your cat's room, join it to Wi-Fi, then tap Find Kasa Plugs above.</div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Bedroom Roku TV (Home Wi-Fi)</h2>
+                  <p class="card-desc">Automatically detects whether your TV is on at bedtime, switches picture mode, turns it off when you drift off, and resets it in the morning.</p>
+                </div>
+                <button class="btn btn-sm btn-primary" id="btnDiscoverRoku">Find Roku TV</button>
+              </div>
+              <div class="muted-note" id="rokuTvStatusList">On your Roku TV, enable <strong>Settings → System → Advanced system settings → Control by mobile apps → Enabled</strong> (and <strong>Power → Fast TV Start</strong>), then tap Find Roku TV above.</div>
             </div>
           </div>
 
