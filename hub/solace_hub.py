@@ -19,10 +19,12 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import time
 import webbrowser
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -49,6 +51,7 @@ except ImportError:
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "hub_config.json"
 IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
+SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
@@ -639,6 +642,7 @@ class PandoraMorningLauncher:
     def __init__(self):
         self.last_url: Optional[str] = None
         self.last_launched_at: Optional[float] = None
+        self.active: bool = False
 
     def normalize_url(self, raw_url: str) -> Optional[str]:
         url = str(raw_url or "").strip()
@@ -660,9 +664,362 @@ class PandoraMorningLauncher:
             opened = webbrowser.open(safe_url, new=2)
             self.last_url = safe_url
             self.last_launched_at = time.time()
+            self.active = True
             return {"ok": bool(opened), "url": safe_url}
         except Exception as exc:
             return {"ok": False, "message": f"Could not open Pandora in your browser: {exc}"}
+
+
+# =============================================================================
+# 2E. PC SPEAKER VOLUME & MEDIA PLAYBACK REMOTE (CONTROLLABLE FROM MOBILE!)
+# =============================================================================
+class PcAudioMediaController:
+    """Controls the bedside Windows PC (Surface Pro) or Mac master speaker volume and media keys."""
+
+    WIN_VK = {
+        "mute": 0xAD,
+        "vol_down": 0xAE,
+        "vol_up": 0xAF,
+        "next": 0xB0,
+        "prev": 0xB1,
+        "stop": 0xB2,
+        "play_pause": 0xB3,
+    }
+
+    def __init__(self):
+        self.volume_pct: int = 55
+        self.muted: bool = False
+
+    def _win_press_vk(self, vk_code: int, times: int = 1):
+        import ctypes
+        user32 = ctypes.windll.user32
+        for _ in range(max(1, times)):
+            user32.keybd_event(vk_code, 0, 0, 0)
+            user32.keybd_event(vk_code, 0, 2, 0)
+            time.sleep(0.025)
+
+    def _win_ps_volume(self, set_pct: Optional[int] = None, set_mute: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+        """Exact Windows Core Audio IAudioEndpointVolume via built-in PowerShell (zero extra installs)."""
+        action_lines = []
+        if set_pct is not None:
+            scalar = max(0.0, min(1.0, float(set_pct) / 100.0))
+            action_lines.append(f"[AudioCtrl]::SetVol({scalar:.3f}f)")
+            action_lines.append("[AudioCtrl]::SetMute($false)")
+        if set_mute is not None:
+            action_lines.append(f"[AudioCtrl]::SetMute(${'true' if set_mute else 'false'})")
+        ps_script = r"""
+$code = @"
+using System;
+using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr pNotify);
+    int UnregisterControlChangeNotify(IntPtr pNotify);
+    int GetChannelCount(out int pnChannelCount);
+    int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
+    int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+    int GetMasterVolumeLevel(out float pfLevelDB);
+    int GetMasterVolumeLevelScalar(out float pfLevel);
+    int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
+    int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
+    int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+    int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+    int GetMute(out bool pbMute);
+}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolume aev); }
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int NotImpl1(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject {}
+public class AudioCtrl {
+    static IAudioEndpointVolume GetAev() {
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice dev; enumerator.GetDefaultAudioEndpoint(0, 1, out dev);
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        IAudioEndpointVolume aev; dev.Activate(ref iid, 23, IntPtr.Zero, out aev);
+        return aev;
+    }
+    public static float GetVol() { float v; GetAev().GetMasterVolumeLevelScalar(out v); return v; }
+    public static void SetVol(float v) { GetAev().SetMasterVolumeLevelScalar(v, Guid.Empty); }
+    public static bool GetMute() { bool m; GetAev().GetMute(out m); return m; }
+    public static void SetMute(bool m) { GetAev().SetMute(m, Guid.Empty); }
+}
+"@
+Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+""" + "\n".join(action_lines) + "\n" + r'Write-Output ("VOL=" + [math]::Round([AudioCtrl]::GetVol() * 100) + ";MUTE=" + [AudioCtrl]::GetMute())'
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                capture_output=True, text=True, timeout=6,
+            )
+            out = (proc.stdout or "").strip()
+            m_v = re.search(r"VOL=(\d+)", out)
+            m_m = re.search(r"MUTE=(True|False)", out, re.I)
+            if m_v:
+                self.volume_pct = max(0, min(100, int(m_v.group(1))))
+            if m_m:
+                self.muted = m_m.group(1).lower() == "true"
+            if m_v:
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+        except Exception:
+            pass
+        return None
+
+    def get_volume_sync(self) -> Dict[str, Any]:
+        if sys.platform == "darwin":
+            try:
+                out = subprocess.check_output(
+                    ["osascript", "-e", "output volume of (get volume settings) & \",\" & output muted of (get volume settings)"],
+                    text=True, timeout=3,
+                ).strip()
+                parts = [p.strip() for p in out.split(",")]
+                if parts and parts[0].isdigit():
+                    self.volume_pct = int(parts[0])
+                if len(parts) > 1:
+                    self.muted = parts[1].lower() == "true"
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+            except Exception:
+                pass
+        elif sys.platform.startswith("win"):
+            res = self._win_ps_volume()
+            if res:
+                return res
+        return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+
+    def set_volume_sync(self, pct: int) -> Dict[str, Any]:
+        target = max(0, min(100, int(pct)))
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["osascript", "-e", f"set volume output volume {target}"], check=False, timeout=3)
+                subprocess.run(["osascript", "-e", "set volume output muted false"], check=False, timeout=3)
+                self.volume_pct = target
+                self.muted = False
+                return {"ok": True, "volumePct": self.volume_pct, "muted": False}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        if sys.platform.startswith("win"):
+            res = self._win_ps_volume(set_pct=target)
+            if res:
+                return res
+            # Clean fallback via Windows system volume keys (each tap = 2%)
+            try:
+                self._win_press_vk(self.WIN_VK["vol_down"], 50)
+                steps = int(round(target / 2.0))
+                if steps > 0:
+                    self._win_press_vk(self.WIN_VK["vol_up"], steps)
+                self.volume_pct = target
+                self.muted = False
+                return {"ok": True, "volumePct": self.volume_pct, "muted": False}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        self.volume_pct = target
+        return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+
+    def step_volume_sync(self, delta: int) -> Dict[str, Any]:
+        self.get_volume_sync()
+        return self.set_volume_sync(self.volume_pct + int(delta))
+
+    def toggle_mute_sync(self) -> Dict[str, Any]:
+        next_mute = not self.muted
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["osascript", "-e", f"set volume output muted {'true' if next_mute else 'false'}"], check=False, timeout=3)
+                self.muted = next_mute
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        if sys.platform.startswith("win"):
+            res = self._win_ps_volume(set_mute=next_mute)
+            if res:
+                return res
+            try:
+                self._win_press_vk(self.WIN_VK["mute"], 1)
+                self.muted = next_mute
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        self.muted = next_mute
+        return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+
+    def media_command_sync(self, action: str) -> Dict[str, Any]:
+        if sys.platform.startswith("win"):
+            vk = self.WIN_VK.get(action)
+            if not vk:
+                return {"ok": False, "message": f"Unsupported media action: {action}"}
+            try:
+                self._win_press_vk(vk, 1)
+                return {"ok": True, "action": action}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        if sys.platform == "darwin":
+            # Best-effort Chrome/Safari Pandora tab spacebar/next or Apple Music control
+            try:
+                if action == "stop":
+                    subprocess.run(["osascript", "-e", "set volume output muted true"], check=False, timeout=3)
+                    self.muted = True
+                elif action in ("play_pause", "next"):
+                    js_cmd = (
+                        "document.querySelector('[data-qa=\"play_button\"],[data-qa=\"pause_button\"],.PlayButton')?.click()"
+                        if action == "play_pause"
+                        else "document.querySelector('[data-qa=\"skip_button\"],.SkipButton')?.click()"
+                    )
+                    apple = (
+                        'tell application "Google Chrome"\n'
+                        '  repeat with w in windows\n'
+                        '    repeat with t in tabs of w\n'
+                        '      if URL of t contains "pandora.com" then\n'
+                        f'        execute t javascript "{js_cmd}"\n'
+                        '      end if\n'
+                        '    end repeat\n'
+                        '  end repeat\n'
+                        'end tell'
+                    )
+                    subprocess.run(["osascript", "-e", apple], check=False, timeout=4)
+                return {"ok": True, "action": action}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        return {"ok": True, "action": action}
+
+
+# =============================================================================
+# 2F. 24/7 PC CENTRAL HUB CLOCK SCHEDULER (INCLUDING 7:20 AM MASTER ALL-OFF!)
+# =============================================================================
+class HubClockScheduler:
+    """Runs daily ON/OFF schedules and Master All-Off right on the always-on bedside PC."""
+
+    def __init__(self, hub: "SolaceBedroomHub"):
+        self.hub = hub
+        self._fired_keys: set = set()
+        self.last_action: Optional[str] = None
+
+    @staticmethod
+    def _day_matches(days_mode: str, weekday_idx: int) -> bool:
+        # Python weekday(): 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        if days_mode == "weekdays":
+            return weekday_idx < 5
+        if days_mode == "weekends":
+            return weekday_idx >= 5
+        return True
+
+    @staticmethod
+    def _fmt_12h(hhmm: str) -> str:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+        if not m:
+            return hhmm
+        h, mi = int(m.group(1)), int(m.group(2))
+        ampm = "PM" if h >= 12 else "AM"
+        h12 = 12 if h % 12 == 0 else h % 12
+        return f"{h12}:{mi:02d} {ampm}"
+
+    def get_next_summary(self, settings: Dict[str, Any]) -> str:
+        s = settings or {}
+        if s.get("masterAllOffEnabled", True):
+            t = s.get("masterAllOffTime", "07:20")
+            return f"Master All-Off armed for {self._fmt_12h(t)}"
+        return "Master All-Off paused"
+
+    async def tick_once(self):
+        s = self.hub.settings or {}
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        hhmm = now.strftime("%H:%M")
+        wday = now.weekday()
+
+        # Trim old dates so set stays tiny forever
+        if len(self._fired_keys) > 200:
+            self._fired_keys = {k for k in self._fired_keys if k.startswith(today)}
+
+        # 1. Master Daily All-Off Shutoff (default: 07:20 AM!)
+        if s.get("masterAllOffEnabled", True):
+            master_time = str(s.get("masterAllOffTime", "07:20")).strip()
+            master_days = str(s.get("masterAllOffDays", "all"))
+            fire_key = f"{today}:master_all_off:{master_time}"
+            if master_time == hhmm and self._day_matches(master_days, wday) and fire_key not in self._fired_keys:
+                self._fired_keys.add(fire_key)
+                self.last_action = f"Master All-Off fired at {self._fmt_12h(hhmm)}"
+                print(f"[Scheduler] {self.last_action}")
+                await self.hub.execute_command("master_all_off", {"targets": s.get("masterAllOffTargets") or {}})
+
+        # 2. Individual Device Schedules (turn ON / turn OFF at exact clock times!)
+        schedules = s.get("deviceSchedules") or {}
+        for dev_key, cfg in schedules.items():
+            if not isinstance(cfg, dict) or not cfg.get("enabled"):
+                continue
+            if not self._day_matches(str(cfg.get("days", "all")), wday):
+                continue
+
+            on_time = str(cfg.get("onTime", "")).strip()
+            off_time = str(cfg.get("offTime", "")).strip()
+
+            if on_time and on_time == hhmm:
+                fk = f"{today}:{dev_key}:on:{on_time}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    await self._run_device_event(dev_key, True, s)
+
+            if off_time and off_time == hhmm:
+                fk = f"{today}:{dev_key}:off:{off_time}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    await self._run_device_event(dev_key, False, s)
+
+    async def _run_device_event(self, dev_key: str, turn_on: bool, s: Dict[str, Any]):
+        label = f"{dev_key} {'ON' if turn_on else 'OFF'} @ {datetime.now().strftime('%H:%M')}"
+        self.last_action = f"Scheduled {label}"
+        print(f"[Scheduler] {self.last_action}")
+
+        if dev_key == "light":
+            if turn_on:
+                await self.hub.execute_command("sunset_start", {
+                    "durationMin": s.get("sunsetDurationMin", 25),
+                    "startWarmthK": s.get("sunsetStartWarmthK", 2600),
+                    "endZeroBlueRed": s.get("sunsetEndZeroBlueRed", True),
+                })
+            else:
+                await self.hub.execute_command("light_off", {})
+        elif dev_key == "heat":
+            if turn_on:
+                await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
+            else:
+                await self.hub.execute_command("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
+        elif dev_key == "ac":
+            if turn_on:
+                cmd = "ac_winter_hold" if s.get("acSeasonMode", "winter_heat_hold") == "winter_heat_hold" else "ac_sleep_cool"
+                await self.hub.execute_command(cmd, {"displayOff": s.get("acDisplayLightOff", True)})
+            else:
+                await self.hub.execute_command("ac_off", {})
+        elif dev_key == "downstairs":
+            await self.hub.execute_command("downstairs_heat_on" if turn_on else "downstairs_heat_off", {})
+        elif dev_key == "catPad":
+            await self.hub.execute_command("cat_pad_on" if turn_on else "cat_pad_off", {"plugIp": s.get("catPadPlugIp", "")})
+        elif dev_key == "bedPad":
+            if turn_on:
+                await self.hub.execute_command("bed_pad_precool", {})
+            else:
+                await self.hub.execute_command("bed_pad_off", {})
+        elif dev_key == "tv":
+            if turn_on:
+                await self.hub.execute_command("tv_night_mode_on", {
+                    "ip": s.get("rokuTvIp", ""),
+                    "macro": s.get("rokuTvNightMacro", "Info,Down,Select,Down,Right,Back"),
+                    "delayMs": s.get("rokuTvStepDelayMs", 600),
+                })
+            else:
+                await self.hub.execute_command("tv_power_off", {"ip": s.get("rokuTvIp", "")})
+        elif dev_key == "pandora":
+            if turn_on:
+                await self.hub.execute_command("pandora_play", {"stationUrl": s.get("pandoraStationUrl", "")})
+            else:
+                await self.hub.execute_command("pandora_stop", {})
+
+    async def run_forever(self):
+        while True:
+            try:
+                await self.tick_once()
+            except Exception as exc:
+                print(f"[Scheduler] Tick note: {exc}")
+            await asyncio.sleep(10.0)
 
 
 # =============================================================================
@@ -783,8 +1140,45 @@ class SolaceBedroomHub:
         self.kasa = KasaSmartPlugController()
         self.roku = RokuTvController()
         self.pandora = PandoraMorningLauncher()
+        self.audio_ctrl = PcAudioMediaController()
         self.armband = CoospoArmbandMonitor()
-        self.settings: Dict[str, Any] = {}
+        self.settings: Dict[str, Any] = self._load_cached_settings()
+        self.settings_updated_at: Optional[str] = None
+        self.scheduler = HubClockScheduler(self)
+        self._ui_event_seq: int = 0
+        self.last_ui_event: Optional[Dict[str, Any]] = None
+
+    def _load_cached_settings(self) -> Dict[str, Any]:
+        if SETTINGS_CACHE_FILE.exists():
+            try:
+                return json.loads(SETTINGS_CACHE_FILE.read_text("utf-8"))
+            except Exception:
+                pass
+        return {
+            "masterAllOffEnabled": True,
+            "masterAllOffTime": "07:20",
+            "masterAllOffDays": "all",
+            "masterAllOffTargets": {
+                "heat": True, "ac": True, "downstairs": True, "bedPad": True,
+                "catPad": True, "light": True, "tv": True, "music": True,
+            },
+        }
+
+    def _save_cached_settings(self, settings: Dict[str, Any]):
+        self.settings = settings
+        try:
+            SETTINGS_CACHE_FILE.write_text(json.dumps(settings, indent=2), "utf-8")
+        except Exception:
+            pass
+
+    def _emit_pc_ui_event(self, action: str, payload: Dict[str, Any]):
+        self._ui_event_seq += 1
+        self.last_ui_event = {
+            "seq": self._ui_event_seq,
+            "action": action,
+            "payload": payload,
+            "ts": time.time(),
+        }
 
     def _load_config(self) -> Dict[str, Any]:
         cfg = {
@@ -823,6 +1217,15 @@ class SolaceBedroomHub:
             "rmssd": self.armband.rmssd,
             "br": self.armband.br,
             "movement": self.armband.movement,
+            "pcVolumePct": self.audio_ctrl.volume_pct,
+            "pcMuted": self.audio_ctrl.muted,
+            "pandoraActive": self.pandora.active,
+            "pandoraUrl": self.pandora.last_url,
+            "schedulerLocalTime": datetime.now().strftime("%H:%M"),
+            "lastScheduledAction": self.scheduler.last_action,
+            "nextScheduledSummary": self.scheduler.get_next_summary(self.settings),
+            "settingsUpdatedAt": self.settings_updated_at,
+            "lastUiEvent": self.last_ui_event,
         }
 
     async def execute_command(self, command_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1014,9 +1417,91 @@ class SolaceBedroomHub:
                 loop=loop,
             )
 
-        # --- Morning Up-and-Moving Pandora Auto-Play (Bluetooth Bose Speaker) ---
+        # --- Morning Up-and-Moving Pandora Auto-Play & Mobile Music Remote ---
         if command_type == "pandora_play":
-            return self.pandora.play_station(str(payload.get("stationUrl", "")))
+            url = str(payload.get("stationUrl", "") or self.settings.get("pandoraStationUrl", ""))
+            if payload.get("volumePct") is not None:
+                await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, int(payload["volumePct"]))
+            self._emit_pc_ui_event("stop_sleep_audio", {"reason": "Starting Pandora"})
+            return self.pandora.play_station(url)
+
+        if command_type == "pandora_stop":
+            self.pandora.active = False
+            self._emit_pc_ui_event("stop_sleep_audio", {"reason": "Stopped from mobile / schedule"})
+            return await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "stop")
+
+        if command_type == "volume_set":
+            pct = int(payload.get("volumePct", 55))
+            return await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, pct)
+
+        if command_type == "volume_step":
+            delta = int(payload.get("delta", 5))
+            return await loop.run_in_executor(None, self.audio_ctrl.step_volume_sync, delta)
+
+        if command_type == "volume_mute_toggle":
+            return await loop.run_in_executor(None, self.audio_ctrl.toggle_mute_sync)
+
+        if command_type in ("media_play_pause", "media_next", "media_prev", "media_stop"):
+            act = command_type.replace("media_", "")
+            if act == "stop":
+                self.pandora.active = False
+            return await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, act)
+
+        # --- Remote PC Sleep Session & Sleep Audio Forwarding (Mobile -> Bedside PC Browser!) ---
+        if command_type in ("pc_start_sleep", "pc_stop_sleep", "pc_stop_audio", "pc_preview_audio"):
+            self._emit_pc_ui_event(command_type, payload)
+            return {"ok": True, "forwarded": command_type}
+
+        # --- Master Daily All-Off Shutoff (7:20 AM or Manual 1-Tap Turn Everything Off!) ---
+        if command_type == "master_all_off":
+            raw_targets = payload.get("targets") or self.settings.get("masterAllOffTargets") or {}
+            t = {
+                "heat": raw_targets.get("heat", True),
+                "ac": raw_targets.get("ac", True),
+                "downstairs": raw_targets.get("downstairs", True),
+                "bedPad": raw_targets.get("bedPad", True),
+                "catPad": raw_targets.get("catPad", True),
+                "light": raw_targets.get("light", True),
+                "tv": raw_targets.get("tv", True),
+                "music": raw_targets.get("music", True),
+            }
+            done = []
+            if t["heat"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                await asyncio.sleep(0.4)
+                done.append("heat")
+            if t["ac"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+                await asyncio.sleep(0.4)
+                done.append("ac")
+            if t["downstairs"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_off")
+                await asyncio.sleep(0.4)
+                done.append("downstairs")
+            if t["bedPad"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_off")
+                done.append("bedPad")
+            if t["catPad"]:
+                await self.kasa.set_cat_pad(False, str(self.settings.get("catPadPlugIp", "")))
+                done.append("catPad")
+            if t["light"]:
+                self.lifx.cancel_ramp()
+                self.lifx.set_power(False, duration_ms=1200)
+                done.append("light")
+            if t["tv"]:
+                await self.roku.power_off(
+                    explicit_ip=str(self.settings.get("rokuTvIp", "")),
+                    ir_puck=self.puck,
+                    loop=loop,
+                    used_night_mode=False,
+                )
+                done.append("tv")
+            if t["music"]:
+                self.pandora.active = False
+                self._emit_pc_ui_event("pc_stop_sleep", {"reason": "Master All-Off"})
+                await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "stop")
+                done.append("music")
+            return {"ok": True, "turnedOff": done, "message": f"Master All-Off completed ({len(done)} systems shut off)."}
 
         return {"ok": False, "message": f"Unknown command: {command_type}"}
 
@@ -1048,7 +1533,7 @@ class SolaceBedroomHub:
             print("[Cloud] Running in Local-Only mode (add cloud_url & hub_token in hub_config.json for remote iPhone/Android sync).")
             return
 
-        print(f"[Cloud] Syncing with {cloud_url} every 5 seconds...")
+        print(f"[Cloud] Syncing with {cloud_url} every 2 seconds for instant mobile remote control...")
         headers = {"Authorization": f"Bearer {token}"}
 
         # Initial pull of any IR codes already saved in Cloudflare D1
@@ -1080,7 +1565,9 @@ class SolaceBedroomHub:
                         if resp.status == 200:
                             data = await resp.json()
                             if data.get("settings"):
-                                self.settings = data["settings"]
+                                self._save_cached_settings(data["settings"])
+                            if data.get("settingsUpdatedAt"):
+                                self.settings_updated_at = data["settingsUpdatedAt"]
                             for cmd in data.get("commands", []):
                                 result = await self.execute_command(cmd["commandType"], cmd.get("payload") or {})
                                 await sess.post(
@@ -1091,7 +1578,7 @@ class SolaceBedroomHub:
                                 )
             except Exception as exc:
                 print(f"[Cloud] Heartbeat retry ({exc})")
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(2.0)
 
     def build_http_app(self) -> web.Application:
         @web.middleware
@@ -1112,7 +1599,7 @@ class SolaceBedroomHub:
 
         async def handle_settings(req):
             body = await req.json()
-            self.settings = body.get("settings", body)
+            self._save_cached_settings(body.get("settings", body))
             return web.json_response({"ok": True})
 
         async def handle_command(req):
@@ -1143,10 +1630,12 @@ class SolaceBedroomHub:
             await self.roku.get_device_info(roku_ips[0])
         puck_str = f"Ready ({len(self.puck.pucks)} found: {puck['ip']}{', downstairs ' + puck['downstairsIp'] if puck.get('downstairsIp') else ''})" if puck else "Standby"
         roku_str = f"{self.roku.name} ({self.roku.ip})" if self.roku.ip else "Standby"
-        print(f"[Startup] LIFX bulbs: {len(lights)} | BestCon Pucks: {puck_str} | Kasa Plugs: {len(plugs)} | Roku TV: {roku_str}")
+        await loop.run_in_executor(None, self.audio_ctrl.get_volume_sync)
+        print(f"[Startup] LIFX bulbs: {len(lights)} | BestCon Pucks: {puck_str} | Kasa Plugs: {len(plugs)} | Roku TV: {roku_str} | PC Vol: {self.audio_ctrl.volume_pct}% | {self.scheduler.get_next_summary(self.settings)}")
 
         asyncio.create_task(self.armband.run_forever())
         asyncio.create_task(self.cloud_sync_loop())
+        asyncio.create_task(self.scheduler.run_forever())
 
         runner = web.AppRunner(self.build_http_app())
         await runner.setup()
