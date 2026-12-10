@@ -94,6 +94,16 @@ export class OvernightSleepEngine {
     this.didHeatStressGuard = false;
     this.didBedPadWakeOff = false;
     this.didPreHeat = false;
+    this.didDownstairsHeat = false;
+    this.didDownstairsHeatOff = false;
+    this.didCatPadOn = false;
+    this.didCatPadOff = false;
+    this.didTvNightMode = false;
+    this.didTvSleepOff = false;
+    this.didTvMorningRestore = false;
+    this.didPandoraMorning = false;
+    this.morningBandRemovedSec = 0;
+    this.morningMovingSec = 0;
     this.didAcBoostOff = false;
     this.didSunrise = false;
     this.didWakeChime = false;
@@ -132,10 +142,71 @@ export class OvernightSleepEngine {
     if (this.settings.bedPadEnabled && this.settings.bedPadPreCoolEnabled) {
       this._roomAction('bed_pad_precool', { level: 'high' });
     }
+    if (this.settings.catPadEnabled && this.settings.catPadAutoOnAtBedtime) {
+      this.didCatPadOn = true;
+      this._roomAction('cat_pad_on', { plugIp: this.settings.catPadPlugIp || '' });
+      this._logEvent("Turned on your cat's heated pad in his room so he curls up cozy and leaves you alone all night.");
+    }
+    if (this.settings.rokuTvEnabled && this.settings.rokuTvNightModeAtBedtime) {
+      this.didTvNightMode = true;
+      this._roomAction('tv_night_mode_on', {
+        ip: this.settings.rokuTvIp || '',
+        macro: this.settings.rokuTvNightMacro || 'Info,Down,Select,Down,Right,Back',
+        delayMs: this.settings.rokuTvStepDelayMs || 600,
+      });
+      this._logEvent('Following your sunset timeline: if your Roku TV is on, switching it to warm no-blue-light mode.');
+    }
+  }
+
+  markTvNightModeSkipped() {
+    this.didTvNightMode = false;
+    this._logEvent('Roku TV was already off at bedtime — skipping morning picture reset.');
+  }
+
+  notifyArmbandRemoved() {
+    if (!this.running || !this.settings) return;
+    const elapsedMin = this.simElapsedSec / 60;
+    const wakeWindowStartMin = this.targetNightHours * 60;
+    const inMorningWindow = this.didSunrise || elapsedMin >= Math.max(60, wakeWindowStartMin - 30);
+    if (!inMorningWindow) return;
+    this._triggerMorningTvRestore('Armband taken off in the morning');
+    if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnBandOff) {
+      this._triggerMorningPandora('Armband taken off in the morning');
+    }
+  }
+
+  _triggerMorningTvRestore(reason) {
+    if (this.didTvMorningRestore || !this.settings?.rokuTvEnabled || !this.settings?.rokuTvMorningRestore) return;
+    if (this.settings.rokuTvOnlyRestoreIfUsed && !this.didTvNightMode) return;
+    this.didTvMorningRestore = true;
+    this._roomAction('tv_morning_restore', {
+      ip: this.settings.rokuTvIp || '',
+      macro: this.settings.rokuTvNormalMacro || 'Info,Down,Select,Down,Left,Back',
+      delayMs: this.settings.rokuTvStepDelayMs || 600,
+      wakeWaitSec: 6.0,
+      reason,
+    });
+    this._logEvent('Morning armband removal detected: waking Roku TV briefly to restore Normal picture settings, then turning it cleanly back off.');
+  }
+
+  _triggerMorningPandora(reason) {
+    if (this.didPandoraMorning || !this.settings?.pandoraEnabled) return;
+    this.didPandoraMorning = true;
+    this._roomAction('stop_sleep_audio', { reason });
+    this._roomAction('pandora_play', {
+      stationUrl: this.settings.pandoraStationUrl || 'https://www.pandora.com',
+      reason,
+    });
+    this._logEvent('Good morning! Switching your Bluetooth speaker over to your Pandora station.');
   }
 
   stop(saveReport = true) {
     if (!this.running) return null;
+    const elapsedMin = this.simElapsedSec / 60;
+    const wakeWindowStartMin = this.targetNightHours * 60;
+    if (this.didSunrise || elapsedMin >= Math.max(60, wakeWindowStartMin - 30)) {
+      this._triggerMorningTvRestore('Sleep session ended in the morning');
+    }
     this.running = false;
     const summary = this.getSummary();
     const record = {
@@ -231,7 +302,22 @@ export class OvernightSleepEngine {
       }
 
       const onsetNeedSec = this.simulatedMode ? 180 : 300; // 5 calm minutes confirms sleep onset
+      const tvAutoOffSec = this.simulatedMode ? 110 : 180; // 3 calm minutes -> drifting off -> auto-turn TV off!
       const fallbackTriggered = elapsedMin >= this.settings.onsetFallbackTimerMin;
+
+      if (
+        !this.didTvSleepOff &&
+        this.settings.rokuTvEnabled &&
+        this.settings.rokuTvAutoOffOnSleep &&
+        this.calmForAsleepSec >= tvAutoOffSec
+      ) {
+        this.didTvSleepOff = true;
+        this._roomAction('tv_power_off', {
+          ip: this.settings.rokuTvIp || '',
+          usedNightMode: this.didTvNightMode,
+        });
+        this._logEvent('Armband shows you are about to fall asleep — automatically turning your Roku TV off.');
+      }
 
       if (this.calmForAsleepSec >= onsetNeedSec || fallbackTriggered) {
         this.asleepConfirmed = true;
@@ -288,6 +374,14 @@ export class OvernightSleepEngine {
       this._logEvent('Wall AC heat boost off — letting fireplace maintain cozy morning warmth.');
     }
 
+    // 4b. Downstairs Morning Coffee Pre-Heat (2nd BestCon Puck Downstairs!)
+    const dsTriggerMin = Math.max(5, wakeWindowStartMin - (this.settings.downstairsHeatLeadTimeMin ?? 30));
+    if (this.settings.downstairsHeatEnabled && !this.didDownstairsHeat && elapsedMin >= dsTriggerMin) {
+      this.didDownstairsHeat = true;
+      this._roomAction('downstairs_heat_on', { leadTimeMin: this.settings.downstairsHeatLeadTimeMin ?? 30 });
+      this._logEvent(`Pre-heating downstairs (${this.settings.downstairsHeatLeadTimeMin ?? 30} min early) so it's warm when you grab your morning coffee!`);
+    }
+
     // 5. Check Wake Window -> Light-Sleep-Synced Sunrise!
     const inWakeWindow = elapsedMin >= wakeWindowStartMin;
     const isLightSleepCue =
@@ -324,6 +418,50 @@ export class OvernightSleepEngine {
         this.didHeatAutoOff = true;
         this._roomAction('preheat_off', { source: this.settings.heatSource });
         this._logEvent('Auto shutoff: turned off morning room heating.');
+      }
+      if (!this.didCatPadOff && this.settings.catPadEnabled && this.settings.catPadAutoOffAtWake && sinceSunriseMin >= this.settings.sunriseDurationMin + 15) {
+        this.didCatPadOff = true;
+        this._roomAction('cat_pad_off', { plugIp: this.settings.catPadPlugIp || '' });
+        this._logEvent("Morning auto-off: turned off your cat's heated pad.");
+      }
+      if (!this.didDownstairsHeatOff && this.settings.downstairsHeatEnabled && sinceSunriseMin >= this.settings.sunriseDurationMin + (this.settings.downstairsHeatAutoOffAfterWakeMin ?? 60)) {
+        this.didDownstairsHeatOff = true;
+        this._roomAction('downstairs_heat_off', {});
+        this._logEvent('Auto shutoff: turned off downstairs morning coffee pre-heat.');
+      }
+    }
+
+    // 5b. Morning Armband Removal (Roku TV Picture Restore) & Up-and-Moving (Pandora on Bose Speaker!)
+    const inMorningWindow = this.didSunrise || elapsedMin >= Math.max(60, wakeWindowStartMin - 30);
+    if (inMorningWindow) {
+      if (reading.present === false) {
+        this.morningBandRemovedSec += dtSec;
+      } else {
+        this.morningBandRemovedSec = Math.max(0, this.morningBandRemovedSec - dtSec);
+      }
+
+      const awakeMoving =
+        reading.present !== false &&
+        ((reading.movement ?? 0) >= 15 ||
+          (reading.hr !== null && this.lowestHr !== null && reading.hr >= this.lowestHr + 12));
+      if (awakeMoving) {
+        this.morningMovingSec += dtSec;
+      } else {
+        this.morningMovingSec = Math.max(0, this.morningMovingSec - dtSec * 0.25);
+      }
+
+      const bandOffNeed = this.simulatedMode ? 4 : 8;
+      const moveNeed = this.simulatedMode ? 10 : 20;
+
+      if (this.morningBandRemovedSec >= bandOffNeed) {
+        this._triggerMorningTvRestore('Armband removed in the morning');
+        if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnBandOff) {
+          this._triggerMorningPandora('Armband removed in the morning');
+        }
+      }
+
+      if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnMoving && this.morningMovingSec >= moveNeed) {
+        this._triggerMorningPandora('Up and moving in the morning');
       }
     }
 
@@ -540,6 +678,13 @@ export class OvernightSleepEngine {
     }
     if (this.settings.lightEnabled && this.settings.sunsetAutoOffOnSleep) {
       this._roomAction('light_off', { reason: 'Sleep confirmed' });
+    }
+    if (!this.didTvSleepOff && this.settings.rokuTvEnabled && this.settings.rokuTvAutoOffOnSleep) {
+      this.didTvSleepOff = true;
+      this._roomAction('tv_power_off', {
+        ip: this.settings.rokuTvIp || '',
+        usedNightMode: this.didTvNightMode,
+      });
     }
     if (this.settings.acEnabled && this.settings.acCoolOnSleep && !this.didSleepAcCool) {
       this.didSleepAcCool = true;
