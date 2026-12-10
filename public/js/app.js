@@ -9,12 +9,23 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi } from './api.js';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js';
 import { SolaceAudioEngine } from './audio-engine.js';
 import { BleArmbandManager } from './ble-armband.js';
 import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js';
 import { OvernightSimulator } from './simulator.js';
 import { BiometricWaveChart, drawHypnogram } from './charts.js';
+
+const DEVICE_SCHEDULE_META = [
+  { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
+  { key: 'heat', title: 'Bedroom Fireplace & Wall Heat', desc: 'Warms bedroom at ON time; shuts heat off at OFF time.' },
+  { key: 'ac', title: 'Bedroom Wall AC (Cool / Night Hold)', desc: 'Starts night climate at ON time; turns AC off at OFF time.' },
+  { key: 'downstairs', title: 'Downstairs Morning Coffee Heat', desc: 'Pre-heats downstairs via 2nd puck; shuts off at OFF time.' },
+  { key: 'catPad', title: 'Cat Heated Bed (Kasa Plug)', desc: 'Turns his heated pad on at bedtime; shuts off at OFF time.' },
+  { key: 'bedPad', title: 'Water-Cooled Bed Pad', desc: 'Pre-chills bed at ON time; shuts off cleanly at OFF time.' },
+  { key: 'tv', title: 'Bedroom Roku TV', desc: 'Switches to warm no-blue mode at ON time; powers off at OFF time.' },
+  { key: 'pandora', title: 'Morning Pandora Music', desc: 'Starts your Pandora station at ON time; stops at OFF time.' },
+];
 
 const REMOTE_SLOTS = [
   // Essential 4 One-Time Pairing Buttons (shown upfront!)
@@ -53,12 +64,15 @@ class SolaceApp {
   constructor() {
     this.api = new SolaceApi();
     this.audio = new SolaceAudioEngine();
-    this.settings = { ...DEFAULT_SETTINGS };
+    this.settings = mergeWithDefaults({});
     this.sessions = [];
     this.learnedCodes = new Map();
     this.selectedSessionId = null;
 
     this.saveDebounce = null;
+    this.volumeDebounce = null;
+    this.isUserAdjustingVolume = false;
+    this.lastProcessedUiEventSeq = 0;
     this.onsetPreviewPlaying = false;
     this.authMode = 'login';
     this.wakeLock = null;
@@ -95,6 +109,7 @@ class SolaceApp {
     this._bindTonightControls();
     this._bindAudioControls();
     this._bindRoomControls();
+    this._bindScheduleControls();
     this._bindHubControls();
     this._bindAccountControls();
     this._bindOledAndPwa();
@@ -112,7 +127,7 @@ class SolaceApp {
 
     // Load Cloud Account + Synced Settings (or offline local defaults)
     const { user, settings } = await this.api.init();
-    this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this.settings = mergeWithDefaults(settings);
     this._applySettingsToUI();
     this._renderAccountState(user);
 
@@ -120,9 +135,9 @@ class SolaceApp {
     await this._refreshSessions();
     await this._refreshIrCodes();
 
-    // Poll Bedroom Hub (Direct Local LAN or Cloud Relay)
+    // Poll Bedroom Hub (Direct Local LAN or Cloud Relay — 3s interval for snappy mobile control!)
     await this._pollHubStatus();
-    this.hubPollTimer = setInterval(() => this._pollHubStatus(), 6000);
+    this.hubPollTimer = setInterval(() => this._pollHubStatus(), 3000);
   }
 
   // =========================================================================
@@ -209,10 +224,49 @@ class SolaceApp {
       });
     });
 
-    // Quick Bedroom Controls (work across both Tonight and Room tabs)
+    // Quick Bedroom Controls (work across both Tonight, Schedules, and Room tabs)
     document.querySelectorAll('[data-quick]').forEach((btn) => {
       btn.addEventListener('click', () => this._handleQuickControl(btn.dataset.quick));
     });
+
+    // Mobile Cloud Remote: PC / Bose Speaker Volume Slider & +/- Buttons
+    $('rngPcVolume').addEventListener('input', (e) => {
+      const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+      this.isUserAdjustingVolume = true;
+      this.settings.pcSpeakerVolumePct = pct;
+      this._renderPcVolumeUI(pct, false);
+      clearTimeout(this.volumeDebounce);
+      this.volumeDebounce = setTimeout(async () => {
+        this._scheduleSave();
+        const res = await this.api.sendHubCommand('volume_set', { volumePct: pct }, this.settings.localHubUrl);
+        if (res.via === 'local' || res.via === 'cloud') {
+          this._toast(`Bedside speaker volume set to ${pct}%`);
+        }
+        setTimeout(() => { this.isUserAdjustingVolume = false; }, 1200);
+      }, 220);
+    });
+
+    $('btnVolDown').addEventListener('click', async () => {
+      const next = Math.max(0, (this.settings.pcSpeakerVolumePct ?? 55) - 5);
+      this.settings.pcSpeakerVolumePct = next;
+      this._renderPcVolumeUI(next, false);
+      this._scheduleSave();
+      const res = await this.api.sendHubCommand('volume_step', { delta: -5 }, this.settings.localHubUrl);
+      if (typeof res.volumePct === 'number') this._renderPcVolumeUI(res.volumePct, !!res.muted);
+      this._toast(res.via === 'offline' ? 'Preview mode — connect Bedroom Hub to adjust PC speaker.' : `Speaker volume down (${res.volumePct ?? next}%)`);
+    });
+
+    $('btnVolUp').addEventListener('click', async () => {
+      const next = Math.min(100, (this.settings.pcSpeakerVolumePct ?? 55) + 5);
+      this.settings.pcSpeakerVolumePct = next;
+      this._renderPcVolumeUI(next, false);
+      this._scheduleSave();
+      const res = await this.api.sendHubCommand('volume_step', { delta: 5 }, this.settings.localHubUrl);
+      if (typeof res.volumePct === 'number') this._renderPcVolumeUI(res.volumePct, !!res.muted);
+      this._toast(res.via === 'offline' ? 'Preview mode — connect Bedroom Hub to adjust PC speaker.' : `Speaker volume up (${res.volumePct ?? next}%)`);
+    });
+
+    $('btnJumpSchedules').addEventListener('click', () => this.switchView('schedules'));
   }
 
   async _startSleepSession(simulated = false) {
@@ -423,14 +477,26 @@ class SolaceApp {
       };
     } else if (action === 'pandora_play') {
       this.audio.stopAll();
-      payload = { stationUrl: this.settings.pandoraStationUrl || 'https://www.pandora.com' };
+      payload = {
+        stationUrl: this.settings.pandoraStationUrl || 'https://www.pandora.com',
+        volumePct: this.settings.pcSpeakerVolumePct ?? 55,
+      };
+    } else if (action === 'pandora_stop') {
+      this.audio.stopAll();
+    } else if (action === 'master_all_off') {
+      this.audio.stopAll();
+      payload = { targets: this.settings.masterAllOffTargets || {} };
     }
 
     const res = await this.api.sendHubCommand(cmd, payload, this.settings.localHubUrl);
+    if (typeof res.volumePct === 'number') {
+      this.settings.pcSpeakerVolumePct = res.volumePct;
+      this._renderPcVolumeUI(res.volumePct, !!res.muted);
+    }
     if (res.via === 'local') {
       this._toast(res.message || `Sent directly to Bedroom Hub: ${cmd.replace(/_/g, ' ')}`);
     } else if (res.via === 'cloud') {
-      this._toast(`Sent over Cloud Sync to your Bedroom Hub!`);
+      this._toast(`Sent to your Bedside PC Hub over cloud sync!`);
     } else if (action === 'pandora_play') {
       const url = (this.settings.pandoraStationUrl || '').trim() || 'https://www.pandora.com';
       window.open(url, '_blank', 'noopener');
@@ -689,6 +755,158 @@ class SolaceApp {
   }
 
   // =========================================================================
+  // DAILY SCHEDULES & MASTER ALL-OFF (7:20 AM DEFAULT)
+  // =========================================================================
+  _bindScheduleControls() {
+    this._bindSwitch('chkMasterAllOffEnabled', 'masterAllOffEnabled', () => this._renderMasterAllOffBanner());
+
+    $('inpMasterAllOffTime').addEventListener('change', (e) => {
+      this.settings.masterAllOffTime = e.target.value || '07:20';
+      this._renderMasterAllOffBanner();
+      this._scheduleSave();
+    });
+
+    $('selMasterAllOffDays').addEventListener('change', (e) => {
+      this.settings.masterAllOffDays = e.target.value || 'all';
+      this._renderMasterAllOffBanner();
+      this._scheduleSave();
+    });
+
+    const targetMap = [
+      ['chkAllOffHeat', 'heat'],
+      ['chkAllOffAc', 'ac'],
+      ['chkAllOffDownstairs', 'downstairs'],
+      ['chkAllOffBedPad', 'bedPad'],
+      ['chkAllOffCatPad', 'catPad'],
+      ['chkAllOffLight', 'light'],
+      ['chkAllOffTv', 'tv'],
+      ['chkAllOffMusic', 'music'],
+    ];
+    targetMap.forEach(([id, key]) => {
+      $(id).addEventListener('change', (e) => {
+        this.settings.masterAllOffTargets = {
+          ...(this.settings.masterAllOffTargets || {}),
+          [key]: !!e.target.checked,
+        };
+        this._renderMasterAllOffBanner();
+        this._scheduleSave();
+      });
+    });
+
+    $('btnSyncAllOffTimes').addEventListener('click', () => {
+      const masterTime = this.settings.masterAllOffTime || '07:20';
+      const next = { ...(this.settings.deviceSchedules || {}) };
+      DEVICE_SCHEDULE_META.forEach(({ key }) => {
+        next[key] = { ...(next[key] || { enabled: false, onTime: '', days: 'all' }), offTime: masterTime };
+      });
+      this.settings.deviceSchedules = next;
+      this._renderDeviceSchedules();
+      this._scheduleSave();
+      this._toast(`Updated every device's turn-off time to ${this._fmtHM(this._parseHM(masterTime, '07:20'))}!`);
+    });
+  }
+
+  _renderDeviceSchedules() {
+    const grid = $('deviceSchedulesGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const allSched = this.settings.deviceSchedules || {};
+    let armedCount = 0;
+
+    DEVICE_SCHEDULE_META.forEach((meta) => {
+      const cfg = allSched[meta.key] || { enabled: false, onTime: '', offTime: '07:20', days: 'all' };
+      if (cfg.enabled) armedCount++;
+      const card = document.createElement('div');
+      card.className = 'schedule-item' + (cfg.enabled ? ' armed' : '');
+      card.innerHTML = `
+        <div class="schedule-item-head">
+          <div>
+            <div class="control-label">${meta.title}</div>
+            <div class="control-help">${meta.desc}</div>
+          </div>
+          <label class="switch"><input type="checkbox" data-sched-en="${meta.key}" ${cfg.enabled ? 'checked' : ''} /><span class="switch-track"></span></label>
+        </div>
+        <div class="schedule-time-row">
+          <label class="field-stack" style="gap:3px;">
+            <span style="font-size:0.72rem;color:var(--text-soft);">Turn On</span>
+            <input type="time" data-sched-on="${meta.key}" value="${cfg.onTime || ''}" />
+          </label>
+          <label class="field-stack" style="gap:3px;">
+            <span style="font-size:0.72rem;color:var(--text-soft);">Turn Off</span>
+            <input type="time" data-sched-off="${meta.key}" value="${cfg.offTime || ''}" />
+          </label>
+          <label class="field-stack" style="gap:3px;">
+            <span style="font-size:0.72rem;color:var(--text-soft);">Days</span>
+            <select data-sched-days="${meta.key}">
+              <option value="all" ${cfg.days === 'all' ? 'selected' : ''}>Every Day</option>
+              <option value="weekdays" ${cfg.days === 'weekdays' ? 'selected' : ''}>Weekdays</option>
+              <option value="weekends" ${cfg.days === 'weekends' ? 'selected' : ''}>Weekends</option>
+            </select>
+          </label>
+        </div>
+      `;
+
+      const updateCfg = (patch) => {
+        this.settings.deviceSchedules = {
+          ...(this.settings.deviceSchedules || {}),
+          [meta.key]: { ...(this.settings.deviceSchedules?.[meta.key] || cfg), ...patch },
+        };
+        this._scheduleSave();
+      };
+
+      card.querySelector('[data-sched-en]').addEventListener('change', (e) => {
+        updateCfg({ enabled: !!e.target.checked });
+        this._renderDeviceSchedules();
+      });
+      card.querySelector('[data-sched-on]').addEventListener('change', (e) => updateCfg({ onTime: e.target.value }));
+      card.querySelector('[data-sched-off]').addEventListener('change', (e) => updateCfg({ offTime: e.target.value }));
+      card.querySelector('[data-sched-days]').addEventListener('change', (e) => updateCfg({ days: e.target.value }));
+
+      grid.appendChild(card);
+    });
+
+    $('badgeArmedSchedules').textContent = `${armedCount} schedule${armedCount === 1 ? '' : 's'} armed`;
+  }
+
+  _renderMasterAllOffBanner(hubStatus = null) {
+    const enabled = this.settings.masterAllOffEnabled !== false;
+    const tStr = this._fmtHM(this._parseHM(this.settings.masterAllOffTime || '07:20', '07:20'));
+    const daysLabel =
+      this.settings.masterAllOffDays === 'weekdays'
+        ? 'Weekdays (Mon - Fri)'
+        : this.settings.masterAllOffDays === 'weekends'
+          ? 'Weekends (Sat - Sun)'
+          : 'Every Day';
+    const targets = this.settings.masterAllOffTargets || {};
+    const names = [];
+    if (targets.heat !== false) names.push('heat');
+    if (targets.ac !== false) names.push('AC');
+    if (targets.downstairs !== false) names.push('downstairs');
+    if (targets.bedPad !== false) names.push('bed pad');
+    if (targets.catPad !== false) names.push('cat pad');
+    if (targets.light !== false) names.push('light');
+    if (targets.tv !== false) names.push('TV');
+    if (targets.music !== false) names.push('music');
+
+    const extra = hubStatus?.lastScheduledAction ? ` • Last run: ${hubStatus.lastScheduledAction}` : '';
+    if (enabled) {
+      $('tonightAllOffLabel').innerHTML = `Daily Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}) — shuts off ${names.join(', ') || 'selected devices'}.`;
+      $('schedulerLiveNote').innerHTML = `Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}) on your bedside PC Central Hub${extra}.`;
+    } else {
+      $('tonightAllOffLabel').innerHTML = 'Daily Master All-Off is currently <strong>paused</strong>.';
+      $('schedulerLiveNote').innerHTML = 'Master All-Off is paused. Flip the switch above whenever you want everything turned off automatically.';
+    }
+  }
+
+  _renderPcVolumeUI(pct, muted = false) {
+    const clean = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    $('rngPcVolume').value = clean;
+    $('valPcVolume').textContent = muted ? `${clean}% (Muted)` : `${clean}%`;
+    $('badgePcVolume').textContent = muted ? 'Speaker Muted' : `Speaker ${clean}%`;
+    $('btnPcMute').textContent = muted ? 'Unmute' : 'Mute';
+  }
+
+  // =========================================================================
   // BEDROOM HUB, LIFX, BESTCON PUCK & REMOTE LEARNING
   // =========================================================================
   _bindHubControls() {
@@ -914,6 +1132,45 @@ class SolaceApp {
         $('rokuTvStatusList').textContent = `Ready: ${st.rokuTvName || 'Roku TV'} (${st.rokuTvIp})`;
       }
 
+      // Live PC Speaker Volume, Remote Status & 24/7 Scheduler Sync
+      if (typeof st.pcVolumePct === 'number' && !this.isUserAdjustingVolume) {
+        this.settings.pcSpeakerVolumePct = st.pcVolumePct;
+        this._renderPcVolumeUI(st.pcVolumePct, !!st.pcMuted);
+      }
+      $('pcRemoteStatusText').textContent =
+        info.mode === 'local'
+          ? `Direct connection to your Bedside PC Hub${st.pandoraActive ? ' • Pandora active' : ''} • All phone adjustments sync live.`
+          : `Connected to your Bedside PC Hub over Cloud Sync${st.pandoraActive ? ' • Pandora active' : ''} • Tap below to control speaker & music from anywhere.`;
+      this._renderMasterAllOffBanner(st);
+
+      // Two-Way Real-Time Settings Sync (if changed on Mobile, PC Hub & PC Browser auto-update!)
+      if (info.settingsUpdatedAt && info.settingsUpdatedAt !== this.api.lastSettingsUpdatedAt) {
+        const updated = await this.api.pullRemoteSettingsIfChanged(info.settingsUpdatedAt);
+        if (updated) {
+          this.settings = mergeWithDefaults(updated);
+          this.sleepEngine.updateSettings(this.settings);
+          this.audio.setOnsetVolume(this.settings.onsetVolumePct);
+          this.audio.setBurstVolume(this.settings.burstVolumePct);
+          this._applySettingsToUI();
+        }
+      }
+
+      // Execute remote mobile Sleep/Audio commands when this browser IS the Bedside PC!
+      if (info.mode === 'local' && st.lastUiEvent && st.lastUiEvent.seq > this.lastProcessedUiEventSeq) {
+        this.lastProcessedUiEventSeq = st.lastUiEvent.seq;
+        const ageSec = Date.now() / 1000 - (st.lastUiEvent.ts || 0);
+        if (ageSec < 25) {
+          const act = st.lastUiEvent.action;
+          if (act === 'pc_start_sleep' && !this.sleepEngine.running) {
+            this._startSleepSession(false);
+          } else if (act === 'pc_stop_sleep' && this.sleepEngine.running) {
+            this._stopSleepSession();
+          } else if (act === 'stop_sleep_audio' || act === 'pc_stop_audio') {
+            this.audio.stopAll();
+          }
+        }
+      }
+
       // Feed live armband vitals streamed by Bedroom Hub (lets iPhone watch Surface Pro's armband!)
       if (st.armbandConnected && typeof st.hr === 'number' && !this.ble.connected && !this.simulator.running) {
         this.hubArmbandLive = true;
@@ -969,7 +1226,7 @@ class SolaceApp {
           this.authMode === 'signup'
             ? await this.api.signup(email, password, displayName)
             : await this.api.login(email, password);
-        this.settings = { ...DEFAULT_SETTINGS, ...result.settings };
+        this.settings = mergeWithDefaults(result.settings);
         this._applySettingsToUI();
         this._renderAccountState(result.user);
         await this._refreshSessions();
@@ -1199,9 +1456,26 @@ class SolaceApp {
     $('chkPandoraOnMoving').checked = s.pandoraTriggerOnMoving !== false;
     $('chkPandoraOnBandOff').checked = s.pandoraTriggerOnBandOff !== false;
 
+    // Mobile Cloud Music Remote & Daily Master All-Off Schedules
+    this._renderPcVolumeUI(s.pcSpeakerVolumePct ?? 55, false);
+    $('chkMasterAllOffEnabled').checked = s.masterAllOffEnabled !== false;
+    $('inpMasterAllOffTime').value = s.masterAllOffTime || '07:20';
+    $('selMasterAllOffDays').value = s.masterAllOffDays || 'all';
+    const mt = s.masterAllOffTargets || {};
+    $('chkAllOffHeat').checked = mt.heat !== false;
+    $('chkAllOffAc').checked = mt.ac !== false;
+    $('chkAllOffDownstairs').checked = mt.downstairs !== false;
+    $('chkAllOffBedPad').checked = mt.bedPad !== false;
+    $('chkAllOffCatPad').checked = mt.catPad !== false;
+    $('chkAllOffLight').checked = mt.light !== false;
+    $('chkAllOffTv').checked = mt.tv !== false;
+    $('chkAllOffMusic').checked = mt.music !== false;
+
     this.audio.setOutputDevice(s.audioOutputDevice);
     this._renderPreHeatBanner();
     this._renderNightTimeline();
+    this._renderDeviceSchedules();
+    this._renderMasterAllOffBanner();
     this._updateQuickLabels();
   }
 
