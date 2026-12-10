@@ -76,6 +76,34 @@ export const DEFAULT_SETTINGS = {
   bedPadDeepLevel: 'medium', // 'low' | 'medium' | 'high'
   bedPadAutoOffBeforeWakeMin: 45,
 
+  // Cat Heated Bed (TP-Link Kasa Wi-Fi Smart Plug in Cat's Room)
+  catPadEnabled: true,
+  catPadAutoOnAtBedtime: true,
+  catPadAutoOffAtWake: true,
+  catPadPlugIp: '',
+
+  // Downstairs Morning Coffee Pre-Heat (2nd BestCon Wireless Puck Downstairs)
+  downstairsHeatEnabled: true,
+  downstairsHeatLeadTimeMin: 30,
+  downstairsHeatAutoOffAfterWakeMin: 60,
+
+  // Bedtime Roku TV (No-Blue Picture Mode, Auto-Off on Sleep & Morning Restore)
+  rokuTvEnabled: true,
+  rokuTvIp: '',
+  rokuTvNightModeAtBedtime: true,
+  rokuTvAutoOffOnSleep: true,
+  rokuTvMorningRestore: true,
+  rokuTvOnlyRestoreIfUsed: true,
+  rokuTvNightMacro: 'Info,Down,Select,Down,Right,Back',
+  rokuTvNormalMacro: 'Info,Down,Select,Down,Left,Back',
+  rokuTvStepDelayMs: 600,
+
+  // Morning Up-and-Moving Pandora Auto-Play (Bluetooth Bose Speaker)
+  pandoraEnabled: true,
+  pandoraStationUrl: '',
+  pandoraTriggerOnMoving: true,
+  pandoraTriggerOnBandOff: true,
+
   // Gentle Morning Chime Backup
   wakeChimeEnabled: true,
   wakeChimeVolumePct: 32,
