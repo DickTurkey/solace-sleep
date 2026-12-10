@@ -16,14 +16,18 @@ import base64
 import json
 import math
 import os
+import re
 import socket
 import struct
 import sys
 import time
+import webbrowser
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
-from aiohttp import web, ClientSession
+from aiohttp import web, ClientSession, ClientTimeout
 
 try:
     import broadlink
@@ -35,6 +39,12 @@ try:
 except ImportError:
     BleakClient = None
     BleakScanner = None
+
+try:
+    from kasa import Discover as KasaDiscover, SmartPlug as KasaSmartPlug
+except ImportError:
+    KasaDiscover = None
+    KasaSmartPlug = None
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "hub_config.json"
@@ -231,9 +241,13 @@ class LifxLanController:
 # 2. BESTCON RM4C MINI WIRELESS IR PUCK (ZERO BROADLINK PHONE APP)
 # =============================================================================
 class BestConPuckController:
+    """Supports 1 or 2 BestCon RM4C Mini pucks on home Wi-Fi (Bedroom + optional Downstairs Puck)."""
+
     def __init__(self):
         self.device = None
         self.ip: Optional[str] = None
+        self.pucks: Dict[str, Any] = {}  # ip -> broadlink device
+        self.downstairs_ip: Optional[str] = None
         self.codes: Dict[str, Dict[str, Any]] = {}
         self._load_local_codes()
 
@@ -250,20 +264,44 @@ class BestConPuckController:
         except Exception:
             pass
 
-    def discover_sync(self, timeout: int = 4) -> Optional[Dict[str, str]]:
+    def discover_sync(self, timeout: int = 4) -> Optional[Dict[str, Any]]:
         if broadlink is None:
             return None
         try:
             devices = broadlink.discover(timeout=timeout)
+            found_ips: List[str] = []
             for d in devices:
                 if hasattr(d, "enter_learning") and hasattr(d, "send_data"):
-                    d.auth()
-                    self.device = d
-                    self.ip = d.host[0]
-                    return {"ip": self.ip, "model": str(getattr(d, "model", "BestCon RM4C Mini"))}
+                    try:
+                        d.auth()
+                    except Exception:
+                        continue
+                    ip = d.host[0]
+                    self.pucks[ip] = d
+                    found_ips.append(ip)
+            if found_ips:
+                if not self.ip or self.ip not in self.pucks:
+                    self.ip = found_ips[0]
+                    self.device = self.pucks[self.ip]
+                # Automatically assign a 2nd detected puck as the Downstairs puck!
+                other_ips = [x for x in found_ips if x != self.ip]
+                if other_ips and (not self.downstairs_ip or self.downstairs_ip not in self.pucks):
+                    self.downstairs_ip = other_ips[0]
+                return {
+                    "ip": self.ip,
+                    "downstairsIp": self.downstairs_ip,
+                    "allPucks": found_ips,
+                    "model": str(getattr(self.device, "model", "BestCon RM4C Mini")),
+                }
         except Exception as exc:
             print(f"[Puck] Discovery note: {exc}")
         return None
+
+    def _pick_device_for_slot(self, slot_key: str, device_group: str = ""):
+        is_downstairs = slot_key.startswith("downstairs_") or device_group == "downstairs"
+        if is_downstairs and self.downstairs_ip and self.downstairs_ip in self.pucks:
+            return self.pucks[self.downstairs_ip]
+        return self.device
 
     def setup_wifi_sync(self, ssid: str, password: str, security_mode: int = 3) -> Dict[str, Any]:
         if broadlink is None:
@@ -277,16 +315,17 @@ class BestConPuckController:
     def learn_button_sync(self, slot_key: str, label: str, device_group: str, timeout_sec: int = 15) -> Dict[str, Any]:
         if not self.device:
             self.discover_sync(3)
-        if not self.device:
+        target_dev = self._pick_device_for_slot(slot_key, device_group)
+        if not target_dev:
             return {"ok": False, "message": "BestCon puck not found on Wi-Fi yet. Run Find Puck first."}
 
         try:
-            self.device.enter_learning()
+            target_dev.enter_learning()
             deadline = time.time() + timeout_sec
             while time.time() < deadline:
                 time.sleep(0.35)
                 try:
-                    packet = self.device.check_data()
+                    packet = target_dev.check_data()
                     if packet:
                         b64 = base64.b64encode(packet).decode("ascii")
                         self.codes[slot_key] = {
@@ -309,14 +348,321 @@ class BestConPuckController:
             return {"ok": False, "message": f"Button '{slot_key}' has not been learned yet."}
         if not self.device:
             self.discover_sync(3)
-        if not self.device:
+        target_dev = self._pick_device_for_slot(slot_key, entry.get("deviceGroup", ""))
+        if not target_dev:
             return {"ok": False, "message": "BestCon puck not found on Wi-Fi."}
         try:
             raw = base64.b64decode(entry["codeB64"])
-            self.device.send_data(raw)
+            target_dev.send_data(raw)
             return {"ok": True, "slotKey": slot_key}
         except Exception as exc:
             return {"ok": False, "message": f"Send error: {exc}"}
+
+
+# =============================================================================
+# 2B. TP-LINK KASA WI-FI SMART PLUG CONTROLLER (CAT HEATED BED IN ANY ROOM!)
+# =============================================================================
+class KasaSmartPlugController:
+    """Local Wi-Fi control for TP-Link Kasa EP10 / HS103 smart plugs (zero cloud fees)."""
+
+    def __init__(self):
+        self.plugs: Dict[str, Dict[str, Any]] = {}  # ip -> {ip, alias, is_on}
+        self.cat_plug_ip: Optional[str] = None
+
+    async def discover(self) -> List[Dict[str, Any]]:
+        if KasaDiscover is None:
+            return []
+        try:
+            found = await KasaDiscover.discover(timeout=3)
+            out = []
+            for ip, dev in found.items():
+                try:
+                    await dev.update()
+                    alias = getattr(dev, "alias", f"Kasa Plug ({ip})")
+                    is_on = bool(getattr(dev, "is_on", False))
+                    self.plugs[ip] = {"ip": ip, "alias": alias, "isOn": is_on}
+                    out.append(self.plugs[ip])
+                    if not self.cat_plug_ip or "cat" in alias.lower() or "kitty" in alias.lower() or "pet" in alias.lower():
+                        self.cat_plug_ip = ip
+                except Exception:
+                    continue
+            return out
+        except Exception as exc:
+            print(f"[Kasa] Discovery note: {exc}")
+            return []
+
+    async def set_cat_pad(self, turn_on: bool, explicit_ip: str = "") -> Dict[str, Any]:
+        if KasaSmartPlug is None:
+            return {"ok": False, "message": "Install python-kasa (re-run Install_Windows.bat) to control Kasa plugs."}
+        target_ip = explicit_ip.strip() or self.cat_plug_ip
+        if not target_ip:
+            await self.discover()
+            target_ip = self.cat_plug_ip
+        if not target_ip:
+            return {"ok": False, "message": "No Kasa smart plug found on home Wi-Fi yet. Plug it in and tap Find Smart Plugs."}
+        try:
+            plug = KasaSmartPlug(target_ip)
+            await plug.update()
+            if turn_on:
+                await plug.turn_on()
+            else:
+                await plug.turn_off()
+            await plug.update()
+            self.cat_plug_ip = target_ip
+            self.plugs[target_ip] = {"ip": target_ip, "alias": getattr(plug, "alias", "Cat Bed Plug"), "isOn": bool(plug.is_on)}
+            return {"ok": True, "ip": target_ip, "isOn": bool(plug.is_on)}
+        except Exception as exc:
+            return {"ok": False, "message": f"Kasa plug error: {exc}"}
+
+
+# =============================================================================
+# 2C. ROKU TV LOCAL WI-FI CONTROL (ECP PORT 8060 + BESTCON IR BACKUP)
+# =============================================================================
+class RokuTvController:
+    """Controls a Roku TV over home Wi-Fi (no cloud) with BestCon IR backup."""
+
+    ALLOWED_ECP_KEYS = {
+        "Info", "Up", "Down", "Left", "Right", "Select", "Back", "Home",
+        "PowerOn", "PowerOff", "Power", "VolumeUp", "VolumeDown", "VolumeMute",
+    }
+    IR_KEY_MAP = {
+        "Info": "tv_options_star",
+        "Up": "tv_up",
+        "Down": "tv_down",
+        "Left": "tv_left",
+        "Right": "tv_right",
+        "Select": "tv_ok",
+        "Back": "tv_back",
+        "Power": "tv_power",
+        "PowerOn": "tv_power",
+        "PowerOff": "tv_power",
+    }
+
+    def __init__(self):
+        self.ip: Optional[str] = None
+        self.name: Optional[str] = None
+        self.last_power_mode: Optional[str] = None
+
+    def discover_sync(self, timeout: float = 2.5) -> List[str]:
+        """Auto-find Roku TVs on home Wi-Fi via standard SSDP discovery."""
+        msg = (
+            "M-SEARCH * HTTP/1.1\r\n"
+            "Host: 239.255.255.250:1900\r\n"
+            'Man: "ssdp:discover"\r\n'
+            "ST: roku:ecp\r\n"
+            "MX: 2\r\n\r\n"
+        ).encode("utf-8")
+        found: List[str] = []
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(0.4)
+        try:
+            sock.sendto(msg, ("239.255.255.250", 1900))
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                try:
+                    data, addr = sock.recvfrom(2048)
+                    text = data.decode("utf-8", errors="ignore")
+                    m = re.search(r"LOCATION:\s*http://([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):8060", text, re.I)
+                    ip = m.group(1) if m else addr[0]
+                    if ip and ip not in found:
+                        found.append(ip)
+                except socket.timeout:
+                    continue
+        except Exception as exc:
+            print(f"[Roku] Discovery note: {exc}")
+        finally:
+            sock.close()
+
+        if found and not self.ip:
+            self.ip = found[0]
+        return found
+
+    async def get_device_info(self, explicit_ip: str = "") -> Dict[str, Any]:
+        ip = explicit_ip.strip() or self.ip
+        if not ip:
+            return {"ok": False, "message": "No Roku TV IP found yet."}
+        try:
+            timeout = ClientTimeout(total=4)
+            async with ClientSession(timeout=timeout) as sess:
+                async with sess.get(f"http://{ip}:8060/query/device-info") as r:
+                    if r.status != 200:
+                        return {"ok": False, "ip": ip, "message": f"Roku TV replied HTTP {r.status}"}
+                    xml_text = await r.text()
+            root = ET.fromstring(xml_text)
+            name = (
+                root.findtext("user-device-name")
+                or root.findtext("friendly-device-name")
+                or root.findtext("model-name")
+                or f"Roku TV ({ip})"
+            )
+            power_mode = (root.findtext("power-mode") or "").strip()
+            self.ip = ip
+            self.name = name
+            self.last_power_mode = power_mode or "Unknown"
+            is_on = power_mode.lower() == "poweron"
+            return {"ok": True, "ip": ip, "name": name, "powerMode": self.last_power_mode, "isOn": is_on}
+        except Exception as exc:
+            return {"ok": False, "ip": ip, "message": f"Could not reach Roku TV at {ip}: {exc}"}
+
+    async def _send_ecp_key(self, ip: str, key: str) -> bool:
+        if key not in self.ALLOWED_ECP_KEYS:
+            return False
+        try:
+            timeout = ClientTimeout(total=3)
+            async with ClientSession(timeout=timeout) as sess:
+                async with sess.post(f"http://{ip}:8060/keypress/{key}") as r:
+                    return r.status in (200, 204)
+        except Exception:
+            return False
+
+    async def _run_macro(
+        self,
+        ip: Optional[str],
+        macro_str: str,
+        delay_ms: int = 600,
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+    ) -> Dict[str, Any]:
+        steps = [s.strip() for s in str(macro_str or "").split(",") if s.strip()]
+        if not steps:
+            return {"ok": False, "message": "No Roku picture menu steps configured."}
+        delay_sec = max(0.2, min(2.5, delay_ms / 1000.0))
+        sent = 0
+        for step in steps:
+            low = step.lower()
+            if low.startswith("wait"):
+                sec = float(re.sub(r"[^0-9.]", "", low) or "1")
+                await asyncio.sleep(max(0.3, min(10.0, sec)))
+                continue
+            # Match allowed Roku key case-insensitively
+            canonical = next((k for k in self.ALLOWED_ECP_KEYS if k.lower() == low), None)
+            if not canonical:
+                continue
+            ok = False
+            if ip:
+                ok = await self._send_ecp_key(ip, canonical)
+            elif ir_puck and loop:
+                slot = self.IR_KEY_MAP.get(canonical)
+                if slot and slot in ir_puck.codes:
+                    res = await loop.run_in_executor(None, ir_puck.send_slot_sync, slot)
+                    ok = bool(res.get("ok"))
+            if ok:
+                sent += 1
+            await asyncio.sleep(delay_sec)
+        return {"ok": sent > 0, "stepsSent": sent, "mode": "wifi" if ip else "ir"}
+
+    async def _resolve_ip(self, explicit_ip: str, loop) -> Optional[str]:
+        ip = explicit_ip.strip() or self.ip
+        if not ip and loop:
+            found = await loop.run_in_executor(None, self.discover_sync, 2.0)
+            if found:
+                ip = found[0]
+        return ip
+
+    async def set_night_mode(
+        self,
+        explicit_ip: str = "",
+        macro_str: str = "Info,Down,Select,Down,Right,Back",
+        delay_ms: int = 600,
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        ip = await self._resolve_ip(explicit_ip, loop)
+        if ip:
+            info = await self.get_device_info(ip)
+            if info.get("ok") and not force and info.get("powerMode") and not info.get("isOn"):
+                return {"ok": True, "skipped": True, "message": f"{info.get('name', 'Roku TV')} is currently off — skipped night picture mode."}
+            res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
+            return {**res, "ip": ip, "name": self.name}
+        if ir_puck and "tv_options_star" in ir_puck.codes:
+            return await self._run_macro(None, macro_str, delay_ms, ir_puck, loop)
+        return {"ok": False, "message": "Roku TV not found on home Wi-Fi yet. Enable 'Control by mobile apps' on your Roku TV and tap Find Roku TV."}
+
+    async def power_off(
+        self,
+        explicit_ip: str = "",
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+        used_night_mode: bool = False,
+    ) -> Dict[str, Any]:
+        ip = await self._resolve_ip(explicit_ip, loop)
+        if ip:
+            info = await self.get_device_info(ip)
+            if info.get("ok") and info.get("powerMode") and not info.get("isOn"):
+                return {"ok": True, "alreadyOff": True, "message": f"{info.get('name', 'Roku TV')} is already off."}
+            ok = await self._send_ecp_key(ip, "PowerOff")
+            self.last_power_mode = "DisplayOff" if ok else self.last_power_mode
+            return {"ok": ok, "ip": ip, "mode": "wifi"}
+        if ir_puck and loop and used_night_mode and "tv_power" in ir_puck.codes:
+            return await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
+        return {"ok": False, "message": "Roku TV not connected over Wi-Fi (and no IR backup button paired)."}
+
+    async def morning_restore_normal(
+        self,
+        explicit_ip: str = "",
+        macro_str: str = "Info,Down,Select,Down,Left,Back",
+        delay_ms: int = 600,
+        wake_wait_sec: float = 6.0,
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+    ) -> Dict[str, Any]:
+        ip = await self._resolve_ip(explicit_ip, loop)
+        if ip:
+            info = await self.get_device_info(ip)
+            was_on = bool(info.get("isOn"))
+            if not was_on:
+                await self._send_ecp_key(ip, "PowerOn")
+                await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
+            macro_res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
+            await asyncio.sleep(1.5)
+            await self._send_ecp_key(ip, "PowerOff")
+            self.last_power_mode = "DisplayOff"
+            return {"ok": macro_res.get("ok", True), "ip": ip, "mode": "wifi", "restoredAndTurnedOff": True}
+        if ir_puck and loop and "tv_power" in ir_puck.codes and "tv_options_star" in ir_puck.codes:
+            await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
+            await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
+            macro_res = await self._run_macro(None, macro_str, delay_ms, ir_puck, loop)
+            await asyncio.sleep(1.5)
+            await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
+            return {"ok": macro_res.get("ok", True), "mode": "ir", "restoredAndTurnedOff": True}
+        return {"ok": False, "message": "Roku TV not found on Wi-Fi yet. Tap Find Roku TV in Bedroom Hub."}
+
+
+# =============================================================================
+# 2D. MORNING PANDORA AUTO-PLAY ON BLUETOOTH BOSE SPEAKER
+# =============================================================================
+class PandoraMorningLauncher:
+    """Opens your saved Pandora station in your logged-in browser so it plays straight to your Bose speaker."""
+
+    def __init__(self):
+        self.last_url: Optional[str] = None
+        self.last_launched_at: Optional[float] = None
+
+    def normalize_url(self, raw_url: str) -> Optional[str]:
+        url = str(raw_url or "").strip()
+        if not url:
+            return "https://www.pandora.com"
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme in ("http", "https") and (host == "pandora.com" or host.endswith(".pandora.com")):
+            return url.replace("http://", "https://", 1)
+        return None
+
+    def play_station(self, raw_url: str = "") -> Dict[str, Any]:
+        safe_url = self.normalize_url(raw_url)
+        if not safe_url:
+            return {"ok": False, "message": "Please paste a valid pandora.com station link (e.g. https://www.pandora.com/station/play/...)."}
+        try:
+            opened = webbrowser.open(safe_url, new=2)
+            self.last_url = safe_url
+            self.last_launched_at = time.time()
+            return {"ok": bool(opened), "url": safe_url}
+        except Exception as exc:
+            return {"ok": False, "message": f"Could not open Pandora in your browser: {exc}"}
 
 
 # =============================================================================
@@ -325,6 +671,7 @@ class BestConPuckController:
 class CoospoArmbandMonitor:
     def __init__(self):
         self.connected = False
+        self.present = False
         self.device_name: Optional[str] = None
         self.hr: Optional[int] = None
         self.rmssd: Optional[int] = None
@@ -338,6 +685,8 @@ class CoospoArmbandMonitor:
             return
         flags = data[0]
         is_16 = (flags & 0x01) != 0
+        contact_detected = (flags & 0x02) != 0
+        contact_supported = (flags & 0x04) != 0
         has_energy = (flags & 0x08) != 0
         has_rr = (flags & 0x10) != 0
         idx = 1
@@ -360,6 +709,7 @@ class CoospoArmbandMonitor:
             self.movement = min(100.0, abs(hr - self._last_hr) * 5.0)
         self._last_hr = hr
         self.hr = int(hr)
+        self.present = contact_detected if contact_supported else (hr > 28)
         self.rmssd = self._calc_rmssd()
         self.br = self._calc_rsa_br()
 
@@ -418,6 +768,7 @@ class CoospoArmbandMonitor:
                 print(f"[Armband] Standby ({exc})")
             finally:
                 self.connected = False
+                self.present = False
                 await asyncio.sleep(5.0)
 
 
@@ -429,6 +780,9 @@ class SolaceBedroomHub:
         self.config = self._load_config()
         self.lifx = LifxLanController()
         self.puck = BestConPuckController()
+        self.kasa = KasaSmartPlugController()
+        self.roku = RokuTvController()
+        self.pandora = PandoraMorningLauncher()
         self.armband = CoospoArmbandMonitor()
         self.settings: Dict[str, Any] = {}
 
@@ -454,8 +808,16 @@ class SolaceBedroomHub:
             "lifxLabels": [v["label"] for v in self.lifx.lights.values()],
             "puckConnected": self.puck.device is not None,
             "puckIp": self.puck.ip,
+            "downstairsPuckIp": self.puck.downstairs_ip,
+            "puckCount": len(self.puck.pucks),
+            "kasaPlugs": list(self.kasa.plugs.values()),
+            "catPlugIp": self.kasa.cat_plug_ip,
+            "rokuTvIp": self.roku.ip,
+            "rokuTvName": self.roku.name,
+            "rokuTvPowerMode": self.roku.last_power_mode,
             "learnedSlots": list(self.puck.codes.keys()),
             "armbandConnected": self.armband.connected,
+            "armbandPresent": self.armband.present,
             "armbandName": self.armband.device_name,
             "hr": self.armband.hr,
             "rmssd": self.armband.rmssd,
@@ -594,6 +956,68 @@ class SolaceBedroomHub:
         if command_type == "bed_pad_off":
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_off")
 
+        # --- Downstairs Morning Coffee Pre-Heat (2nd BestCon Puck!) ---
+        if command_type == "downstairs_heat_on":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_on")
+
+        if command_type == "downstairs_heat_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_off")
+
+        # --- Cat Heated Bed (TP-Link Kasa Wi-Fi Smart Plug in Cat's Room!) ---
+        if command_type == "discover_plugs":
+            plugs = await self.kasa.discover()
+            return {"ok": True, "plugs": plugs, "catPlugIp": self.kasa.cat_plug_ip}
+
+        if command_type == "cat_pad_on":
+            return await self.kasa.set_cat_pad(True, str(payload.get("plugIp", "")))
+
+        if command_type == "cat_pad_off":
+            return await self.kasa.set_cat_pad(False, str(payload.get("plugIp", "")))
+
+        # --- Roku TV Bedtime Warm / No-Blue Mode + Sleep Auto-Off + Morning Restore ---
+        if command_type == "discover_roku":
+            explicit = str(payload.get("ip", "")).strip()
+            if explicit:
+                info = await self.roku.get_device_info(explicit)
+                return {"ok": bool(info.get("ok")), "roku": info}
+            ips = await loop.run_in_executor(None, self.roku.discover_sync, 2.5)
+            if ips:
+                info = await self.roku.get_device_info(ips[0])
+                return {"ok": True, "roku": info, "ips": ips}
+            return {"ok": False, "ips": [], "message": "No Roku TV answered on home Wi-Fi yet. Check Settings -> System -> Advanced -> Control by mobile apps -> Enabled."}
+
+        if command_type == "tv_night_mode_on":
+            return await self.roku.set_night_mode(
+                explicit_ip=str(payload.get("ip", "")),
+                macro_str=str(payload.get("macro", "Info,Down,Select,Down,Right,Back")),
+                delay_ms=int(payload.get("delayMs", 600)),
+                ir_puck=self.puck,
+                loop=loop,
+                force=bool(payload.get("force", False)),
+            )
+
+        if command_type == "tv_power_off":
+            return await self.roku.power_off(
+                explicit_ip=str(payload.get("ip", "")),
+                ir_puck=self.puck,
+                loop=loop,
+                used_night_mode=bool(payload.get("usedNightMode", False)),
+            )
+
+        if command_type == "tv_morning_restore":
+            return await self.roku.morning_restore_normal(
+                explicit_ip=str(payload.get("ip", "")),
+                macro_str=str(payload.get("macro", "Info,Down,Select,Down,Left,Back")),
+                delay_ms=int(payload.get("delayMs", 600)),
+                wake_wait_sec=float(payload.get("wakeWaitSec", 6.0)),
+                ir_puck=self.puck,
+                loop=loop,
+            )
+
+        # --- Morning Up-and-Moving Pandora Auto-Play (Bluetooth Bose Speaker) ---
+        if command_type == "pandora_play":
+            return self.pandora.play_station(str(payload.get("stationUrl", "")))
+
         return {"ok": False, "message": f"Unknown command: {command_type}"}
 
     async def _upload_ir_code_to_cloud(self, payload: Dict[str, Any], code_b64: str):
@@ -713,7 +1137,13 @@ class SolaceBedroomHub:
         # Initial quick LAN discovery
         lights = await loop.run_in_executor(None, self.lifx.discover_sync, 1.8)
         puck = await loop.run_in_executor(None, self.puck.discover_sync, 2)
-        print(f"[Startup] LIFX bulbs found: {len(lights)} | BestCon Puck: {'Ready (' + puck['ip'] + ')' if puck else 'Standby'}")
+        plugs = await self.kasa.discover()
+        roku_ips = await loop.run_in_executor(None, self.roku.discover_sync, 1.8)
+        if roku_ips:
+            await self.roku.get_device_info(roku_ips[0])
+        puck_str = f"Ready ({len(self.puck.pucks)} found: {puck['ip']}{', downstairs ' + puck['downstairsIp'] if puck.get('downstairsIp') else ''})" if puck else "Standby"
+        roku_str = f"{self.roku.name} ({self.roku.ip})" if self.roku.ip else "Standby"
+        print(f"[Startup] LIFX bulbs: {len(lights)} | BestCon Pucks: {puck_str} | Kasa Plugs: {len(plugs)} | Roku TV: {roku_str}")
 
         asyncio.create_task(self.armband.run_forever())
         asyncio.create_task(self.cloud_sync_loop())
