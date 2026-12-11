@@ -171,7 +171,7 @@
                   <input type="time" id="inpBedtime" value="22:30" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Wake Time (100% Sun)</span>
+                  <span style="font-size:0.72rem;color:var(--text-soft);">Wake Time (70% Max Sun)</span>
                   <input type="time" id="inpWakeStart" value="06:30" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
@@ -611,7 +611,7 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Bedside Sunset &amp; Sunrise Lighting (LIFX Color)</h2>
-                <p class="card-desc">Slowly dims down in sleep-encouraging zero-blue red until barely visible (1%) by 10:30 PM and shuts 100% off once you fall asleep. In the morning, ultra-slowly mimics real dawn up to 100% full-blast daylight right at wake-up time.</p>
+                <p class="card-desc">Slowly dims down in sleep-encouraging zero-blue red until barely visible (1%) by 10:30 PM and shuts 100% off once you fall asleep. In the morning, ultra-slowly mimics real dawn up to a comfortable 70% max daylight right at wake-up time.</p>
               </div>
               <label class="switch"><input type="checkbox" id="chkLightEnabled" checked /><span class="switch-track"></span></label>
             </div>
@@ -624,7 +624,7 @@
                 </div>
                 <div class="spectrum-bar spectrum-sunset"></div>
                 <div class="spectrum-labels">
-                  <span>2400K Candle</span>
+                  <span>2600K Sunset</span>
                   <span>1500K Ember</span>
                   <span>1% ~630nm Red</span>
                   <span>0% Off Asleep</span>
@@ -632,10 +632,10 @@
 
                 <div class="slider-group" style="margin-top:10px;">
                   <div class="slider-head">
-                    <span class="control-label">Pre-Bedtime Wind-Down Length</span>
-                    <span class="control-val" id="valSunsetMin">45 min</span>
+                    <span class="control-label">Natural Sunset Dim-Down Length (8:00 PM to 10:30 PM = 150 min)</span>
+                    <span class="control-val" id="valSunsetMin">150 min</span>
                   </div>
-                  <input type="range" id="rngSunsetMin" min="15" max="75" step="5" value="45" />
+                  <input type="range" id="rngSunsetMin" min="15" max="180" step="5" value="150" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -662,7 +662,7 @@
 
               <div>
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:0.92rem;">Morning Ultra-Slow Dawn Sunrise (100% at Wake)</strong>
+                  <strong style="font-size:0.92rem;">Morning Ultra-Slow Dawn Sunrise (70% Max at Wake)</strong>
                   <button class="btn btn-sm btn-warm" data-quick="sunrise_start">Test Sunrise</button>
                 </div>
                 <div class="spectrum-bar spectrum-sunrise"></div>
@@ -670,7 +670,7 @@
                   <span>1% Deep Red</span>
                   <span>Dawn Orange</span>
                   <span>Golden Sun</span>
-                  <span>100% 6500K Sun</span>
+                  <span>70% Max Sun</span>
                 </div>
 
                 <div class="slider-group" style="margin-top:10px;">
@@ -682,10 +682,10 @@
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Full-Blast Brightness at Wake Time</span>
-                    <span class="control-val" id="valSunriseMax">100%</span>
+                    <span class="control-label">Peak Morning Brightness (capped at 70% max)</span>
+                    <span class="control-val" id="valSunriseMax">70%</span>
                   </div>
-                  <input type="range" id="rngSunriseMax" min="25" max="100" step="5" value="100" />
+                  <input type="range" id="rngSunriseMax" min="20" max="70" step="5" value="70" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -1153,16 +1153,16 @@
               </div>
 
               <div>
-                <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">1-Click Download &amp; Tonight Setup (All 4 Devices)</strong>
+                <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">1-Click Download (PC, Mac, iOS &amp; Android)</strong>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-                  <a href="/api/download/hub.zip?os=windows" class="btn btn-primary btn-sm" style="text-decoration:none;">Download Windows / Surface Pro Hub (.zip)</a>
-                  <a href="/api/download/hub.zip?os=mac" class="btn btn-sm" style="text-decoration:none;">Download Mac Hub (.zip)</a>
-                  <a href="/download" class="btn btn-sm btn-warm" style="text-decoration:none;">Open Full Download &amp; QR Page</a>
+                  <a href="/api/download/windows-exe" class="btn btn-primary btn-sm" style="text-decoration:none;">Download for Windows PC (.exe)</a>
+                  <a href="/api/download/hub.zip?os=mac" class="btn btn-sm" style="text-decoration:none;">Download for Mac (.zip)</a>
+                  <a href="/download" class="btn btn-sm btn-warm" style="text-decoration:none;">iOS &amp; Android Download Page</a>
                 </div>
                 <ul class="step-list">
-                  <li><span class="step-num">1</span><span><strong>Windows Surface Pro (Bedside Host):</strong> Download &amp; extract <strong>Solace-Bedroom-Hub.zip</strong> above, double-click <code>Install_Windows.bat</code> once, then use the new <strong>Solace Sleep</strong> icon on your Desktop every night (auto-pairs to your account automatically!).</span></li>
+                  <li><span class="step-num">1</span><span><strong>Windows PC:</strong> Download and double-click <strong>SolaceSleepSetup.exe</strong> above. It automatically uninstalls any previous version and runs silently in the background with zero black box.</span></li>
                   <li><span class="step-num">2</span><span><strong>Mac:</strong> Unzip and open <code>Start_Solace_Hub.command</code>.</span></li>
-                  <li><span class="step-num">3</span><span><strong>iPhone / Android:</strong> Open <a href="/download" style="color:var(--lavender);">/download</a> to scan the QR code and tap <strong>Share -&gt; Add to Home Screen</strong> for a full-screen app icon!</span></li>
+                  <li><span class="step-num">3</span><span><strong>iOS / Android:</strong> Open <a href="/download" style="color:var(--lavender);">/download</a> to scan the QR code and tap <strong>Share -&gt; Add to Home Screen</strong> for a full-screen app icon!</span></li>
                 </ul>
               </div>
             </div>
@@ -1358,7 +1358,7 @@
                 <form id="authForm" class="stack" style="gap:12px;">
                   <div class="field-stack" id="fieldNameWrap" style="display:none;">
                     <label for="inpAuthName">Your Name</label>
-                    <input type="text" id="inpAuthName" placeholder="Devin" autocomplete="name" />
+                    <input type="text" id="inpAuthName" placeholder="Your name" autocomplete="name" />
                   </div>
                   <div class="field-stack">
                     <label for="inpAuthEmail">Email Address</label>
@@ -1377,7 +1377,7 @@
               <div id="authSignedInBox" style="display:none;">
                 <div class="control-row" style="padding-top:0;">
                   <div>
-                    <div class="control-label" id="profileName">Devin</div>
+                    <div class="control-label" id="profileName">Owner</div>
                     <div class="control-help" id="profileEmail">you@example.com</div>
                   </div>
                   <button class="btn btn-sm btn-danger" id="btnLogout">Sign Out</button>
