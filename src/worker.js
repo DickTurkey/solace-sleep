@@ -278,6 +278,103 @@ async function readJsonBody(req) {
   }
 }
 
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32Bytes(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function buildZipArchive(entries) {
+  const enc = new TextEncoder();
+  const now = new Date();
+  const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+
+  const localChunks = [];
+  const centralChunks = [];
+  let localOffset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const data = entry.data instanceof Uint8Array ? entry.data : enc.encode(String(entry.data));
+    const crc = crc32Bytes(data);
+
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    const unixMode = entry.executable ? 0o100755 : 0o100644;
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, (3 << 8) | 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, (unixMode << 16) >>> 0, true);
+    cv.setUint32(42, localOffset, true);
+    ch.set(nameBytes, 46);
+
+    localChunks.push(lh, data);
+    centralChunks.push(ch);
+    localOffset += lh.length + data.length;
+  }
+
+  let centralSize = 0;
+  for (const c of centralChunks) centralSize += c.length;
+
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, localOffset, true);
+  ev.setUint16(20, 0, true);
+
+  const out = new Uint8Array(localOffset + centralSize + 22);
+  let pos = 0;
+  for (const chunk of localChunks) { out.set(chunk, pos); pos += chunk.length; }
+  for (const chunk of centralChunks) { out.set(chunk, pos); pos += chunk.length; }
+  out.set(eocd, pos);
+  return out;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -301,6 +398,57 @@ export default {
           }
         }
         return json({ ok: true, app: 'Solace Sleep', dbReady, serverTime: new Date().toISOString() });
+      }
+
+      // One-Click Pre-Paired Bedroom Hub Download (Windows Surface Pro & Mac)
+      if (pathname === '/api/download/hub.zip' && request.method === 'GET') {
+        const authedUser = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
+        const distFiles = [
+          { file: 'Install_Windows.bat', crlf: true, executable: false },
+          { file: 'Start_Solace_Hub.bat', crlf: true, executable: false },
+          { file: 'Start_Solace_Hub.command', crlf: false, executable: true },
+          { file: 'requirements.txt', crlf: false, executable: false },
+          { file: 'solace_hub.py', crlf: false, executable: true },
+          { file: 'README.txt', crlf: true, executable: false },
+        ];
+
+        const zipEntries = [];
+        for (const item of distFiles) {
+          const assetUrl = new URL(`/hub-dist/${item.file}`, request.url);
+          const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
+          if (!assetRes.ok) {
+            return json({ error: `Missing hub bundle file: ${item.file}` }, 500);
+          }
+          let txt = await assetRes.text();
+          txt = txt.replace(/\r\n/g, '\n');
+          if (item.crlf) txt = txt.replace(/\n/g, '\r\n');
+          zipEntries.push({
+            name: `Solace-Bedroom-Hub/${item.file}`,
+            data: txt,
+            executable: item.executable,
+          });
+        }
+
+        const hubCfg = {
+          port: 8765,
+          cloud_url: url.origin,
+          hub_token: authedUser?.hub_token || '',
+        };
+        zipEntries.push({
+          name: 'Solace-Bedroom-Hub/hub_config.json',
+          data: JSON.stringify(hubCfg, null, 2) + '\n',
+          executable: false,
+        });
+
+        const zipBytes = buildZipArchive(zipEntries);
+        return new Response(zipBytes, {
+          status: 200,
+          headers: {
+            'content-type': 'application/zip',
+            'content-disposition': 'attachment; filename="Solace-Bedroom-Hub.zip"',
+            'cache-control': 'no-store',
+          },
+        });
       }
 
       if (!env.DB) {
