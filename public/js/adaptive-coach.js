@@ -142,7 +142,7 @@ export const AdaptiveSleepCoach = {
         settings.onsetBreathOutSec = nextOut;
         changes.push(`lengthened calming exhale wave to ${nextOut.toFixed(1)}s`);
       }
-      const nextSunset = clamp((settings.sunsetDurationMin || 45) + 5, 25, 60);
+      const nextSunset = clamp((settings.sunsetDurationMin || 150) + 5, 60, 180);
       if (nextSunset !== settings.sunsetDurationMin) {
         settings.sunsetDurationMin = nextSunset;
         changes.push(`extended pre-bedtime light dim-down to ${nextSunset} min`);
@@ -258,9 +258,9 @@ export const AdaptiveSleepCoach = {
         settings.sunriseEndWarmthK = 6500;
         changes.push('set full-wake daylight to crisp 6500K');
       }
-      if ((settings.sunriseMaxPct || 100) < 100) {
-        settings.sunriseMaxPct = 100;
-        changes.push('boosted wake-time peak sunrise to 100%');
+      if ((settings.sunriseMaxPct || 70) < 70) {
+        settings.sunriseMaxPct = 70;
+        changes.push('raised wake-time peak sunrise to your 70% comfort cap');
       }
       if (changes.length === 0) {
         const nextHeat = clamp((settings.heatLeadTimeMin || 40) + 5, 20, 60);
@@ -275,7 +275,7 @@ export const AdaptiveSleepCoach = {
         pushNote(learner, msg);
         return { changed: true, message: msg };
       }
-      const msg = 'Morning check-in (Groggy): sunrise is already at maximum 60-min 100% full-daylight ramp.';
+      const msg = 'Morning check-in (Groggy): sunrise is already at your 70% maximum comfort brightness.';
       pushNote(learner, msg);
       return { changed: false, message: msg };
     }
