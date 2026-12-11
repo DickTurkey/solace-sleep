@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js';
-import { AdaptiveSleepCoach } from './adaptive-coach.js';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js';
-import { BleArmbandManager } from './ble-armband.js';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js';
-import { OvernightSimulator } from './simulator.js';
-import { BiometricWaveChart, drawHypnogram } from './charts.js';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211c';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211c';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211c';
+import { BleArmbandManager } from './ble-armband.js?v=20261211c';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211c';
+import { OvernightSimulator } from './simulator.js?v=20261211c';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211c';
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -90,6 +90,10 @@ class SolaceApp {
     this.bedPadQuickOn = false;
     this.catPadQuickOn = false;
     this.hubArmbandLive = false;
+    this._hubHrBuffer = [];
+    this._hubLastBr = null;
+    this._hubLastHr = null;
+    this._hubWavePhase = 0;
 
     this.waveChart = new BiometricWaveChart($('waveCanvas'));
 
@@ -206,6 +210,19 @@ class SolaceApp {
     $('btnConnectArmbandHero').addEventListener('click', () => this._connectDirectArmband());
     $('btnOledMode').addEventListener('click', () => this._enterOledMode());
     $('btnCalmRescueHero').addEventListener('click', () => this._toggleManualCalmRescue());
+    $('btnReloadApp').addEventListener('click', async () => {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        }
+      } catch {}
+      location.href = `${location.origin}${location.pathname}?r=${Date.now()}`;
+    });
 
     $('simSpeedSelect').addEventListener('change', (e) => {
       const spd = Number(e.target.value) || 60;
@@ -417,6 +434,9 @@ class SolaceApp {
 
   _handleBiometricReading(reading) {
     const meta = PHASE_META[this.sleepEngine.phase] || PHASE_META.IDLE;
+    if ($('valTonightArmbandSignal')) {
+      $('valTonightArmbandSignal').textContent = reading.present ? 'Live Pulse Signal OK' : 'Locking Pulse...';
+    }
     if (this.sleepEngine.running) {
       $('valStage').textContent = meta.shortStage || 'Standby';
     } else {
@@ -427,8 +447,11 @@ class SolaceApp {
     } else if (reading.br !== null && reading.br !== undefined) {
       $('valBr').textContent = reading.br.toFixed(1);
     }
+    if (this.sleepEngine.running) {
+      this.sleepEngine.ingest(reading);
+    }
     const liveSteadiness = this.sleepEngine.running
-      ? Math.round(this.sleepEngine.currentSteadiness || 88)
+      ? Math.round(this.sleepEngine.currentSteadiness || 90)
       : reading.present
         ? Math.max(45, Math.min(99, Math.round(96 - (reading.movement ?? 0) * 1.5)))
         : 0;
@@ -452,10 +475,6 @@ class SolaceApp {
       const targetBr = Math.max(5.5, reading.br * 0.88);
       const cycleSec = 60 / targetBr;
       this.audio.setBreathPace(cycleSec * 0.4, cycleSec * 0.6);
-    }
-
-    if (this.sleepEngine.running) {
-      this.sleepEngine.ingest(reading);
     }
   }
 
@@ -1534,24 +1553,87 @@ class SolaceApp {
       // Feed live armband sleep signals streamed by Bedroom Hub (zero BPM displayed or saved)
       if (st.armbandConnected && (typeof st.hr === 'number' || typeof st.br === 'number') && !this.ble.connected && !this.simulator.running) {
         this.hubArmbandLive = true;
-        const present = st.armbandPresent !== false;
+        const nowMs = Date.now();
+        const hrVal = typeof st.hr === 'number' && !Number.isNaN(st.hr) ? st.hr : null;
+        const present = hrVal !== null ? hrVal > 30 : st.armbandPresent !== false;
         $('dotArmband').className = 'status-dot' + (present ? ' online' : ' warm');
-        $('txtArmband').textContent = present ? 'Armband Active' : 'Armband Off Arm';
+        $('txtArmband').textContent = present ? 'Armband Live (Signal OK)' : 'Locking Pulse...';
         $('btnConnectArmbandHero').textContent = 'Armband Live (Hub)';
+
+        let derivedBr = typeof st.br === 'number' ? st.br : null;
+        let movement = Number(st.movement || 0);
+        let wave = 0;
+
+        if (present && hrVal !== null) {
+          this._hubHrBuffer.push({ t: nowMs, hr: hrVal });
+          while (this._hubHrBuffer.length && this._hubHrBuffer[0].t < nowMs - 60000) {
+            this._hubHrBuffer.shift();
+          }
+          if (this._hubLastHr !== null) {
+            movement = Math.max(movement, Math.min(100, Math.abs(hrVal - this._hubLastHr) * 5.0));
+          }
+          this._hubLastHr = hrVal;
+
+          const meanHr = this._hubHrBuffer.reduce((a, b) => a + b.hr, 0) / this._hubHrBuffer.length;
+          if (derivedBr === null) {
+            if (this._hubHrBuffer.length >= 10) {
+              const smooth = [];
+              for (let i = 1; i < this._hubHrBuffer.length - 1; i++) {
+                smooth.push({
+                  t: this._hubHrBuffer[i].t,
+                  v: (this._hubHrBuffer[i - 1].hr + this._hubHrBuffer[i].hr + this._hubHrBuffer[i + 1].hr) / 3,
+                });
+              }
+              const sMean = smooth.reduce((a, b) => a + b.v, 0) / smooth.length;
+              const peaks = [];
+              for (let i = 1; i < smooth.length - 1; i++) {
+                if (smooth[i].v > smooth[i - 1].v && smooth[i].v >= smooth[i + 1].v && smooth[i].v > sMean + 0.18) {
+                  if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2600) peaks.push(smooth[i].t);
+                }
+              }
+              if (peaks.length >= 3) {
+                const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
+                if (spanMin > 0.18) {
+                  const est = (peaks.length - 1) / spanMin;
+                  if (est >= 7 && est <= 22) {
+                    derivedBr = Number(est.toFixed(1));
+                    this._hubLastBr = derivedBr;
+                  }
+                }
+              }
+            }
+            if (derivedBr === null) {
+              derivedBr = this._hubLastBr !== null
+                ? this._hubLastBr
+                : Number(Math.max(8.5, Math.min(20.0, hrVal / 4.8)).toFixed(1));
+            }
+          }
+          const cycleSec = Math.max(3.2, 60 / (derivedBr || 13));
+          this._hubWavePhase = (this._hubWavePhase + (Math.PI * 2) * (1.5 / cycleSec)) % (Math.PI * 2);
+          const dev = Math.max(-0.55, Math.min(0.55, (hrVal - meanHr) / 3.0));
+          wave = Math.max(-0.92, Math.min(0.92, Math.sin(this._hubWavePhase) * 0.55 + dev));
+        } else {
+          this._hubHrBuffer = [];
+          this._hubLastHr = null;
+          derivedBr = null;
+          wave = 0;
+        }
+
         this._handleBiometricReading({
-          t: Date.now(),
-          hr: typeof st.hr === 'number' ? st.hr : null,
+          t: nowMs,
+          hr: hrVal,
           rmssd: st.rmssd ?? null,
-          br: st.br ?? null,
-          movement: st.movement ?? 2,
+          br: derivedBr,
+          movement,
           present,
           hasWaveform: false,
-          wave: Math.sin(Date.now() / 1100) * 0.5,
+          wave,
         });
       } else if (this.hubArmbandLive && !st.armbandConnected && !this.ble.connected && !this.simulator.running) {
         this.hubArmbandLive = false;
         $('dotArmband').className = 'status-dot';
         $('txtArmband').textContent = 'Armband Standby';
+        if ($('valTonightArmbandSignal')) $('valTonightArmbandSignal').textContent = 'Standby';
         $('btnConnectArmbandHero').textContent = 'Connect Armband';
         if (this.sleepEngine.running) {
           this.sleepEngine.notifyArmbandRemoved();
