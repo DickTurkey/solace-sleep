@@ -98,11 +98,11 @@
     <section class="card dl-hero">
       <span class="badge gold">Standalone Sanctuary Download Page</span>
       <h1>Get Solace on PC, Mac, iOS &amp; Android</h1>
-      <p>Your bedside Windows PC (or Mac) acts as your 24/7 central bedroom hub for your armband, lights, wireless pucks, smart plugs, Roku TV, Bose speaker, and 7:20 AM Master All-Off, while your phone controls everything live from anywhere.</p>
+      <p>Your bedside Windows PC (or Mac) runs silently in the background with zero black console window to control your armband, lights, wireless pucks, smart plugs, Roku TV, Bose speaker, and 7:20 AM Master All-Off, while your phone controls everything live from anywhere.</p>
 
       <div style="margin-top:20px;display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-        <a href="/api/download/hub.zip?os=windows" class="btn btn-primary btn-lg" style="text-decoration:none;" id="btnHeroWinZip">
-          Download for Windows PC (.zip)
+        <a href="/api/download/windows-exe" class="btn btn-primary btn-lg" style="text-decoration:none;" id="btnHeroWinZip">
+          Download for Windows PC (SolaceSleepSetup.exe)
         </a>
         <button class="btn btn-lg" id="btnInstallPwaHero" style="display:none;">
           Install Solace App Icon on This Device
@@ -131,7 +131,7 @@
       <form id="dlAuthForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
         <div class="field-stack" id="dlNameWrap" style="display:none;min-width:150px;flex:1;">
           <label for="dlName">Your Name</label>
-          <input type="text" id="dlName" placeholder="Devin" />
+          <input type="text" id="dlName" placeholder="Your name" />
         </div>
         <div class="field-stack" style="min-width:210px;flex:1.4;">
           <label for="dlEmail">Email</label>
@@ -148,34 +148,34 @@
 
     <!-- 4 Platform Download Cards -->
     <div class="grid-2">
-      <!-- 1. Windows PC / Windows PC -->
+      <!-- 1. Windows PC -->
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">1. Windows PC (Silent Background Hub)</h2>
-            <p class="card-desc">Runs quietly at your bedside to control your LIFX light, wireless remote pucks, Kasa cat plug, Roku TV, Coospo armband, Bose speaker volume, and 7:20 AM Master All-Off.</p>
+            <h2 class="card-title">1. Windows PC (Single-File .EXE Installer)</h2>
+            <p class="card-desc">Real standalone Windows installer. Automatically stops and uninstalls any previous version, requires zero Python setup, and runs 100% silently in the background with zero black console window.</p>
           </div>
-          <span class="badge teal">Central Hub</span>
+          <span class="badge teal">PC (.EXE)</span>
         </div>
         <ul class="step-list" style="margin-bottom:16px;">
-          <li><span class="step-num">1</span><span>Click <strong>Download for Windows PC (.zip)</strong> below.</span></li>
-          <li><span class="step-num">2</span><span>Open your Downloads folder, right-click <strong>Solace-Bedroom-Hub.zip</strong>, and click <strong>Extract All...</strong></span></li>
-          <li><span class="step-num">3</span><span>Double-click <strong>Install_Windows.bat</strong> once. It installs everything, puts a <strong>Solace Sleep</strong> icon on your Desktop, and pairs to your account automatically!</span></li>
+          <li><span class="step-num">1</span><span>Click <strong>Download SolaceSleepSetup.exe</strong> below.</span></li>
+          <li><span class="step-num">2</span><span>Double-click <strong>SolaceSleepSetup.exe</strong> (if Windows shows a blue Defender prompt for a brand-new app, click <strong>More info -&gt; Run anyway</strong>).</span></li>
+          <li><span class="step-num">3</span><span>Click <strong>Next -&gt; Install -&gt; Finish</strong>. It automatically stops and uninstalls any old version, installs the silent background hub, puts a <strong>Solace Sleep</strong> icon on your Desktop, and opens Solace cleanly.</span></li>
         </ul>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/api/download/hub.zip?os=windows" class="btn btn-primary" style="text-decoration:none;">Download Windows Bedroom Hub (.zip)</a>
-          <button class="btn" type="button" data-install-pwa>Install Windows App Icon</button>
+          <a href="/api/download/windows-exe" class="btn btn-primary" style="text-decoration:none;">Download SolaceSleepSetup.exe</a>
+          <button class="btn" type="button" data-install-pwa>Install PC App Icon</button>
         </div>
       </section>
 
-      <!-- 2. iPhone & iPad -->
+      <!-- 2. iOS (iPhone & iPad) -->
       <section class="card">
         <div class="card-header">
           <div>
             <h2 class="card-title">2. iOS (iPhone &amp; iPad)</h2>
             <p class="card-desc">Adjust your PC / Bose speaker volume, start or stop Pandora, change your 7:20 AM Master All-Off or any schedule, and trigger lights or heat from bed or downstairs.</p>
           </div>
-          <span class="badge">iOS App</span>
+          <span class="badge">iOS</span>
         </div>
         <div class="mobile-qr-layout">
           <div class="qr-box" title="Point your iPhone camera here to open Solace">
@@ -247,7 +247,7 @@
       <ul class="step-list">
         <li>
           <span class="step-num">1</span>
-          <span><strong>Bedside Windows PC (1 min):</strong> Pair your Bluetooth Bose speaker to Windows, download &amp; extract <strong>Solace-Bedroom-Hub.zip</strong> above, and double-click <strong>Install_Windows.bat</strong>. Sign into your Solace account when it opens so your PC and phone link automatically.</span>
+          <span><strong>Windows PC (1 min):</strong> Pair your Bluetooth Bose speaker to Windows, click <strong>Download SolaceSleepSetup.exe</strong> above, and double-click it to install. It automatically removes any previous version, starts silently in the background (zero black box), and opens Solace cleanly.</span>
         </li>
         <li>
           <span class="step-num">2</span>
