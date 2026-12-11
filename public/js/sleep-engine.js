@@ -54,6 +54,7 @@ export class OvernightSleepEngine {
     this.settings = null;
     this.pandoraRealTimer = null;
     this.onsetRampTimer = null;
+    this.wakeClockTimer = null;
     this._resetState();
   }
 
@@ -147,6 +148,66 @@ export class OvernightSleepEngine {
     }
   }
 
+  cancelWakeClockTimer() {
+    if (this.wakeClockTimer) {
+      clearInterval(this.wakeClockTimer);
+      this.wakeClockTimer = null;
+    }
+  }
+
+  _startWakeClockWatcher() {
+    this.cancelWakeClockTimer();
+    if (this.simulatedMode) return;
+    this.wakeClockTimer = setInterval(() => {
+      if (!this.running || this.simulatedMode || !this.settings) {
+        this.cancelWakeClockTimer();
+        return;
+      }
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+      const wakeMin = this._parseClockMinutes(this.settings.wakeWindowStart, '06:20');
+      const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 20));
+      let minsUntilWake = wakeMin - nowMin;
+      if (minsUntilWake > 720) minsUntilWake -= 1440;
+      if (minsUntilWake < -720) minsUntilWake += 1440;
+
+      if (!this.didSunrise && minsUntilWake <= sunriseDur && minsUntilWake >= -5) {
+        const remMin = Math.max(2, Math.round(minsUntilWake > 0 ? minsUntilWake : 2));
+        const maxPct = Math.min(70, this.settings.sunriseMaxPct || 70);
+        this.didSunrise = true;
+        this.asleepConfirmed = true;
+        this.sunriseElapsedSec = this.simElapsedSec;
+        this.cancelOnsetRampTimer();
+        this._setPhase(
+          PHASES.SUNRISE_WAKE,
+          `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${maxPct}% max daylight by wake time).`
+        );
+        if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
+          this._roomAction('sunrise_start', {
+            durationMin: remMin,
+            startPct: this.settings.sunriseStartPct || 1,
+            maxPct,
+            endWarmthK: this.settings.sunriseEndWarmthK || 6500,
+          });
+        }
+        if (this.settings.dawnChorusEnabled !== false) {
+          this._roomAction('dawn_chorus_start', {
+            durationMin: remMin,
+            startVolPct: 6,
+            maxVolPct: this.settings.dawnChorusMaxVolPct ?? 48,
+          });
+          this._logEvent('Dawn chorus started: gentle morning rain and songbirds swelling softly toward your wake time.');
+        }
+      }
+
+      if (!this.didWakeChime && this.settings.wakeChimeEnabled && minsUntilWake <= 0 && minsUntilWake >= -5) {
+        this.didWakeChime = true;
+        this._roomAction('wake_chime', { volumePct: this.settings.wakeChimeVolumePct });
+        this._logEvent('Morning wake time reached at full natural daylight: playing gentle 105 BPM wake melody.');
+      }
+    }, 15000);
+  }
+
   setManualOnsetVolumeOverride() {
     this.onsetRampManualOverride = true;
     this.cancelOnsetRampTimer();
@@ -170,9 +231,9 @@ export class OvernightSleepEngine {
     const s = settings || {};
     const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes() + nowDate.getSeconds() / 60;
     const bedMin = this._parseClockMinutes(s.bedtime, '22:30');
-    const sunsetDur = Math.max(15, Number(s.sunsetDurationMin) || 150);
-    const wakeMin = this._parseClockMinutes(s.wakeWindowStart, '06:30');
-    const sunriseDur = Math.max(15, Number(s.sunriseDurationMin) || 45);
+    const sunsetDur = Math.max(15, Number(s.sunsetDurationMin) || 120);
+    const wakeMin = this._parseClockMinutes(s.wakeWindowStart, '06:20');
+    const sunriseDur = Math.max(10, Number(s.sunriseDurationMin) || 20);
     const startVol = Math.max(5, Math.min(75, Number(s.onsetStartVolumePct ?? 12)));
     const peakVol = Math.max(startVol, Math.min(100, Number(s.onsetPeakVolumePct ?? 75)));
 
@@ -296,6 +357,7 @@ export class OvernightSleepEngine {
   start(settings, opts = {}) {
     this.cancelPendingPandoraTimer();
     this.cancelOnsetRampTimer();
+    this.cancelWakeClockTimer();
     this.settings = { ...settings };
     this._resetState();
     this.running = true;
@@ -338,6 +400,14 @@ export class OvernightSleepEngine {
           endWarmthK: this.settings.sunriseEndWarmthK || 6500,
         });
       }
+      if (this.settings.dawnChorusEnabled !== false) {
+        this._roomAction('dawn_chorus_start', {
+          durationMin: pos.remainingSunriseMin,
+          startVolPct: 10,
+          maxVolPct: this.settings.dawnChorusMaxVolPct ?? 48,
+        });
+      }
+      this._startWakeClockWatcher();
       return;
     }
 
@@ -355,6 +425,7 @@ export class OvernightSleepEngine {
       this._roomAction('onset_volume_set', { volumePct: pos.initialVolPct, auto: true });
       this._startOnsetVolumeRamp();
     }
+    this._startWakeClockWatcher();
 
     // 1. Evening Light Wind-Down calibrated to hit barely-visible 1% zero-blue ~630nm red BY 10:30 PM (bedtime)
     if (this.settings.lightEnabled) {
@@ -517,6 +588,7 @@ export class OvernightSleepEngine {
   stop(saveReport = true) {
     if (!this.running) return null;
     this.cancelOnsetRampTimer();
+    this.cancelWakeClockTimer();
     if (this.simulatedMode) {
       this.cancelPendingPandoraTimer();
     }
@@ -741,6 +813,14 @@ export class OvernightSleepEngine {
           maxPct: Math.min(70, this.settings.sunriseMaxPct || 70),
           endWarmthK: this.settings.sunriseEndWarmthK || 6500,
         });
+      }
+      if (this.settings.dawnChorusEnabled !== false) {
+        this._roomAction('dawn_chorus_start', {
+          durationMin: sunriseDur,
+          startVolPct: 6,
+          maxVolPct: this.settings.dawnChorusMaxVolPct ?? 48,
+        });
+        this._logEvent('Dawn chorus started: gentle morning rain and songbirds swelling softly toward your wake time.');
       }
     }
 
