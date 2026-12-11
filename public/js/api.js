@@ -41,8 +41,9 @@ export const DEFAULT_SETTINGS = {
 
   // Bedside LIFX Lighting (Pre-10:30 PM Wind-Down -> 1% ~630nm Red BY 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 150,
-  sunsetStartWarmthK: 2600,
+  sunsetDurationMin: 120,
+  sunsetStartWarmthK: 1800,
+  sunsetStartBriPct: 45,
   sunsetEndZeroBlueRed: true,
   sunsetFinishByBedtime: true,
   sunsetAutoOffOnSleep: true,
