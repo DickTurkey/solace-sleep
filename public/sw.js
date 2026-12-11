@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solace-sleep-v6';
+const CACHE_NAME = 'solace-sleep-v7';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
