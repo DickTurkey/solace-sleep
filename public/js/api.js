@@ -15,6 +15,9 @@ export const DEFAULT_SETTINGS = {
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
   onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
   onsetVolumePct: 24,
+  onsetRampEnabled: true,
+  onsetStartVolumePct: 12,
+  onsetPeakVolumePct: 75,
   onsetBreathInSec: 4.0,
   onsetBreathOutSec: 6.0,
   onsetAdaptivePace: true,
