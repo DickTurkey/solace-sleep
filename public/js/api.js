@@ -38,16 +38,16 @@ export const DEFAULT_SETTINGS = {
 
   // Bedside LIFX Lighting (Pre-10:30 PM Wind-Down -> 1% ~630nm Red BY 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 45,
-  sunsetStartWarmthK: 2400,
+  sunsetDurationMin: 150,
+  sunsetStartWarmthK: 2600,
   sunsetEndZeroBlueRed: true,
   sunsetFinishByBedtime: true,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
   sunriseDurationMin: 45,
   sunriseStartPct: 1,
-  sunriseMaxPct: 100,
-  sunriseEndWarmthK: 6500, // Full-blast blue-enriched morning daylight at wake time
+  sunriseMaxPct: 70,
+  sunriseEndWarmthK: 6500, // Blue-enriched morning daylight capped at comfortable 70% max
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Room ALREADY Warm BY Wake-Up Time)
   heatEnabled: true,
@@ -182,6 +182,7 @@ export function sanitizeSessionRecord(session) {
 
 export function mergeWithDefaults(raw = {}) {
   const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  merged.sunriseMaxPct = Math.min(70, Math.max(20, Number(merged.sunriseMaxPct ?? 70)));
   merged.masterAllOffTargets = {
     ...DEFAULT_SETTINGS.masterAllOffTargets,
     ...((raw && raw.masterAllOffTargets) || {}),
