@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#060913" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Solace" />
+  <title>Download Solace - Windows Surface Pro, iPhone, Mac &amp; Android</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  <style>
+    .dl-wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 34px 20px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+    .dl-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .dl-hero {
+      text-align: center;
+      padding: 32px 26px;
+      background: radial-gradient(circle at 50% 0%, rgba(157, 141, 241, 0.18), rgba(10, 15, 30, 0.78) 70%);
+    }
+    .dl-hero h1 {
+      font-family: 'Outfit', sans-serif;
+      font-size: clamp(1.7rem, 3.4vw, 2.35rem);
+      font-weight: 600;
+      margin: 10px 0 8px;
+      letter-spacing: -0.02em;
+    }
+    .dl-hero p {
+      color: var(--text-soft);
+      max-width: 680px;
+      margin: 0 auto;
+      line-height: 1.55;
+      font-size: 0.96rem;
+    }
+    .qr-box {
+      width: 148px;
+      height: 148px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      flex-shrink: 0;
+    }
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .mobile-qr-layout {
+      display: flex;
+      gap: 18px;
+      align-items: center;
+    }
+    @media (max-width: 640px) {
+      .mobile-qr-layout {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="dl-wrap">
+    <header class="dl-top">
+      <a href="/" class="brand-lockup" style="text-decoration:none;color:inherit;margin:0;">
+        <img src="/icons/icon.svg" alt="Solace emblem" class="brand-mark" />
+        <div>
+          <div class="brand-title">Solace</div>
+          <div class="brand-sub">Personal Sleep Sanctuary</div>
+        </div>
+      </a>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span class="badge teal" id="dlAuthBadge">Checking Account...</span>
+        <a href="/" class="btn btn-primary btn-sm" style="text-decoration:none;">Open Solace App</a>
+      </div>
+    </header>
+
+    <!-- Hero -->
+    <section class="card dl-hero">
+      <span class="badge gold">Standalone Sanctuary Download Page</span>
+      <h1>Get Solace on Your Bedside PC, iPhone, Mac &amp; Android</h1>
+      <p>Your bedside Windows Surface Pro (or Mac) acts as your 24/7 central bedroom hub for your armband, lights, wireless pucks, smart plugs, Roku TV, Bose speaker, and 7:20 AM Master All-Off, while your phone controls everything live from anywhere.</p>
+
+      <div style="margin-top:20px;display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+        <a href="/api/download/hub.zip?os=windows" class="btn btn-primary btn-lg" style="text-decoration:none;" id="btnHeroWinZip">
+          Download Windows Surface Pro Hub (.zip)
+        </a>
+        <button class="btn btn-lg" id="btnInstallPwaHero" style="display:none;">
+          Install Solace App Icon on This Device
+        </button>
+        <a href="/" class="btn btn-lg" style="text-decoration:none;">
+          Launch Web App Now
+        </a>
+      </div>
+      <div class="muted-note" id="dlPrePairNote" style="margin-top:12px;">
+        Sign into your Solace account below (or inside the app) and your Bedroom Hub pairs to your phone automatically with zero keys to copy or paste.
+      </div>
+    </section>
+
+    <!-- Optional Quick Account Sign-In so ZIP is pre-paired before downloading -->
+    <section class="card" id="dlQuickAuthCard" style="display:none;">
+      <div class="card-header" style="margin-bottom:12px;">
+        <div>
+          <h2 class="card-title">Optional: Sign In First to Auto-Pair Your Download</h2>
+          <p class="card-desc">If you sign in (or create your account) right here before clicking Download, your personal pairing key is baked straight into your ZIP file automatically.</p>
+        </div>
+        <div class="tab-pills">
+          <button class="tab-pill active" type="button" id="dlTabLogin">Sign In</button>
+          <button class="tab-pill" type="button" id="dlTabSignup">Create Account</button>
+        </div>
+      </div>
+      <form id="dlAuthForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        <div class="field-stack" id="dlNameWrap" style="display:none;min-width:150px;flex:1;">
+          <label for="dlName">Your Name</label>
+          <input type="text" id="dlName" placeholder="Devin" />
+        </div>
+        <div class="field-stack" style="min-width:210px;flex:1.4;">
+          <label for="dlEmail">Email</label>
+          <input type="email" id="dlEmail" placeholder="you@example.com" required />
+        </div>
+        <div class="field-stack" style="min-width:170px;flex:1;">
+          <label for="dlPass">Password (6+ chars)</label>
+          <input type="password" id="dlPass" placeholder="Password" required />
+        </div>
+        <button type="submit" class="btn btn-primary" id="dlBtnSubmit">Sign In &amp; Auto-Pair</button>
+      </form>
+      <div id="dlAuthMsg" style="margin-top:8px;font-size:0.83rem;color:#ffb8b8;display:none;"></div>
+    </section>
+
+    <!-- 4 Platform Download Cards -->
+    <div class="grid-2">
+      <!-- 1. Windows PC / Surface Pro -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">1. Windows PC &amp; Surface Pro (Bedside Central Hub)</h2>
+            <p class="card-desc">Runs quietly at your bedside to control your LIFX light, wireless remote pucks, Kasa cat plug, Roku TV, Coospo armband, Bose speaker volume, and 7:20 AM Master All-Off.</p>
+          </div>
+          <span class="badge teal">Central Hub</span>
+        </div>
+        <ul class="step-list" style="margin-bottom:16px;">
+          <li><span class="step-num">1</span><span>Click <strong>Download Windows Bedroom Hub (.zip)</strong> below.</span></li>
+          <li><span class="step-num">2</span><span>Open your Downloads folder, right-click <strong>Solace-Bedroom-Hub.zip</strong>, and click <strong>Extract All...</strong></span></li>
+          <li><span class="step-num">3</span><span>Double-click <strong>Install_Windows.bat</strong> once. It installs everything, puts a <strong>Solace Sleep</strong> icon on your Desktop, and pairs to your account automatically!</span></li>
+        </ul>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <a href="/api/download/hub.zip?os=windows" class="btn btn-primary" style="text-decoration:none;">Download Windows Bedroom Hub (.zip)</a>
+          <button class="btn" type="button" data-install-pwa>Install Windows App Icon</button>
+        </div>
+      </section>
+
+      <!-- 2. iPhone & iPad -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">2. iPhone &amp; iPad (Mobile Remote Control)</h2>
+            <p class="card-desc">Adjust your PC / Bose speaker volume, start or stop Pandora, change your 7:20 AM Master All-Off or any schedule, and trigger lights or heat from bed or downstairs.</p>
+          </div>
+          <span class="badge">iOS App</span>
+        </div>
+        <div class="mobile-qr-layout">
+          <div class="qr-box" title="Point your iPhone camera here to open Solace">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 35 35" shape-rendering="crispEdges"><rect x="-2" y="-2" width="35" height="35" rx="2.5" fill="#ffffff"/><path fill="#070b18" d="M1,1h1v1h-1zM2,1h1v1h-1zM3,1h1v1h-1zM4,1h1v1h-1zM5,1h1v1h-1zM6,1h1v1h-1zM7,1h1v1h-1zM11,1h1v1h-1zM12,1h1v1h-1zM13,1h1v1h-1zM16,1h1v1h-1zM19,1h1v1h-1zM20,1h1v1h-1zM23,1h1v1h-1zM24,1h1v1h-1zM25,1h1v1h-1zM26,1h1v1h-1zM27,1h1v1h-1zM28,1h1v1h-1zM29,1h1v1h-1zM1,2h1v1h-1zM7,2h1v1h-1zM9,2h1v1h-1zM12,2h1v1h-1zM16,2h1v1h-1zM18,2h1v1h-1zM20,2h1v1h-1zM23,2h1v1h-1zM29,2h1v1h-1zM1,3h1v1h-1zM3,3h1v1h-1zM4,3h1v1h-1zM5,3h1v1h-1zM7,3h1v1h-1zM11,3h1v1h-1zM13,3h1v1h-1zM16,3h1v1h-1zM17,3h1v1h-1zM20,3h1v1h-1zM21,3h1v1h-1zM23,3h1v1h-1zM25,3h1v1h-1zM26,3h1v1h-1zM27,3h1v1h-1zM29,3h1v1h-1zM1,4h1v1h-1zM3,4h1v1h-1zM4,4h1v1h-1zM5,4h1v1h-1zM7,4h1v1h-1zM12,4h1v1h-1zM16,4h1v1h-1zM17,4h1v1h-1zM19,4h1v1h-1zM20,4h1v1h-1zM23,4h1v1h-1zM25,4h1v1h-1zM26,4h1v1h-1zM27,4h1v1h-1zM29,4h1v1h-1zM1,5h1v1h-1zM3,5h1v1h-1zM4,5h1v1h-1zM5,5h1v1h-1zM7,5h1v1h-1zM9,5h1v1h-1zM11,5h1v1h-1zM12,5h1v1h-1zM14,5h1v1h-1zM15,5h1v1h-1zM16,5h1v1h-1zM19,5h1v1h-1zM20,5h1v1h-1zM23,5h1v1h-1zM25,5h1v1h-1zM26,5h1v1h-1zM27,5h1v1h-1zM29,5h1v1h-1zM1,6h1v1h-1zM7,6h1v1h-1zM10,6h1v1h-1zM12,6h1v1h-1zM15,6h1v1h-1zM16,6h1v1h-1zM17,6h1v1h-1zM20,6h1v1h-1zM23,6h1v1h-1zM29,6h1v1h-1zM1,7h1v1h-1zM2,7h1v1h-1zM3,7h1v1h-1zM4,7h1v1h-1zM5,7h1v1h-1zM6,7h1v1h-1zM7,7h1v1h-1zM9,7h1v1h-1zM11,7h1v1h-1zM13,7h1v1h-1zM15,7h1v1h-1zM17,7h1v1h-1zM19,7h1v1h-1zM21,7h1v1h-1zM23,7h1v1h-1zM24,7h1v1h-1zM25,7h1v1h-1zM26,7h1v1h-1zM27,7h1v1h-1zM28,7h1v1h-1zM29,7h1v1h-1zM11,8h1v1h-1zM14,8h1v1h-1zM16,8h1v1h-1zM17,8h1v1h-1zM18,8h1v1h-1zM19,8h1v1h-1zM21,8h1v1h-1zM1,9h1v1h-1zM3,9h1v1h-1zM5,9h1v1h-1zM7,9h1v1h-1zM10,9h1v1h-1zM11,9h1v1h-1zM13,9h1v1h-1zM14,9h1v1h-1zM17,9h1v1h-1zM18,9h1v1h-1zM20,9h1v1h-1zM21,9h1v1h-1zM25,9h1v1h-1zM28,9h1v1h-1zM1,10h1v1h-1zM3,10h1v1h-1zM5,10h1v1h-1zM6,10h1v1h-1zM8,10h1v1h-1zM11,10h1v1h-1zM12,10h1v1h-1zM13,10h1v1h-1zM14,10h1v1h-1zM17,10h1v1h-1zM18,10h1v1h-1zM22,10h1v1h-1zM23,10h1v1h-1zM26,10h1v1h-1zM29,10h1v1h-1zM1,11h1v1h-1zM2,11h1v1h-1zM5,11h1v1h-1zM7,11h1v1h-1zM12,11h1v1h-1zM18,11h1v1h-1zM19,11h1v1h-1zM21,11h1v1h-1zM23,11h1v1h-1zM24,11h1v1h-1zM25,11h1v1h-1zM27,11h1v1h-1zM28,11h1v1h-1zM29,11h1v1h-1zM1,12h1v1h-1zM2,12h1v1h-1zM3,12h1v1h-1zM4,12h1v1h-1zM8,12h1v1h-1zM9,12h1v1h-1zM12,12h1v1h-1zM13,12h1v1h-1zM14,12h1v1h-1zM18,12h1v1h-1zM19,12h1v1h-1zM20,12h1v1h-1zM23,12h1v1h-1zM24,12h1v1h-1zM28,12h1v1h-1zM2,13h1v1h-1zM5,13h1v1h-1zM7,13h1v1h-1zM10,13h1v1h-1zM12,13h1v1h-1zM14,13h1v1h-1zM16,13h1v1h-1zM17,13h1v1h-1zM18,13h1v1h-1zM22,13h1v1h-1zM23,13h1v1h-1zM26,13h1v1h-1zM28,13h1v1h-1zM29,13h1v1h-1zM1,14h1v1h-1zM2,14h1v1h-1zM3,14h1v1h-1zM5,14h1v1h-1zM6,14h1v1h-1zM12,14h1v1h-1zM14,14h1v1h-1zM17,14h1v1h-1zM21,14h1v1h-1zM22,14h1v1h-1zM23,14h1v1h-1zM26,14h1v1h-1zM29,14h1v1h-1zM4,15h1v1h-1zM5,15h1v1h-1zM7,15h1v1h-1zM8,15h1v1h-1zM10,15h1v1h-1zM11,15h1v1h-1zM17,15h1v1h-1zM19,15h1v1h-1zM22,15h1v1h-1zM23,15h1v1h-1zM25,15h1v1h-1zM26,15h1v1h-1zM28,15h1v1h-1zM29,15h1v1h-1zM3,16h1v1h-1zM4,16h1v1h-1zM5,16h1v1h-1zM6,16h1v1h-1zM11,16h1v1h-1zM12,16h1v1h-1zM13,16h1v1h-1zM14,16h1v1h-1zM15,16h1v1h-1zM18,16h1v1h-1zM20,16h1v1h-1zM21,16h1v1h-1zM25,16h1v1h-1zM26,16h1v1h-1zM28,16h1v1h-1zM1,17h1v1h-1zM2,17h1v1h-1zM5,17h1v1h-1zM7,17h1v1h-1zM9,17h1v1h-1zM14,17h1v1h-1zM18,17h1v1h-1zM21,17h1v1h-1zM23,17h1v1h-1zM26,17h1v1h-1zM28,17h1v1h-1zM29,17h1v1h-1zM2,18h1v1h-1zM5,18h1v1h-1zM8,18h1v1h-1zM10,18h1v1h-1zM12,18h1v1h-1zM14,18h1v1h-1zM15,18h1v1h-1zM17,18h1v1h-1zM18,18h1v1h-1zM19,18h1v1h-1zM21,18h1v1h-1zM22,18h1v1h-1zM23,18h1v1h-1zM26,18h1v1h-1zM27,18h1v1h-1zM29,18h1v1h-1zM1,19h1v1h-1zM3,19h1v1h-1zM4,19h1v1h-1zM7,19h1v1h-1zM9,19h1v1h-1zM11,19h1v1h-1zM12,19h1v1h-1zM14,19h1v1h-1zM22,19h1v1h-1zM24,19h1v1h-1zM28,19h1v1h-1zM29,19h1v1h-1zM2,20h1v1h-1zM6,20h1v1h-1zM10,20h1v1h-1zM14,20h1v1h-1zM17,20h1v1h-1zM18,20h1v1h-1zM19,20h1v1h-1zM20,20h1v1h-1zM21,20h1v1h-1zM25,20h1v1h-1zM26,20h1v1h-1zM28,20h1v1h-1zM1,21h1v1h-1zM3,21h1v1h-1zM4,21h1v1h-1zM5,21h1v1h-1zM7,21h1v1h-1zM9,21h1v1h-1zM10,21h1v1h-1zM12,21h1v1h-1zM13,21h1v1h-1zM15,21h1v1h-1zM16,21h1v1h-1zM17,21h1v1h-1zM18,21h1v1h-1zM21,21h1v1h-1zM22,21h1v1h-1zM23,21h1v1h-1zM24,21h1v1h-1zM25,21h1v1h-1zM9,22h1v1h-1zM10,22h1v1h-1zM17,22h1v1h-1zM18,22h1v1h-1zM19,22h1v1h-1zM20,22h1v1h-1zM21,22h1v1h-1zM25,22h1v1h-1zM27,22h1v1h-1zM28,22h1v1h-1zM29,22h1v1h-1zM1,23h1v1h-1zM2,23h1v1h-1zM3,23h1v1h-1zM4,23h1v1h-1zM5,23h1v1h-1zM6,23h1v1h-1zM7,23h1v1h-1zM10,23h1v1h-1zM11,23h1v1h-1zM12,23h1v1h-1zM14,23h1v1h-1zM18,23h1v1h-1zM19,23h1v1h-1zM20,23h1v1h-1zM21,23h1v1h-1zM23,23h1v1h-1zM25,23h1v1h-1zM26,23h1v1h-1zM28,23h1v1h-1zM29,23h1v1h-1zM1,24h1v1h-1zM7,24h1v1h-1zM11,24h1v1h-1zM13,24h1v1h-1zM17,24h1v1h-1zM18,24h1v1h-1zM19,24h1v1h-1zM21,24h1v1h-1zM25,24h1v1h-1zM26,24h1v1h-1zM1,25h1v1h-1zM3,25h1v1h-1zM4,25h1v1h-1zM5,25h1v1h-1zM7,25h1v1h-1zM9,25h1v1h-1zM12,25h1v1h-1zM18,25h1v1h-1zM19,25h1v1h-1zM21,25h1v1h-1zM22,25h1v1h-1zM23,25h1v1h-1zM24,25h1v1h-1zM25,25h1v1h-1zM1,26h1v1h-1zM3,26h1v1h-1zM4,26h1v1h-1zM5,26h1v1h-1zM7,26h1v1h-1zM10,26h1v1h-1zM14,26h1v1h-1zM17,26h1v1h-1zM18,26h1v1h-1zM19,26h1v1h-1zM20,26h1v1h-1zM24,26h1v1h-1zM25,26h1v1h-1zM27,26h1v1h-1zM28,26h1v1h-1zM29,26h1v1h-1zM1,27h1v1h-1zM3,27h1v1h-1zM4,27h1v1h-1zM5,27h1v1h-1zM7,27h1v1h-1zM9,27h1v1h-1zM11,27h1v1h-1zM15,27h1v1h-1zM17,27h1v1h-1zM19,27h1v1h-1zM20,27h1v1h-1zM22,27h1v1h-1zM24,27h1v1h-1zM25,27h1v1h-1zM26,27h1v1h-1zM29,27h1v1h-1zM1,28h1v1h-1zM7,28h1v1h-1zM14,28h1v1h-1zM15,28h1v1h-1zM17,28h1v1h-1zM18,28h1v1h-1zM19,28h1v1h-1zM20,28h1v1h-1zM21,28h1v1h-1zM22,28h1v1h-1zM25,28h1v1h-1zM28,28h1v1h-1zM1,29h1v1h-1zM2,29h1v1h-1zM3,29h1v1h-1zM4,29h1v1h-1zM5,29h1v1h-1zM6,29h1v1h-1zM7,29h1v1h-1zM9,29h1v1h-1zM11,29h1v1h-1zM13,29h1v1h-1zM16,29h1v1h-1zM17,29h1v1h-1zM18,29h1v1h-1zM19,29h1v1h-1zM20,29h1v1h-1zM21,29h1v1h-1zM22,29h1v1h-1zM25,29h1v1h-1zM26,29h1v1h-1zM28,29h1v1h-1zM29,29h1v1h-1z"/></svg>
+          </div>
+          <ul class="step-list" style="flex:1;">
+            <li><span class="step-num">1</span><span>Point your <strong>iPhone Camera</strong> at this QR code to open Solace in Safari.</span></li>
+            <li><span class="step-num">2</span><span>Tap Safari's <strong>Share</strong> button (the square with the up arrow) and tap <strong>Add to Home Screen</strong>.</span></li>
+            <li><span class="step-num">3</span><span>Open the new <strong>Solace</strong> app icon on your iPhone and sign into your account!</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- 3. Mac -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">3. Mac (Desktop App &amp; Optional Mac Hub)</h2>
+            <p class="card-desc">Use Solace as a sleek Mac app, or run the Bedroom Hub directly on a Mac instead of Windows.</p>
+          </div>
+          <span class="badge">macOS</span>
+        </div>
+        <ul class="step-list" style="margin-bottom:16px;">
+          <li><span class="step-num">1</span><span>To control your bedroom from your Mac, just click <strong>Install Mac App Icon</strong> (or open Solace in Safari / Chrome and sign in).</span></li>
+          <li><span class="step-num">2</span><span>If you ever want your Mac to act as the bedside hub instead of your Surface Pro, download the ZIP below, double-click to unzip, and open <strong>Start_Solace_Hub.command</strong>.</span></li>
+        </ul>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <a href="/api/download/hub.zip?os=mac" class="btn btn-primary" style="text-decoration:none;">Download Mac Bedroom Hub (.zip)</a>
+          <button class="btn" type="button" data-install-pwa>Install Mac App Icon</button>
+        </div>
+      </section>
+
+      <!-- 4. Android -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">4. Android Phone &amp; Tablet</h2>
+            <p class="card-desc">Full-screen Android install with live PC speaker volume remote, schedules, and direct Bluetooth armband support.</p>
+          </div>
+          <span class="badge">Android</span>
+        </div>
+        <ul class="step-list" style="margin-bottom:16px;">
+          <li><span class="step-num">1</span><span>Scan the QR code above with your Android camera to open Solace in Chrome.</span></li>
+          <li><span class="step-num">2</span><span>Tap <strong>Install Android App</strong> below (or tap Chrome's 3-dot menu and select <strong>Install app / Add to Home screen</strong>).</span></li>
+        </ul>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-primary" type="button" data-install-pwa>Install Android App</button>
+          <a href="/" class="btn" style="text-decoration:none;">Open Web App</a>
+        </div>
+      </section>
+    </div>
+
+    <!-- Tonight's 5-Minute Unboxing & Hardware Setup Checklist -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Tonight's 5-Minute Hardware Setup Checklist</h2>
+          <p class="card-desc">Follow these 5 quick steps in order as you unbox your gear tonight. Zero third-party phone apps or accounts needed.</p>
+        </div>
+        <span class="badge teal">Ready Tonight</span>
+      </div>
+
+      <ul class="step-list">
+        <li>
+          <span class="step-num">1</span>
+          <span><strong>Bedside Surface Pro (1 min):</strong> Pair your Bluetooth Bose speaker to Windows, download &amp; extract <strong>Solace-Bedroom-Hub.zip</strong> above, and double-click <strong>Install_Windows.bat</strong>. Sign into your Solace account when it opens so your PC and phone link automatically.</span>
+        </li>
+        <li>
+          <span class="step-num">2</span>
+          <span><strong>LIFX Color Bulb (1 min):</strong> Screw the LIFX bulb into your custom bedside lamp and turn it on. On your iPhone, open Apple's built-in <strong>Home</strong> app, tap <strong>+</strong> -&gt; <strong>Add Accessory</strong>, and scan the code printed on the bulb (or go to iPhone <strong>Settings -&gt; Wi-Fi -&gt; Set Up New Device</strong>) to join it to your 2.4 GHz Wi-Fi. Then tap <strong>Find Bulbs</strong> inside Solace's <strong>Bedroom Hub</strong> tab.</span>
+        </li>
+        <li>
+          <span class="step-num">3</span>
+          <span><strong>BestCon Wireless Remote Puck (1.5 min):</strong> Plug the puck into USB power where it can see your Fireplace and Wall AC. Do <em>not</em> use the BroadLink phone app. Make sure its blue LED blinks in bursts of 4 flashes with a pause (if it blinks super fast nonstop, hold the reset pin for 5 seconds until it switches to 4-blink bursts). Connect your Surface Pro Wi-Fi to <strong>BroadLinkProv</strong>, type your home 2.4 GHz Wi-Fi name and password in Solace's <strong>Bedroom Hub</strong> tab, and click <strong>Connect Puck to Wi-Fi</strong>. Then tap <strong>Pair Button</strong> for your 4 Fireplace &amp; Wall AC buttons.</span>
+        </li>
+        <li>
+          <span class="step-num">4</span>
+          <span><strong>Coospo HW807 Soft Armband (15 sec):</strong> Strap it onto your upper forearm and press the center button once to turn it on. Your Surface Pro Bedroom Hub finds it and starts streaming your live heart rate and breathing automatically (no Windows Bluetooth menu needed).</span>
+        </li>
+        <li>
+          <span class="step-num">5</span>
+          <span><strong>Roku TV, Morning Pandora &amp; 7:20 AM Master All-Off (1 min):</strong> On your Roku TV, enable <strong>Settings -&gt; System -&gt; Advanced system settings -&gt; Control by mobile apps -&gt; Enabled</strong> and <strong>Power -&gt; Fast TV Start</strong>, then click <strong>Find Roku TV</strong> in Solace. Sign into <strong>pandora.com</strong> in Edge/Chrome on your Surface Pro (allow sound autoplay once for pandora.com), paste your favorite station link into Solace, and check <strong>Schedules &amp; All-Off</strong> to confirm your <strong>7:20 AM Master All-Off</strong> is armed!</span>
+        </li>
+      </ul>
+    </section>
+  </div>
+
+  <div class="toast" id="dlToast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      let deferredPrompt = null;
+      let mode = 'login';
+      const $ = (id) => document.getElementById(id);
+
+      function toast(msg) {
+        const el = $('dlToast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(window._dlToastT);
+        window._dlToastT = setTimeout(() => el.classList.remove('show'), 3400);
+      }
+
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        $('btnInstallPwaHero').style.display = 'inline-flex';
+      });
+
+      async function triggerInstall() {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          await deferredPrompt.userChoice;
+          deferredPrompt = null;
+          $('btnInstallPwaHero').style.display = 'none';
+          return;
+        }
+        const ua = navigator.userAgent || '';
+        if (/iPhone|iPad|iPod/i.test(ua)) {
+          toast('On iPhone/iPad: tap Safari Share (square with up arrow) -> Add to Home Screen!');
+        } else {
+          toast('Tip: click the Install App icon on the right side of your browser address bar (or menu -> Install Solace)!');
+        }
+      }
+
+      $('btnInstallPwaHero').addEventListener('click', triggerInstall);
+      document.querySelectorAll('[data-install-pwa]').forEach((b) => b.addEventListener('click', triggerInstall));
+
+      function applyUser(user) {
+        if (user) {
+          $('dlAuthBadge').textContent = 'Auto-Paired: ' + (user.displayName || user.email);
+          $('dlAuthBadge').className = 'badge teal';
+          $('dlQuickAuthCard').style.display = 'none';
+          $('dlPrePairNote').innerHTML =
+            'Signed in as <strong>' +
+            (user.displayName || user.email) +
+            '</strong>: your Windows &amp; Mac Bedroom Hub (.zip) download now includes your personal Cloud Sync key pre-configured automatically!';
+        } else {
+          $('dlAuthBadge').textContent = 'Not Signed In Yet';
+          $('dlAuthBadge').className = 'badge';
+          $('dlQuickAuthCard').style.display = 'block';
+        }
+      }
+
+      fetch('/api/auth/me', { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((d) => applyUser(d.user || null))
+        .catch(() => applyUser(null));
+
+      $('dlTabLogin').addEventListener('click', () => {
+        mode = 'login';
+        $('dlTabLogin').classList.add('active');
+        $('dlTabSignup').classList.remove('active');
+        $('dlNameWrap').style.display = 'none';
+        $('dlBtnSubmit').textContent = 'Sign In & Auto-Pair';
+      });
+      $('dlTabSignup').addEventListener('click', () => {
+        mode = 'signup';
+        $('dlTabSignup').classList.add('active');
+        $('dlTabLogin').classList.remove('active');
+        $('dlNameWrap').style.display = 'flex';
+        $('dlBtnSubmit').textContent = 'Create Account & Auto-Pair';
+      });
+
+      $('dlAuthForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msg = $('dlAuthMsg');
+        msg.style.display = 'none';
+        try {
+          $('dlBtnSubmit').disabled = true;
+          const res = await fetch(mode === 'signup' ? '/api/auth/signup' : '/api/auth/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              email: $('dlEmail').value.trim(),
+              password: $('dlPass').value,
+              displayName: $('dlName').value.trim(),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Could not sign in');
+          applyUser(data.user);
+          toast('Signed in! Your Windows & Mac Hub download is now pre-paired to your account.');
+        } catch (err) {
+          msg.textContent = err.message || 'Sign-in failed.';
+          msg.style.display = 'block';
+        } finally {
+          $('dlBtnSubmit').disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
