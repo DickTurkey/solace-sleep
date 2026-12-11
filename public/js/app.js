@@ -336,12 +336,18 @@ class SolaceApp {
     this.audio.setKeepAliveLevel(this.settings.keepAliveLevel);
     this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
 
+    const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
+    const startVolPct =
+      this.settings.onsetRampEnabled !== false
+        ? (pos ? pos.initialVolPct : (this.settings.onsetStartVolumePct ?? 12))
+        : this.settings.onsetVolumePct;
+
     await this.audio.startKeepAlive();
-    if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+    if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && (!pos || pos.stage !== 'sunrise')) {
       await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
         breathInSec: this.settings.onsetBreathInSec,
         breathOutSec: this.settings.onsetBreathOutSec,
-        volumePct: this.settings.onsetVolumePct,
+        volumePct: startVolPct,
         outputDevice: this.settings.audioOutputDevice,
       });
     }
@@ -440,6 +446,13 @@ class SolaceApp {
 
   async _onRoomAction(action, payload = {}) {
     // Handle local browser audio actions directly
+    if (action === 'onset_volume_set') {
+      const vol = Math.max(5, Math.min(100, Math.round(Number(payload.volumePct) || 12)));
+      this.audio.setOnsetVolume(vol);
+      if ($('rngOnsetVol')) $('rngOnsetVol').value = vol;
+      if ($('valOnsetVol')) $('valOnsetVol').textContent = `${vol}%`;
+      return;
+    }
     if (action === 'onset_audio_fade_off') {
       this.audio.fadeOutOnset(payload.fadeSec || this.settings.onsetFadeOutSec);
       return;
@@ -675,7 +688,12 @@ class SolaceApp {
     });
 
     // Audio Sliders & Switches
-    this._bindRange('rngOnsetVol', 'valOnsetVol', 'onsetVolumePct', (v) => `${v}%`, (v) => this.audio.setOnsetVolume(v));
+    this._bindRange('rngOnsetVol', 'valOnsetVol', 'onsetVolumePct', (v) => `${v}%`, (v) => {
+      if (this.sleepEngine.running) {
+        this.sleepEngine.setManualOnsetVolumeOverride();
+      }
+      this.audio.setOnsetVolume(v);
+    });
     this._bindRange('rngBreathIn', 'valBreathIn', 'onsetBreathInSec', (v) => `${Number(v).toFixed(1)} s`, () =>
       this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec)
     );
@@ -1299,7 +1317,9 @@ class SolaceApp {
         if (updated) {
           this.settings = mergeWithDefaults(updated);
           this.sleepEngine.updateSettings(this.settings);
-          this.audio.setOnsetVolume(this.settings.onsetVolumePct);
+          if (!this.sleepEngine.running || this.sleepEngine.asleepConfirmed || this.sleepEngine.onsetRampManualOverride || this.settings.onsetRampEnabled === false) {
+            this.audio.setOnsetVolume(this.settings.onsetVolumePct);
+          }
           this.audio.setBurstVolume(this.settings.burstVolumePct);
           this._applySettingsToUI();
         }
