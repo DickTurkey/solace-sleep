@@ -172,11 +172,11 @@
                 </label>
                 <label class="field-stack" style="gap:2px;">
                   <span style="font-size:0.72rem;color:var(--text-soft);">Wake Time (70% Max Sun)</span>
-                  <input type="time" id="inpWakeStart" value="06:30" />
+                  <input type="time" id="inpWakeStart" value="06:20" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
                   <span style="font-size:0.72rem;color:var(--text-soft);">Latest Wake</span>
-                  <input type="time" id="inpWakeEnd" value="06:45" />
+                  <input type="time" id="inpWakeEnd" value="06:35" />
                 </label>
               </div>
             </div>
@@ -572,10 +572,10 @@
               </div>
               <div class="slider-group">
                 <div class="slider-head">
-                  <span class="control-label">Mic Calibration Trim (optional)</span>
-                  <span class="control-val" id="valMicCalOffset">0 dB</span>
+                  <span class="control-label">Mic Calibration Trim (+5 dB for 5 ft vs 2.5 ft)</span>
+                  <span class="control-val" id="valMicCalOffset">+5 dB</span>
                 </div>
-                <input type="range" id="rngMicCalOffset" min="-15" max="15" step="1" value="0" />
+                <input type="range" id="rngMicCalOffset" min="-15" max="15" step="1" value="5" />
               </div>
             </div>
           </div>
@@ -747,9 +747,12 @@
               </div>
 
               <div>
-                <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <strong style="font-size:0.92rem;">Morning Ultra-Slow Dawn Sunrise (70% Max at Wake)</strong>
-                  <button class="btn btn-sm btn-warm" data-quick="sunrise_start">Test Sunrise</button>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="btn btn-sm" type="button" id="btnPreviewDawn">Test Dawn Rain &amp; Birds</button>
+                    <button class="btn btn-sm btn-warm" data-quick="sunrise_start">Test Sunrise</button>
+                  </div>
                 </div>
                 <div class="spectrum-bar spectrum-sunrise"></div>
                 <div class="spectrum-labels">
@@ -762,9 +765,9 @@
                 <div class="slider-group" style="margin-top:10px;">
                   <div class="slider-head">
                     <span class="control-label">Ultra-Slow Dawn Ramp (before wake time)</span>
-                    <span class="control-val" id="valSunriseMin">45 min</span>
+                    <span class="control-val" id="valSunriseMin">20 min</span>
                   </div>
-                  <input type="range" id="rngSunriseMin" min="15" max="60" step="5" value="45" />
+                  <input type="range" id="rngSunriseMin" min="15" max="60" step="5" value="20" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
@@ -779,6 +782,13 @@
                     <div class="control-help">Starts sunrise inside your wake window the moment you surface into light sleep.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkSmartWake" checked /><span class="switch-track"></span></label>
+                </div>
+                <div class="control-row">
+                  <div>
+                    <div class="control-label">Gradual Morning Rain &amp; Birdsong With Sunrise</div>
+                    <div class="control-help">Starts whisper-quiet at 6:00 AM with your sunrise light and swells gently until 6:20 AM wake-up (no abrupt alarm spike).</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkDawnChorus" checked /><span class="switch-track"></span></label>
                 </div>
                 <div class="control-row">
                   <div>
