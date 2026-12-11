@@ -28,24 +28,26 @@ const TUNABLE_KEYS = [
 ];
 
 const CANDIDATE_SOUNDS = [
+  'biometric_rem_hum',
   'studio_hypnotic_master',
-  'studio_file_master',
-  'hypnotic_drift',
-  'breathing_ocean',
+  'cello_harmonic_drone',
   'stereo_sleep_tones',
+  'steady_rain',
+  'pink_masking',
+  'brown_masking',
 ];
 
-const CANDIDATE_HZ = [0.85, 0.93, 1.0];
+const CANDIDATE_HZ = [0.80, 0.85, 0.93];
 
 const SOUND_LABELS = {
-  studio_hypnotic_master: '24-Min Studio Hypnotic Suite',
+  biometric_rem_hum: 'All-Night Biometric Slow Hum (REM-Safe)',
+  studio_hypnotic_master: '60-to-50 BPM Clinical Ambient Pad',
   studio_file_master: 'Studio Recorded Calm Master (.m4a)',
-  hypnotic_drift: 'Live Adaptive Breath-Drift',
-  breathing_ocean: 'Breathing-Paced Ocean',
-  stereo_sleep_tones: 'Twilight Sleep Tones + Rain',
-  cat_purr: 'Cat Purr Rumble',
-  pink_masking: 'Warm Pink Masking',
-  brown_masking: 'Deep Brown Rumble',
+  cello_harmonic_drone: 'Deep Cello & Monochord Drone (55 Hz / 73 Hz)',
+  stereo_sleep_tones: 'Theta-to-Delta Monaural Drift + Soft Rain',
+  steady_rain: 'Transient-Free Soft Night Rain',
+  pink_masking: 'Filtered Warm Pink Blanket (<780 Hz)',
+  brown_masking: 'Deep Brown Sub-Warmth (-6 dB/Oct)',
 };
 
 function clamp(val, min, max) {
