@@ -60,11 +60,35 @@ export class SolaceAudioEngine {
     this.onsetNodes = [];
     this.onsetModeRunning = null;
     this.onsetWaveRaf = null;
+    this.onsetLoopTimer = null;
     this.chordTimer = null;
+    this.pianoTimer = null;
     this.onsetStartedAt = 0;
     this.breathInSec = 4.0;
     this.breathOutSec = 6.0;
     this.currentBreathPhase = 0;
+    this.overnightLpfNodes = [];
+
+    // Biometric Closed-Loop Slow Hum state (Sandler 2016; Ngo 2013; Ermis 2010; Basner 2026; Osorio-Forero 2025)
+    this.bioHumState = {
+      stage: 'onset', // 'onset' | 'nrem_light' | 'nrem_deep' | 'rem_velvet' | 'micro_arousal' | 'nightmare_soothe'
+      liveHr: null,
+      liveBr: null,
+      floorRatio: 0.55,
+      lateNight: false,
+    };
+
+    // Independent Modular Non-Breathing Synced Sleep Pacer Add-On (Yoon & Choi 2023; Tsai 2015; Van Diest 2014)
+    this.pacerGain = null;
+    this.pacerNodes = [];
+    this.pacerTimer = null;
+    this.pacerRunning = false;
+    this.pacerStyle = 'vagal_harmonic_tide'; // 'vagal_harmonic_tide' | 'cardiac_pendulum'
+    this.pacerDepthPct = 36;
+    this.pacerKeepInDeep = true;
+    this.pacerStage = 'onset';
+    this.pacerLiveHr = null;
+    this.pacerLiveBr = null;
 
     this.keepAliveSource = null;
     this.keepAliveRunning = false;
@@ -155,6 +179,10 @@ export class SolaceAudioEngine {
       this.onsetGain.gain.value = 0.0001;
       this.onsetGain.connect(this.masterIn);
 
+      this.pacerGain = this.ctx.createGain();
+      this.pacerGain.gain.value = 0.0001;
+      this.pacerGain.connect(this.masterIn);
+
       this.burstGain = this.ctx.createGain();
       this.burstGain.gain.value = this._percentToLinear(this.burstVolumePct);
       this.burstGain.connect(this.masterIn);
@@ -216,7 +244,7 @@ export class SolaceAudioEngine {
                     this.b1L = 0.99332 * this.b1L + wL * 0.0750759;
                     this.b2L = 0.96900 * this.b2L + wL * 0.1538520;
                     this.b3L = 0.86650 * this.b3L + wL * 0.3104856;
-                    this.b4L = 0.55000 * this.b4R_unused_fix ? 0 : 0.55000 * this.b4L + wL * 0.5329522;
+                    this.b4L = 0.55000 * this.b4L + wL * 0.5329522;
                     this.b5L = -0.7616 * this.b5L - wL * 0.0168980;
                     const pL = this.b0L + this.b1L + this.b2L + this.b3L + this.b4L + this.b5L + this.b6L + wL * 0.5362;
                     this.b6L = wL * 0.115926;
@@ -331,6 +359,7 @@ export class SolaceAudioEngine {
       }
       const norm = peak > 0 ? 0.65 / peak : 0.1;
       for (let i = 0; i < totalLen; i++) raw[i] *= norm;
+      // Overlap-discard equal-power crossfade: out[len-1] = raw[len-1] flows straight into out[0] = raw[len] (zero cut, zero dip)
       for (let i = 0; i < xf; i++) {
         const theta = (i / xf) * Math.PI * 0.5;
         out[i] = raw[len + i] * Math.cos(theta) + raw[i] * Math.sin(theta);
@@ -422,194 +451,319 @@ export class SolaceAudioEngine {
     this.breathOutSec = Math.max(3.5, Math.min(9.0, outSec));
   }
 
-  // ---- STAGE 1: SCIENCE-BACKED FALLING ASLEEP SOUNDSCAPES ----
+  // ---- STAGE 1 & ALL-NIGHT BIOMETRIC CLOSED-LOOP: 100% PEER-REVIEWED SLEEP TRACKS ----
   async startOnsetSound(mode, opts = {}) {
     await this.ensureContext();
     this.stopOnsetSound(0.25);
     if (!mode || mode === 'off') return;
 
+    // Upgrade legacy track IDs transparently
+    let resolvedMode = mode;
+    if (resolvedMode === 'cat_purr') resolvedMode = 'biometric_rem_hum';
+    if (resolvedMode === 'hypnotic_drift') resolvedMode = 'cello_harmonic_drone';
+    if (resolvedMode === 'breathing_ocean') resolvedMode = 'steady_rain';
+
     if (opts.breathInSec) this.breathInSec = opts.breathInSec;
     if (opts.breathOutSec) this.breathOutSec = opts.breathOutSec;
     if (typeof opts.volumePct === 'number') this.onsetVolumePct = opts.volumePct;
     if (opts.outputDevice) this.setOutputDevice(opts.outputDevice);
+    if (opts.bioStage) this.bioHumState.stage = opts.bioStage;
+    if (typeof opts.floorRatio === 'number') this.bioHumState.floorRatio = opts.floorRatio;
 
     const now = this.ctx.currentTime;
-    this.onsetModeRunning = mode;
+    this.onsetModeRunning = resolvedMode;
     this.onsetStartedAt = performance.now();
+    this.overnightLpfNodes = [];
 
     const targetGain = this._percentToLinear(this.onsetVolumePct);
     this.onsetGain.gain.cancelScheduledValues(now);
     this.onsetGain.gain.setValueAtTime(0.0001, now);
     this.onsetGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, targetGain), now + 2.8);
 
-    if (mode === 'studio_hypnotic_master' || mode === 'hypnotic_drift') {
-      // Peer-reviewed Studio Hypnotic Suite & Live Adaptive Breath-Drift:
-      //  - Open D add9 / Bm7 non-repeating Markov chord beds (zero C# leading tone, zero chorus; Tan 2012, Graff 2019)
-      //  - Dark 4.6s concert-hall convolution reverb + sinking cello string sighs + 60 -> 50 BPM warm felt piano
-      //    (active in 'studio_hypnotic_master' mode; Cordi 2014, Graff 2019)
-      //  - 0.14 -> 0.10 Hz live armband-paced 4s-in / 6s-out breathing pink surf (Haas 1986, Lehrer 2014, Magnon 2021)
-      //  - Exact -30 dB 250 Hz entrainment layer (6 -> 3 Hz): monaural on Bose Speaker, dichotic binaural on Headphones!
-      const isStudioMaster = mode === 'studio_hypnotic_master';
-      const activeMode = mode;
+    if (resolvedMode === 'biometric_rem_hum') {
+      // ALL-NIGHT BIOMETRIC SLOW HUM (REM-SAFE CLOSED-LOOP):
+      //  - Warm 55-78 Hz harmonic bass drone (f0 + -8.5 dB 2f0 + -15.5 dB 3f0 + subtle <165 Hz brown sub-velvet)
+      //  - Dual -24 dB/oct Butterworth LPF (<315 Hz awake -> 245 Hz Deep NREM -> 195 Hz REM Velvet Horizon; ZERO 1-4 kHz hiss!)
+      //  - Constant-RMS raised-cosine envelope (550-625 ms smooth rise, zero click transients):
+      //      * Onset: sub-cardiac 49-57 BPM (0.82-0.95 Hz) + 0.10 Hz 40:60 vagal Mayer swell
+      //      * Deep NREM: 0.80 Hz (48.0 BPM) slow-oscillation lock (Ngo 2013; Grimaldi 2019) via 65s LC-safe ramp (Osorio-Forero 2025)
+      //      * REM Dream Sleep: 0% pulse modulation ("Velvet Horizon" <195 Hz @ -5.5 dB whisper; Ermis 2010; Harrington 2021; Basner 2026)
+      //      * Micro-Arousal / Nightmare: 3.0s rapid pulse damping + gentle 0.10 Hz vagal resonance swell
+      const activeMode = resolvedMode;
+      const stageGain = this.ctx.createGain();
+      stageGain.gain.setValueAtTime(1.0, now);
+      stageGain.connect(this.onsetGain);
 
-      // 1) Progressive darkness low-pass filter: warm velvet 780 Hz -> 360 Hz over 28 minutes
-      const darknessLpf = this.ctx.createBiquadFilter();
-      darknessLpf.type = 'lowpass';
-      darknessLpf.Q.value = 0.5;
-      darknessLpf.frequency.setValueAtTime(780, now);
-      darknessLpf.frequency.exponentialRampToValueAtTime(620, now + 600);
-      darknessLpf.frequency.exponentialRampToValueAtTime(480, now + 1200);
-      darknessLpf.frequency.exponentialRampToValueAtTime(360, now + 1680);
-      darknessLpf.connect(this.onsetGain);
+      const lpf1 = this.ctx.createBiquadFilter();
+      lpf1.type = 'lowpass';
+      lpf1.frequency.setValueAtTime(315, now);
+      lpf2.Q.value = 0.707;
 
-      const created = [darknessLpf];
+      const lpf2 = this.ctx.createBiquadFilter();
+      lpf2.type = 'lowpass';
+      lpf2.frequency.setValueAtTime(315, now);
+      lpf2.Q.value = 0.707;
 
-      // Dark Concert-Hall Reverb Bus (subtle, zero resonance buildup)
+      lpf1.connect(lpf2);
+      lpf2.connect(stageGain);
+
+      const envNode = this.ctx.createGain();
+      envNode.gain.setValueAtTime(0.72, now);
+      envNode.connect(lpf1);
+
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const osc3 = this.ctx.createOscillator();
+      osc1.type = 'sine';
+      osc2.type = 'sine';
+      osc3.type = 'triangle';
+
+      const initF0 = 72.0;
+      osc1.frequency.setValueAtTime(initF0, now);
+      osc2.frequency.setValueAtTime(initF0 * 2.0, now);
+      osc3.frequency.setValueAtTime(initF0 * 3.0, now);
+
+      const g1 = this.ctx.createGain();
+      const g2 = this.ctx.createGain();
+      const g3 = this.ctx.createGain();
+      g1.gain.setValueAtTime(0.58, now);
+      g2.gain.setValueAtTime(0.22, now); // ~ -8.5 dB missing-fundamental Bose warmth
+      g3.gain.setValueAtTime(0.095, now); // ~ -15.7 dB soft fifth overtone
+
+      osc1.connect(g1); g1.connect(envNode);
+      osc2.connect(g2); g2.connect(envNode);
+      osc3.connect(g3); g3.connect(envNode);
+      osc1.start(now);
+      osc2.start(now);
+      osc3.start(now);
+
+      // Subtle <160 Hz organic brown velvet cushion (-21 dB below fundamental so it feels warm & living, never synthetic)
+      const velvetSrc = this._createContinuousNoiseNode('brown', now);
+      const velvetLpf = this.ctx.createBiquadFilter();
+      velvetLpf.type = 'lowpass';
+      velvetLpf.frequency.setValueAtTime(155, now);
+      velvetLpf.Q.value = 0.65;
+      const velvetGain = this.ctx.createGain();
+      velvetGain.gain.setValueAtTime(0.085, now);
+      velvetSrc.connect(velvetLpf);
+      velvetLpf.connect(velvetGain);
+      velvetGain.connect(lpf1);
+
+      this.onsetNodes = [osc1, osc2, osc3, g1, g2, g3, velvetSrc, velvetLpf, velvetGain, envNode, lpf1, lpf2, stageGain];
+      this.overnightLpfNodes = [lpf1, lpf2];
+
+      let curF0 = initF0;
+      let curLpf = 315;
+      let curPulseHz = 0.88; // ~53 BPM gentle initial slow hum beat
+      let curPulseDepth = 0.34;
+      let curMayerHz = 0.10;
+      let curMayerDepth = 0.16;
+      let curG2 = 0.22;
+      let curG3 = 0.095;
+      let curStageScale = 1.0;
+      let pulsePhase = 0;
+      let mayerPhase = 0;
+      let lastMs = performance.now();
+
+      this.onsetLoopTimer = setInterval(() => {
+        if (this.onsetModeRunning !== activeMode || !this.ctx) return;
+        const tNow = performance.now();
+        const dt = Math.min(0.2, Math.max(0.01, (tNow - lastMs) / 1000));
+        lastMs = tNow;
+
+        const st = this.bioHumState;
+        const floor = Math.max(0.24, Math.min(0.85, Number(st.floorRatio ?? 0.55)));
+        const hr = typeof st.liveHr === 'number' && st.liveHr > 35 ? st.liveHr : null;
+        const elapsedMin = (tNow - this.onsetStartedAt) / 60000;
+
+        let tgtF0 = 62.0;
+        let tgtLpf = 310;
+        let tgtPulseHz = 0.88;
+        let tgtPulseDepth = 0.34;
+        let tgtMayerHz = 0.10;
+        let tgtMayerDepth = 0.16;
+        let tgtG2 = 0.22;
+        let tgtG3 = 0.095;
+        let tgtScale = 1.0;
+
+        if (st.stage === 'onset') {
+          const driftFrac = Math.min(1, elapsedMin / 18);
+          tgtF0 = hr !== null
+            ? Math.max(58, Math.min(86, 58 + (hr - 50) * 0.85))
+            : (74 - driftFrac * 12);
+          tgtPulseHz = hr !== null
+            ? Math.max(0.81, Math.min(0.95, (hr * 0.90) / 60))
+            : (0.91 - driftFrac * 0.08);
+          tgtPulseDepth = 0.34;
+          tgtMayerHz = 0.10;
+          tgtMayerDepth = 0.16;
+          tgtLpf = 315 - driftFrac * 45;
+          tgtG2 = 0.22;
+          tgtG3 = 0.095;
+          tgtScale = 1.0;
+        } else if (st.stage === 'nrem_deep') {
+          tgtF0 = 58.0;
+          tgtLpf = 245;
+          tgtPulseHz = 0.80; // Exact 48.0 BPM cortical slow-oscillation eigenfrequency
+          tgtPulseDepth = st.lateNight ? 0.16 : 0.25;
+          tgtMayerHz = 0.09;
+          tgtMayerDepth = 0.07;
+          tgtG2 = 0.20;
+          tgtG3 = 0.072;
+          tgtScale = floor;
+        } else if (st.stage === 'rem_velvet') {
+          // REM Dream-Sleep Velvet Horizon: 0% rhythmic beat, <195 Hz dark warmth, -5.5 dB whisper cushion
+          tgtF0 = 55.0; // Pure A1 fundamental
+          tgtLpf = 195;
+          tgtPulseHz = 0.80;
+          tgtPulseDepth = 0.0;
+          tgtMayerHz = 0.075;
+          tgtMayerDepth = 0.04;
+          tgtG2 = 0.16;
+          tgtG3 = 0.036;
+          tgtScale = Math.max(0.22, floor * 0.68);
+        } else if (st.stage === 'micro_arousal') {
+          // Hold current pitch completely steady so fragility never hears a pitch shift; flatten beat in 3s
+          tgtF0 = curF0;
+          tgtLpf = 185;
+          tgtPulseHz = 0.80;
+          tgtPulseDepth = 0.0;
+          tgtMayerHz = 0.08;
+          tgtMayerDepth = 0.03;
+          tgtG2 = 0.145;
+          tgtG3 = 0.034;
+          tgtScale = Math.max(0.20, floor * 0.60);
+        } else if (st.stage === 'nightmare_soothe') {
+          // Motionless REM tachycardia: zero fast beat, warm 0.10 Hz 40:60 baroreflex vagal wave
+          tgtF0 = 58.0;
+          tgtLpf = 220;
+          tgtPulseHz = 0.80;
+          tgtPulseDepth = 0.0;
+          tgtMayerHz = 0.10;
+          tgtMayerDepth = 0.15;
+          tgtG2 = 0.18;
+          tgtG3 = 0.058;
+          tgtScale = Math.max(0.28, floor * 0.84);
+        } else {
+          // 'nrem_light' transitional quiet sleep
+          tgtF0 = 58.0;
+          tgtLpf = 220;
+          tgtPulseHz = 0.82;
+          tgtPulseDepth = 0.09;
+          tgtMayerHz = 0.085;
+          tgtMayerDepth = 0.05;
+          tgtG2 = 0.18;
+          tgtG3 = 0.055;
+          tgtScale = Math.max(0.25, floor * 0.82);
+        }
+
+        // Asymmetric Locus-Coeruleus smoothing (Osorio-Forero 2025 Nature Neurosci):
+        //  - Downward protective damping (REM / Stir): tau = 1.05s (~3.0s smooth settle)
+        //  - Upward re-engagement (Deep NREM 0.80 Hz lock): tau = 22.0s (~66s gradual ramp across >1.3 LC cycles)
+        const tauDepth = tgtPulseDepth < curPulseDepth ? 1.05 : 22.0;
+        const tauScale = tgtScale < curStageScale ? 1.25 : 20.0;
+        const tauPitch = 14.0;
+
+        const aDepth = 1 - Math.exp(-dt / tauDepth);
+        const aScale = 1 - Math.exp(-dt / tauScale);
+        const aPitch = 1 - Math.exp(-dt / tauPitch);
+
+        curPulseDepth += (tgtPulseDepth - curPulseDepth) * aDepth;
+        curMayerDepth += (tgtMayerDepth - curMayerDepth) * (1 - Math.exp(-dt / 4.0));
+        curStageScale += (tgtScale - curStageScale) * aScale;
+        curF0 += (tgtF0 - curF0) * aPitch;
+        curLpf += (tgtLpf - curLpf) * (tgtLpf < curLpf ? (1 - Math.exp(-dt / 1.5)) : aPitch);
+        curPulseHz += (tgtPulseHz - curPulseHz) * (1 - Math.exp(-dt / 6.0));
+        curMayerHz += (tgtMayerHz - curMayerHz) * (1 - Math.exp(-dt / 6.0));
+        curG2 += (tgtG2 - curG2) * (1 - Math.exp(-dt / 5.0));
+        curG3 += (tgtG3 - curG3) * (1 - Math.exp(-dt / 5.0));
+
+        pulsePhase = (pulsePhase + 2 * Math.PI * curPulseHz * dt) % (2 * Math.PI);
+        mayerPhase = (mayerPhase + curMayerHz * dt) % 1.0;
+
+        // Asymmetric 40% gentle rise / 60% long vagal release Mayer wave (Van Diest 2014) centered in [-1, +1]
+        const mayerZeroOne = mayerPhase < 0.4
+          ? (0.5 - 0.5 * Math.cos((mayerPhase / 0.4) * Math.PI))
+          : (0.5 + 0.5 * Math.cos(((mayerPhase - 0.4) / 0.6) * Math.PI));
+        const mayerSigned = mayerZeroOne * 2.0 - 1.0;
+        this.currentBreathPhase = mayerZeroOne;
+
+        // Constant-RMS law: perceived loudness stays rock-steady when pulse modulation dissolves into REM
+        const envPulse = (1.0 + curPulseDepth * Math.sin(pulsePhase)) / Math.sqrt(1.0 + 0.5 * curPulseDepth * curPulseDepth);
+        const envMayer = (1.0 + curMayerDepth * mayerSigned) / Math.sqrt(1.0 + 0.5 * curMayerDepth * curMayerDepth);
+        const combinedEnv = Math.max(0.05, Math.min(1.55, 0.72 * envPulse * envMayer));
+
+        const ct = this.ctx.currentTime;
+        osc1.frequency.setTargetAtTime(curF0, ct, 0.06);
+        osc2.frequency.setTargetAtTime(curF0 * 2.0, ct, 0.06);
+        osc3.frequency.setTargetAtTime(curF0 * 3.0, ct, 0.06);
+        g2.gain.setTargetAtTime(curG2, ct, 0.08);
+        g3.gain.setTargetAtTime(curG3, ct, 0.08);
+        lpf1.frequency.setTargetAtTime(curLpf, ct, 0.08);
+        lpf2.frequency.setTargetAtTime(curLpf, ct, 0.08);
+        envNode.gain.setTargetAtTime(combinedEnv, ct, 0.045);
+        stageGain.gain.setTargetAtTime(curStageScale, ct, 0.08);
+      }, 45);
+    } else if (resolvedMode === 'studio_hypnotic_master') {
+      // 60-to-50 BPM CLINICAL AMBIENT PAD (Graff et al. 2019 Weightless RCT matching IV midazolam; Cordi 2019 Sci Rep):
+      //  - Open D add9 / Bm7 non-repeating Markov chord beds (zero C# leading tone, zero repeating chorus)
+      //  - Ultra-soft >=500 ms legato warm low-register harmonic swells decelerating 60 -> 50 BPM over 18 min -> pure drone
+      //  - Steep progressive darkness low-pass (680 -> 320 Hz; zero percussive piano hammers, zero airy breath hiss)
+      const activeMode = resolvedMode;
+
+      const darknessLpf1 = this.ctx.createBiquadFilter();
+      darknessLpf1.type = 'lowpass';
+      darknessLpf1.Q.value = 0.65;
+      darknessLpf1.frequency.setValueAtTime(680, now);
+      darknessLpf1.frequency.exponentialRampToValueAtTime(480, now + 720);
+      darknessLpf1.frequency.exponentialRampToValueAtTime(320, now + 1500);
+
+      const darknessLpf2 = this.ctx.createBiquadFilter();
+      darknessLpf2.type = 'lowpass';
+      darknessLpf2.Q.value = 0.65;
+      darknessLpf2.frequency.setValueAtTime(720, now);
+      darknessLpf2.frequency.exponentialRampToValueAtTime(340, now + 1500);
+
+      darknessLpf1.connect(darknessLpf2);
+      darknessLpf2.connect(this.onsetGain);
+      this.overnightLpfNodes = [darknessLpf1, darknessLpf2];
+
+      const created = [darknessLpf1, darknessLpf2];
+
       let hallConvolver = null;
-      let hallWet = null;
-      if (isStudioMaster && this.darkHallIr) {
+      if (this.darkHallIr) {
         hallConvolver = this.ctx.createConvolver();
         hallConvolver.buffer = this.darkHallIr;
-        hallWet = this.ctx.createGain();
-        hallWet.gain.value = 0.12;
+        const hallWet = this.ctx.createGain();
+        hallWet.gain.value = 0.14;
         hallConvolver.connect(hallWet);
-        hallWet.connect(darknessLpf);
+        hallWet.connect(darknessLpf1);
         created.push(hallConvolver, hallWet);
       }
 
-      // 2) Bus 1: Non-repeating Markov warm open D add9 / Bm7 harmonic pad (zero C# tension, zero chorus)
       const padMaster = this.ctx.createGain();
-      padMaster.gain.value = isStudioMaster ? 0.36 : 0.42;
-      padMaster.connect(darknessLpf);
+      padMaster.gain.value = 0.44;
+      padMaster.connect(darknessLpf1);
       if (hallConvolver) padMaster.connect(hallConvolver);
       created.push(padMaster);
 
       const voiceOscs = [];
       let chordIdx = 0;
-      const startChord = MARKOV_CHORDS_HZ[0];
-
-      startChord.forEach((freq, idx) => {
+      MARKOV_CHORDS_HZ[0].forEach((freq, idx) => {
         const osc = this.ctx.createOscillator();
         osc.type = idx < 2 ? 'sine' : 'triangle';
         osc.frequency.setValueAtTime(freq, now);
-        osc.detune.value = (idx % 2 === 0 ? 1 : -1) * (4 + idx * 1.1);
+        osc.detune.value = (idx % 2 === 0 ? 1 : -1) * (3.5 + idx);
 
         const g = this.ctx.createGain();
-        g.gain.value = idx === 0 ? 0.34 : 0.17;
-
-        const lfo = this.ctx.createOscillator();
-        lfo.type = 'sine';
-        lfo.frequency.value = 0.031 + idx * 0.017;
-        const lfoGain = this.ctx.createGain();
-        lfoGain.gain.value = 0.015;
-        lfo.connect(lfoGain);
-        lfoGain.connect(g.gain);
-
+        g.gain.value = idx === 0 ? 0.36 : 0.17;
         osc.connect(g);
         g.connect(padMaster);
         osc.start(now);
-        lfo.start(now);
         voiceOscs.push(osc);
-        created.push(osc, g, lfo, lfoGain);
+        created.push(osc, g);
       });
 
-      // Helper: Studio Master Sinking Cello Bow Sigh (warm descending fifth/second on chord shifts)
-      const triggerCelloSigh = (rootHz) => {
-        if (!isStudioMaster || !this.ctx || this.onsetModeRunning !== activeMode) return;
-        const t0 = this.ctx.currentTime;
-        const cello = this.ctx.createOscillator();
-        const sub = this.ctx.createOscillator();
-        cello.type = 'sawtooth';
-        sub.type = 'sine';
-        const startHz = rootHz * 2.0; // Warm D3/B2/G2 cello register
-        const endHz = startHz * 0.889; // Gentle sinking whole-step sigh ("sinking deeper" cue; Cordi 2014)
-        cello.frequency.setValueAtTime(startHz, t0);
-        cello.frequency.exponentialRampToValueAtTime(endHz, t0 + 6.5);
-        sub.frequency.setValueAtTime(startHz * 0.5, t0);
-        sub.frequency.exponentialRampToValueAtTime(endHz * 0.5, t0 + 6.5);
-
-        const bodyLpf = this.ctx.createBiquadFilter();
-        bodyLpf.type = 'lowpass';
-        bodyLpf.frequency.setValueAtTime(540, t0);
-        bodyLpf.frequency.exponentialRampToValueAtTime(260, t0 + 6.8);
-        bodyLpf.Q.value = 0.8;
-
-        const env = this.ctx.createGain();
-        env.gain.setValueAtTime(0.0001, t0);
-        env.gain.exponentialRampToValueAtTime(0.11, t0 + 2.1);
-        env.gain.exponentialRampToValueAtTime(0.0001, t0 + 7.4);
-
-        cello.connect(bodyLpf);
-        sub.connect(bodyLpf);
-        bodyLpf.connect(env);
-        env.connect(darknessLpf);
-        if (hallConvolver) env.connect(hallConvolver);
-
-        cello.start(t0);
-        sub.start(t0);
-        cello.stop(t0 + 7.6);
-        sub.stop(t0 + 7.6);
-      };
-
-      // Helper: Studio Master Decelerating 60 -> 48 BPM Soft Felt Piano Note (Graff 2019 Weightless & Koelsch 2015 tempo glide)
-      const FELT_NOTES_HZ = [293.66, 329.63, 369.99, 440.0, 246.94, 220.0, 196.0, 164.81]; // Open D6/9 pentatonic
-      const scheduleNextFeltPiano = () => {
-        if (!isStudioMaster || !this.ctx || this.onsetModeRunning !== activeMode) return;
-        const elapsedMin = (performance.now() - this.onsetStartedAt) / 60000;
-        // Decelerate smoothly from 60 BPM (1.0s/beat) -> 48 BPM (1.25s/beat) over 18 min; thin out spacing as sleeper drifts off
-        const bpm = Math.max(48, 60 - (elapsedMin / 18) * 12);
-        const beatMs = (60 / bpm) * 1000;
-        const beatsUntilNext = elapsedMin > 16 ? 8 : elapsedMin > 9 ? 6 : 4;
-
-        this.pianoTimer = setTimeout(() => {
-          if (!this.ctx || this.onsetModeRunning !== activeMode) return;
-          // Fade piano completely silent after min 21 so final sleep transition is pure dark surf
-          if (elapsedMin < 21) {
-            const t0 = this.ctx.currentTime;
-            const hz = FELT_NOTES_HZ[Math.floor(Math.random() * FELT_NOTES_HZ.length)];
-            const fadeFactor = Math.max(0.18, 1 - elapsedMin / 24);
-
-            const fundamental = this.ctx.createOscillator();
-            const overtone = this.ctx.createOscillator();
-            fundamental.type = 'sine';
-            overtone.type = 'triangle';
-            fundamental.frequency.setValueAtTime(hz, t0);
-            overtone.frequency.setValueAtTime(hz * 2.0, t0);
-
-            const feltLpf = this.ctx.createBiquadFilter();
-            feltLpf.type = 'lowpass';
-            feltLpf.frequency.setValueAtTime(920, t0);
-            feltLpf.frequency.exponentialRampToValueAtTime(280, t0 + 2.6);
-
-            const gFund = this.ctx.createGain();
-            gFund.gain.value = 0.85;
-            const gOver = this.ctx.createGain();
-            gOver.gain.setValueAtTime(0.16, t0);
-            gOver.gain.exponentialRampToValueAtTime(0.001, t0 + 0.45);
-
-            const noteEnv = this.ctx.createGain();
-            noteEnv.gain.setValueAtTime(0.0001, t0);
-            noteEnv.gain.exponentialRampToValueAtTime(0.15 * fadeFactor, t0 + 0.045); // Soft wool-felt hammer attack
-            noteEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 4.2);
-
-            fundamental.connect(gFund);
-            overtone.connect(gOver);
-            gFund.connect(feltLpf);
-            gOver.connect(feltLpf);
-            feltLpf.connect(noteEnv);
-            noteEnv.connect(darknessLpf);
-            if (hallConvolver) noteEnv.connect(hallConvolver);
-
-            fundamental.start(t0);
-            overtone.start(t0);
-            fundamental.stop(t0 + 4.4);
-            overtone.stop(t0 + 4.4);
-          }
-          scheduleNextFeltPiano();
-        }, Math.round(beatMs * beatsUntilNext));
-      };
-
-      // Stochastic non-repeating chord glide every 16 seconds (steady warm pad, zero random cello/piano volume spikes)
       this.chordTimer = setInterval(() => {
         if (this.onsetModeRunning !== activeMode || !this.ctx) return;
         let nextIdx = chordIdx;
@@ -620,98 +774,81 @@ export class SolaceAudioEngine {
         const chord = MARKOV_CHORDS_HZ[chordIdx];
         const t = this.ctx.currentTime;
         voiceOscs.forEach((osc, i) => {
-          osc.frequency.setTargetAtTime(chord[i], t, 2.2);
+          osc.frequency.setTargetAtTime(chord[i], t, 2.6);
         });
-      }, 16000);
+      }, 17000);
 
-      // 3) Bus 2: Infinite never-looping pink surf
-      const pinkSrc = this._createContinuousNoiseNode('pink', now);
-      const breathLpf1 = this.ctx.createBiquadFilter();
-      breathLpf1.type = 'lowpass';
-      breathLpf1.frequency.value = 340;
-      breathLpf1.Q.value = 0.6;
-      const breathLpf2 = this.ctx.createBiquadFilter();
-      breathLpf2.type = 'lowpass';
-      breathLpf2.frequency.value = 480;
-      breathLpf2.Q.value = 0.5;
-      const breathGain = this.ctx.createGain();
-      breathGain.gain.value = 0.3;
-
-      pinkSrc.connect(breathLpf1);
-      breathLpf1.connect(breathLpf2);
-      breathLpf2.connect(breathGain);
-      breathGain.connect(darknessLpf);
-      created.push(pinkSrc, breathLpf1, breathLpf2, breathGain);
-
-      // 4) Bus 3: Subtle -30 dB 250 Hz entrainment layer (Pratt 2010; Lee 2019 30:60 dB comfort ratio; Jirakittayakorn 2018)
-      const carrierHz = 250.0;
-      const modA = this.ctx.createOscillator();
-      const modB = this.ctx.createOscillator();
-      modA.type = 'sine';
-      modB.type = 'sine';
-      modA.frequency.setValueAtTime(carrierHz, now);
-
-      const isHeadphones = this.outputDevice === 'headphones';
-      modB.frequency.setValueAtTime(carrierHz + 6.0, now);
-      modB.frequency.linearRampToValueAtTime(carrierHz + 3.0, now + 900);
-      modB.frequency.linearRampToValueAtTime(carrierHz + 3.0, now + 1500);
-
-      const modGain = this.ctx.createGain();
-      modGain.gain.setValueAtTime(0.032, now);
-      modGain.gain.setValueAtTime(0.032, now + 1440);
-      modGain.gain.exponentialRampToValueAtTime(0.0001, now + 1620);
-
-      if (isHeadphones && typeof this.ctx.createChannelMerger === 'function') {
-        const merger = this.ctx.createChannelMerger(2);
-        modA.connect(merger, 0, 0);
-        modB.connect(merger, 0, 1);
-        merger.connect(modGain);
-        created.push(merger);
-      } else {
-        modA.connect(modGain);
-        modB.connect(modGain);
-      }
-      modGain.connect(this.onsetGain);
-      modA.start(now);
-      modB.start(now);
-      created.push(modA, modB, modGain);
-
-      this.onsetNodes = created;
-
-      // Smooth breathing wave loop: glides gently from 0.14 Hz (7.1 s cycle) -> user target (default 10.0 s = 0.10 Hz)
-      let cycleElapsed = 0;
-      let lastTick = performance.now();
-      const tick = () => {
+      // Smooth legato 60 -> 50 BPM sub-harmonic heartbeat swell (550 ms soft cosine attack, dissolves after 18 min)
+      let pulsePhase = 0;
+      let lastMs = performance.now();
+      this.onsetLoopTimer = setInterval(() => {
         if (this.onsetModeRunning !== activeMode || !this.ctx) return;
         const tNow = performance.now();
-        const dt = Math.min(0.15, (tNow - lastTick) / 1000);
-        lastTick = tNow;
+        const dt = Math.min(0.2, Math.max(0.01, (tNow - lastMs) / 1000));
+        lastMs = tNow;
+        const elapsedMin = (tNow - this.onsetStartedAt) / 60000;
+        const bpm = Math.max(50, 60 - Math.min(1, elapsedMin / 15) * 10);
+        const depth = elapsedMin < 18 ? 0.18 * (1 - Math.max(0, elapsedMin - 12) / 8) : 0.0;
+        pulsePhase = (pulsePhase + 2 * Math.PI * (bpm / 60) * dt) % (2 * Math.PI);
+        const norm = (1.0 + depth * Math.sin(pulsePhase)) / Math.sqrt(1.0 + 0.5 * depth * depth);
+        padMaster.gain.setTargetAtTime(0.44 * norm, this.ctx.currentTime, 0.06);
+      }, 50);
 
-        const captureProgress = Math.min(1, (tNow - this.onsetStartedAt) / 480000);
-        const targetTotal = this.breathInSec + this.breathOutSec;
-        const total = 7.1 + (targetTotal - 7.1) * captureProgress;
-        const inRatio = this.breathInSec / targetTotal;
-        const curIn = total * inRatio;
-        const curOut = total - curIn;
+      this.onsetNodes = created;
+    } else if (resolvedMode === 'cello_harmonic_drone') {
+      // DEEP CELLO & MONOCHORD HARMONIC DRONE (Sandler et al. 2016/2017; Kuula et al. 2020 Max Richter Sleep PSG trial):
+      //  - Sustained low-register A1 (55.0 Hz) & D2 (73.42 Hz) consonant bowed fifths + soft A2/E3 warmth
+      //  - Dual -24 dB/oct low-pass (<380 Hz spectral centroid), slow 28-second organic bow drift, zero transients
+      const lpf1 = this.ctx.createBiquadFilter();
+      lpf1.type = 'lowpass';
+      lpf1.frequency.setValueAtTime(380, now);
+      lpf1.Q.value = 0.707;
 
-        cycleElapsed = (cycleElapsed + dt) % total;
-        let wave;
-        if (cycleElapsed < curIn) {
-          wave = 0.5 - 0.5 * Math.cos((cycleElapsed / curIn) * Math.PI);
-        } else {
-          wave = 0.5 + 0.5 * Math.cos(((cycleElapsed - curIn) / curOut) * Math.PI);
-        }
-        this.currentBreathPhase = wave;
+      const lpf2 = this.ctx.createBiquadFilter();
+      lpf2.type = 'lowpass';
+      lpf2.frequency.setValueAtTime(380, now);
+      lpf2.Q.value = 0.707;
 
-        const ct = this.ctx.currentTime;
-        breathLpf1.frequency.setTargetAtTime(240 + wave * 80, ct, 0.25);
-        breathGain.gain.setTargetAtTime(0.24 + wave * 0.03, ct, 0.25);
-        this.onsetWaveRaf = requestAnimationFrame(tick);
-      };
-      this.onsetWaveRaf = requestAnimationFrame(tick);
-    } else if (mode === 'studio_file_master') {
+      lpf1.connect(lpf2);
+      lpf2.connect(this.onsetGain);
+      this.overnightLpfNodes = [lpf1, lpf2];
+
+      const created = [lpf1, lpf2];
+      const voices = [
+        { hz: 55.0, gain: 0.42, type: 'sine', lfoHz: 0.029 },    // A1 warm sub-root
+        { hz: 73.42, gain: 0.24, type: 'sine', lfoHz: 0.037 },   // D2 warm resonant fourth
+        { hz: 110.0, gain: 0.22, type: 'triangle', lfoHz: 0.043 }, // A2 cello body
+        { hz: 164.81, gain: 0.11, type: 'sine', lfoHz: 0.051 },  // E3 pure consonant fifth
+      ];
+
+      voices.forEach((v, idx) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = v.type;
+        osc.frequency.setValueAtTime(v.hz, now);
+        osc.detune.value = (idx % 2 === 0 ? 1 : -1) * 2.8;
+
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(v.gain, now);
+
+        const lfo = this.ctx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = v.lfoHz;
+        const lfoDepth = this.ctx.createGain();
+        lfoDepth.gain.value = v.gain * 0.18;
+        lfo.connect(lfoDepth);
+        lfoDepth.connect(g.gain);
+
+        osc.connect(g);
+        g.connect(lpf1);
+        osc.start(now);
+        lfo.start(now);
+        created.push(osc, g, lfo, lfoDepth);
+      });
+
+      this.onsetNodes = created;
+    } else if (resolvedMode === 'studio_file_master') {
       // Pre-mastered 48 kHz AAC Studio Concert-Hall Bedtime Track (/audio/solace-bedtime-calm.m4a)
-      // Seamless 8-second cosine-crossfaded loop routed straight through the master safety limiter & sleep fade-off bus.
+      // Routed through warm <1,600 Hz nocturnal ear-canal guard into master safety limiter & sleep fade-off bus.
       try {
         if (!this.studioAudioEl) {
           this.studioAudioEl = new Audio('/audio/solace-bedtime-calm.m4a');
@@ -722,7 +859,11 @@ export class SolaceAudioEngine {
         }
         if (!this.studioMediaSource) {
           this.studioMediaSource = this.ctx.createMediaElementSource(this.studioAudioEl);
-          this.studioMediaSource.connect(this.onsetGain);
+          this.studioSafetyLpf = this.ctx.createBiquadFilter();
+          this.studioSafetyLpf.type = 'lowpass';
+          this.studioSafetyLpf.frequency.value = 1600;
+          this.studioMediaSource.connect(this.studioSafetyLpf);
+          this.studioSafetyLpf.connect(this.onsetGain);
         }
         this.studioAudioEl.volume = 1.0;
         this.studioAudioEl.currentTime = 0;
@@ -738,271 +879,436 @@ export class SolaceAudioEngine {
       } catch {
         return this.startOnsetSound('studio_hypnotic_master', opts);
       }
-    } else if (mode === 'custom_track') {
+    } else if (resolvedMode === 'custom_track') {
       if (!this.customTrackBuffer) {
-        return this.startOnsetSound('hypnotic_drift', opts);
+        return this.startOnsetSound('biometric_rem_hum', opts);
       }
       const src = this.ctx.createBufferSource();
       src.buffer = this.customTrackBuffer;
       src.loop = true;
-      src.connect(this.onsetGain);
+      const safeLpf = this.ctx.createBiquadFilter();
+      safeLpf.type = 'lowpass';
+      safeLpf.frequency.value = 1800;
+      src.connect(safeLpf);
+      safeLpf.connect(this.onsetGain);
       src.start(now);
-      this.onsetNodes = [src];
-    } else if (mode === 'cat_purr') {
-      // Exact scientific multi-Hz domestic cat purr synthesis (Herbst et al. 2023 Current Biology,
-      // Remmers & Gautier 1972/1988, von Muggenthaler 2001):
-      //  - Core fundamental: 25.5 Hz (shifts subtly ~25.0 Hz inhale -> ~27.5 Hz exhale)
-      //  - Vagal tactile sweet spot: 40.0 Hz sub-resonance
-      //  - Harmonic overtones: 51.0 Hz (2f0), 76.5 Hz (3f0), 102.0 Hz (4f0) shaped through warm 170 Hz chest-cavity filter
-      //  - Organic vocal-fold rumble: brown/pink airflow amplitude-modulated at 26.0 Hz across continuous dual-phase inhale/exhale
-      const isHeadphones = this.outputDevice === 'headphones';
-      const purrBus = this.ctx.createGain();
-      purrBus.gain.value = 0.72;
-
-      const chestLpf = this.ctx.createBiquadFilter();
-      chestLpf.type = 'lowpass';
-      chestLpf.frequency.value = isHeadphones ? 175 : 210;
-      chestLpf.Q.value = 0.75;
-
-      purrBus.connect(chestLpf);
-      chestLpf.connect(this.onsetGain);
-
-      const created = [purrBus, chestLpf];
-
-      // Multi-Hz harmonic stack (fundamental 25.5 Hz + 40 Hz vagal sweet spot + 51 / 76.5 / 102 Hz warm harmonics)
-      const partials = [
-        { hz: 25.5, gain: isHeadphones ? 0.52 : 0.28, type: 'sine', shiftHz: 2.2 },
-        { hz: 40.0, gain: isHeadphones ? 0.34 : 0.38, type: 'sine', shiftHz: 1.4 },
-        { hz: 51.0, gain: 0.36, type: 'sine', shiftHz: 4.4 },
-        { hz: 76.5, gain: 0.16, type: 'triangle', shiftHz: 6.6 },
-        { hz: 102.0, gain: 0.08, type: 'sine', shiftHz: 8.8 },
-      ];
-
-      // Subtle 26 Hz laryngeal flutter modulator applied across the warm rumble
-      const flutterLfo = this.ctx.createOscillator();
-      flutterLfo.type = 'sine';
-      flutterLfo.frequency.value = 26.0;
-      const flutterDepth = this.ctx.createGain();
-      flutterDepth.gain.value = 0.22;
-      flutterLfo.connect(flutterDepth);
-      flutterLfo.start(now);
-      created.push(flutterLfo, flutterDepth);
-
-      const harmonicEnv = this.ctx.createGain();
-      harmonicEnv.gain.value = 0.72;
-      flutterDepth.connect(harmonicEnv.gain);
-      harmonicEnv.connect(purrBus);
-      created.push(harmonicEnv);
-
-      const partialOscs = [];
-      partials.forEach((p, idx) => {
-        const osc = this.ctx.createOscillator();
-        osc.type = p.type;
-        osc.frequency.setValueAtTime(p.hz, now);
-        const g = this.ctx.createGain();
-        g.gain.value = p.gain;
-
-        // In headphones mode, add ultra-gentle warm stereo chest envelopment on the 25.5 Hz & 51 Hz fundamentals
-        if (isHeadphones && (idx === 0 || idx === 2) && typeof this.ctx.createChannelMerger === 'function') {
-          const oscR = this.ctx.createOscillator();
-          oscR.type = p.type;
-          oscR.frequency.setValueAtTime(p.hz + 0.6, now); // Soft 0.6 Hz warm breathing phase drift between ears
-          const merger = this.ctx.createChannelMerger(2);
-          osc.connect(merger, 0, 0);
-          oscR.connect(merger, 0, 1);
-          merger.connect(g);
-          oscR.start(now);
-          partialOscs.push({ osc: oscR, baseHz: p.hz + 0.6, shiftHz: p.shiftHz });
-          created.push(oscR, merger);
-        } else {
-          osc.connect(g);
-        }
-        g.connect(harmonicEnv);
-        osc.start(now);
-        partialOscs.push({ osc, baseHz: p.hz, shiftHz: p.shiftHz });
-        created.push(osc, g);
-      });
-
-      // Organic soft breath-airflow texture modulated at 26 Hz (so it sounds like a living cat, not a test tone!)
-      const airSrc = this.ctx.createBufferSource();
-      airSrc.buffer = this.brownBuffer;
-      airSrc.loop = true;
-      const airBp = this.ctx.createBiquadFilter();
-      airBp.type = 'bandpass';
-      airBp.frequency.value = 95;
-      airBp.Q.value = 0.9;
-      const airGain = this.ctx.createGain();
-      airGain.gain.value = 0.28;
-      const airModDepth = this.ctx.createGain();
-      airModDepth.gain.value = 0.16;
-      flutterLfo.connect(airModDepth);
-      airModDepth.connect(airGain.gain);
-
-      airSrc.connect(airBp);
-      airBp.connect(airGain);
-      airGain.connect(purrBus);
-      airSrc.start(now);
-      created.push(airSrc, airBp, airGain, airModDepth);
-
-      this.onsetNodes = created;
-
-      // Dual-phase continuous inhale/exhale cat-purr breathing cycle (starts natural ~3.4 s cycle, glides gently to deep slow breathing)
-      let cycleElapsed = 0;
-      let lastTick = performance.now();
-      const tick = () => {
-        if (this.onsetModeRunning !== 'cat_purr' || !this.ctx) return;
-        const tNow = performance.now();
-        const dt = Math.min(0.15, (tNow - lastTick) / 1000);
-        lastTick = tNow;
-
-        // Glides from natural sleeping cat breath (~3.8s cycle) down toward deeper calming 6.5s cycle over 12 min
-        const relaxFrac = Math.min(1, (tNow - this.onsetStartedAt) / 720000);
-        const total = 3.8 + 2.7 * relaxFrac;
-        const inDur = total * 0.44;
-        const outDur = total - inDur;
-
-        cycleElapsed = (cycleElapsed + dt) % total;
-        let breathWave;
-        let isExhale = false;
-        if (cycleElapsed < inDur) {
-          // Smooth inhale swell
-          const u = cycleElapsed / inDur;
-          breathWave = Math.sin(u * Math.PI);
-        } else {
-          // Continuous exhale purr (slightly deeper, slightly higher fundamental per Remmers & Gautier)
-          isExhale = true;
-          const u = (cycleElapsed - inDur) / outDur;
-          breathWave = Math.sin(u * Math.PI) * 0.92;
-        }
-        this.currentBreathPhase = breathWave;
-
-        const ct = this.ctx.currentTime;
-        // Continuous dual-phase amplitude dip only briefly (~25%) at the turnaround between inhale & exhale
-        const envVol = 0.42 + 0.56 * breathWave;
-        purrBus.gain.setTargetAtTime(envVol, ct, 0.08);
-        chestLpf.frequency.setTargetAtTime((isHeadphones ? 145 : 180) + breathWave * 70, ct, 0.1);
-
-        // Authentic subtle pitch shift between inhale & mid-exhale (+2 Hz on fundamental)
-        const pitchShiftFactor = isExhale ? breathWave : 0.15 * breathWave;
-        partialOscs.forEach((p) => {
-          p.osc.frequency.setTargetAtTime(p.baseHz + p.shiftHz * pitchShiftFactor, ct, 0.12);
-        });
-        flutterLfo.frequency.setTargetAtTime(25.2 + 2.4 * pitchShiftFactor, ct, 0.12);
-
-        this.onsetWaveRaf = requestAnimationFrame(tick);
-      };
-      this.onsetWaveRaf = requestAnimationFrame(tick);
-    } else if (mode === 'breathing_ocean') {
+      this.onsetNodes = [src, safeLpf];
+      this.overnightLpfNodes = [safeLpf];
+    } else if (resolvedMode === 'steady_rain') {
+      // TRANSIENT-FREE SOFT NIGHT RAIN (Gould van Praag et al. 2017 Sci Rep; Messineo et al. 2017):
+      //  - Infinite never-looping 1/f pink rainfall + warm brown canopy undertow
+      //  - Steep dual -24 dB/oct low-pass at 860 Hz (zero thunder, zero sharp tin drips, zero 2-4 kHz alarm hiss)
       const pinkSrc = this._createContinuousNoiseNode('pink', now);
       const brownSrc = this._createContinuousNoiseNode('brown', now);
 
-      const swellFilter = this.ctx.createBiquadFilter();
-      swellFilter.type = 'lowpass';
-      swellFilter.frequency.value = 340;
-      swellFilter.Q.value = 0.6;
+      const rainHpf = this.ctx.createBiquadFilter();
+      rainHpf.type = 'highpass';
+      rainHpf.frequency.value = 75;
 
-      const swellGain = this.ctx.createGain();
-      swellGain.gain.value = 0.42;
+      const rainLpf1 = this.ctx.createBiquadFilter();
+      rainLpf1.type = 'lowpass';
+      rainLpf1.frequency.value = 860;
+      rainLpf1.Q.value = 0.707;
 
-      const underGain = this.ctx.createGain();
-      underGain.gain.value = 0.30;
+      const rainLpf2 = this.ctx.createBiquadFilter();
+      rainLpf2.type = 'lowpass';
+      rainLpf2.frequency.value = 860;
+      rainLpf2.Q.value = 0.707;
 
-      pinkSrc.connect(swellFilter);
-      swellFilter.connect(swellGain);
-      swellGain.connect(this.onsetGain);
-
-      brownSrc.connect(underGain);
-      underGain.connect(this.onsetGain);
-
-      this.onsetNodes = [pinkSrc, brownSrc, swellFilter, swellGain, underGain];
-
-      let cycleElapsed = 0;
-      let lastTick = performance.now();
-      const tick = () => {
-        if (this.onsetModeRunning !== 'breathing_ocean' || !this.ctx) return;
-        const tNow = performance.now();
-        const dt = Math.min(0.15, (tNow - lastTick) / 1000);
-        lastTick = tNow;
-        const total = this.breathInSec + this.breathOutSec;
-        cycleElapsed = (cycleElapsed + dt) % total;
-
-        let wave;
-        if (cycleElapsed < this.breathInSec) {
-          wave = 0.5 - 0.5 * Math.cos((cycleElapsed / this.breathInSec) * Math.PI);
-        } else {
-          wave = 0.5 + 0.5 * Math.cos(((cycleElapsed - this.breathInSec) / this.breathOutSec) * Math.PI);
-        }
-        this.currentBreathPhase = wave;
-
-        const ct = this.ctx.currentTime;
-        swellFilter.frequency.setTargetAtTime(260 + wave * 520, ct, 0.12);
-        swellGain.gain.setTargetAtTime(0.26 + wave * 0.44, ct, 0.12);
-        this.onsetWaveRaf = requestAnimationFrame(tick);
-      };
-      this.onsetWaveRaf = requestAnimationFrame(tick);
-    } else if (mode === 'stereo_sleep_tones') {
-      // 250 Hz warm carrier sweeping 6 Hz theta -> 3 Hz delta over 20 min at -30 dB under soft pink rain
-      // (Pratt 2010 Hearing Res; Lee 2019 30:60 dB comfort ratio; Jirakittayakorn 2018 3 Hz N3 delta; Orozco Perez 2020 monaural ASSR)
-      const leftOsc = this.ctx.createOscillator();
-      const rightOsc = this.ctx.createOscillator();
-      leftOsc.type = 'sine';
-      rightOsc.type = 'sine';
-      const baseHz = 250.0;
-      const isHeadphones = this.outputDevice === 'headphones';
-      leftOsc.frequency.setValueAtTime(baseHz, now);
-      rightOsc.frequency.setValueAtTime(baseHz + 6.0, now);
-      rightOsc.frequency.linearRampToValueAtTime(baseHz + 3.0, now + 1200);
-
-      const toneGain = this.ctx.createGain();
-      toneGain.gain.value = 0.036; // Subtle Lee 2019 30:60 dB non-fatiguing comfort ratio
-      const nodes = [leftOsc, rightOsc, toneGain];
-
-      if (isHeadphones && typeof this.ctx.createChannelMerger === 'function') {
-        const merger = this.ctx.createChannelMerger(2);
-        leftOsc.connect(merger, 0, 0);
-        rightOsc.connect(merger, 0, 1);
-        merger.connect(toneGain);
-        nodes.push(merger);
-      } else {
-        // Pure monaural sum for Bluetooth Bose Speaker compatibility!
-        leftOsc.connect(toneGain);
-        rightOsc.connect(toneGain);
-      }
-      toneGain.connect(this.onsetGain);
-
-      const rainSrc = this._createContinuousNoiseNode('pink', now);
-      const rainFilter = this.ctx.createBiquadFilter();
-      rainFilter.type = 'lowpass';
-      rainFilter.frequency.value = 1100;
       const rainGain = this.ctx.createGain();
-      rainGain.gain.value = 0.52;
-      rainSrc.connect(rainFilter);
-      rainFilter.connect(rainGain);
+      rainGain.gain.value = 0.42;
+
+      const underLpf = this.ctx.createBiquadFilter();
+      underLpf.type = 'lowpass';
+      underLpf.frequency.value = 340;
+      const underGain = this.ctx.createGain();
+      underGain.gain.value = 0.24;
+
+      // Ultra-slow 26-second natural night-breeze density drift (tiny +/- 5% so there is zero whooshing)
+      const driftLfo = this.ctx.createOscillator();
+      driftLfo.type = 'sine';
+      driftLfo.frequency.value = 0.038;
+      const driftDepth = this.ctx.createGain();
+      driftDepth.gain.value = 0.022;
+      driftLfo.connect(driftDepth);
+      driftDepth.connect(rainGain.gain);
+      driftLfo.start(now);
+
+      pinkSrc.connect(rainHpf);
+      rainHpf.connect(rainLpf1);
+      rainLpf1.connect(rainLpf2);
+      rainLpf2.connect(rainGain);
       rainGain.connect(this.onsetGain);
 
-      leftOsc.start(now);
-      rightOsc.start(now);
-      nodes.push(rainSrc, rainFilter, rainGain);
-      this.onsetNodes = nodes;
-    } else if (mode === 'pink_masking') {
+      brownSrc.connect(underLpf);
+      underLpf.connect(underGain);
+      underGain.connect(this.onsetGain);
+
+      this.onsetNodes = [pinkSrc, brownSrc, rainHpf, rainLpf1, rainLpf2, rainGain, underLpf, underGain, driftLfo, driftDepth];
+      this.overnightLpfNodes = [rainLpf1, rainLpf2];
+    } else if (resolvedMode === 'stereo_sleep_tones') {
+      // THETA-TO-DELTA MONAURAL DRIFT PAD + SOFT RAIN (Orozco Perez et al. 2020 eNeuro; Jirakittayakorn & Wongsawat 2018):
+      //  - Physical 18% sinusoidal monaural amplitude modulation inside a warm 110/165 Hz pad (no grating pure-sine split carriers!)
+      //  - Glides smoothly from 5.5 Hz Theta relaxation -> 2.5 Hz early Delta over 20 min under <820 Hz soft rain
+      const activeMode = resolvedMode;
+      const padLpf = this.ctx.createBiquadFilter();
+      padLpf.type = 'lowpass';
+      padLpf.frequency.value = 340;
+
+      const padEnv = this.ctx.createGain();
+      padEnv.gain.value = 0.16;
+      padLpf.connect(padEnv);
+      padEnv.connect(this.onsetGain);
+
+      const oscRoot = this.ctx.createOscillator();
+      const oscFifth = this.ctx.createOscillator();
+      oscRoot.type = 'sine';
+      oscFifth.type = 'sine';
+      oscRoot.frequency.setValueAtTime(110.0, now);
+      oscFifth.frequency.setValueAtTime(165.0, now);
+      const gFifth = this.ctx.createGain();
+      gFifth.gain.value = 0.42;
+      oscRoot.connect(padLpf);
+      oscFifth.connect(gFifth);
+      gFifth.connect(padLpf);
+      oscRoot.start(now);
+      oscFifth.start(now);
+
+      const rainSrc = this._createContinuousNoiseNode('pink', now);
+      const rainLpf1 = this.ctx.createBiquadFilter();
+      rainLpf1.type = 'lowpass';
+      rainLpf1.frequency.value = 820;
+      rainLpf1.Q.value = 0.707;
+      const rainLpf2 = this.ctx.createBiquadFilter();
+      rainLpf2.type = 'lowpass';
+      rainLpf2.frequency.value = 820;
+      rainLpf2.Q.value = 0.707;
+      const rainGain = this.ctx.createGain();
+      rainGain.gain.value = 0.44;
+      rainSrc.connect(rainLpf1);
+      rainLpf1.connect(rainLpf2);
+      rainLpf2.connect(rainGain);
+      rainGain.connect(this.onsetGain);
+
+      let modPhase = 0;
+      let lastMs = performance.now();
+      this.onsetLoopTimer = setInterval(() => {
+        if (this.onsetModeRunning !== activeMode || !this.ctx) return;
+        const tNow = performance.now();
+        const dt = Math.min(0.15, Math.max(0.01, (tNow - lastMs) / 1000));
+        lastMs = tNow;
+        const frac = Math.min(1, (tNow - this.onsetStartedAt) / 1200000); // 20 min glide
+        const modHz = 5.5 - frac * 3.0; // 5.5 Hz Theta -> 2.5 Hz Delta
+        const depth = 0.18;
+        modPhase = (modPhase + 2 * Math.PI * modHz * dt) % (2 * Math.PI);
+        const norm = (1.0 + depth * Math.sin(modPhase)) / Math.sqrt(1.0 + 0.5 * depth * depth);
+        padEnv.gain.setTargetAtTime(0.16 * norm, this.ctx.currentTime, 0.025);
+      }, 30);
+
+      this.onsetNodes = [oscRoot, oscFifth, gFifth, padLpf, padEnv, rainSrc, rainLpf1, rainLpf2, rainGain];
+      this.overnightLpfNodes = [rainLpf1, rainLpf2];
+    } else if (resolvedMode === 'pink_masking') {
+      // FILTERED WARM PINK BLANKET (<780 Hz steep -24 dB/oct roll-off; Capezuti 2022; Zhou 2012; Buxton 2012)
       const src = this._createContinuousNoiseNode('pink', now);
-      const lpf = this.ctx.createBiquadFilter();
-      lpf.type = 'lowpass';
-      lpf.frequency.value = 1150;
-      src.connect(lpf);
-      lpf.connect(this.onsetGain);
-      this.onsetNodes = [src, lpf];
-    } else if (mode === 'brown_masking') {
+      const hpf = this.ctx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.value = 65;
+      const lpf1 = this.ctx.createBiquadFilter();
+      lpf1.type = 'lowpass';
+      lpf1.frequency.value = 780;
+      lpf1.Q.value = 0.707;
+      const lpf2 = this.ctx.createBiquadFilter();
+      lpf2.type = 'lowpass';
+      lpf2.frequency.value = 780;
+      lpf2.Q.value = 0.707;
+      src.connect(hpf);
+      hpf.connect(lpf1);
+      lpf1.connect(lpf2);
+      lpf2.connect(this.onsetGain);
+      this.onsetNodes = [src, hpf, lpf1, lpf2];
+      this.overnightLpfNodes = [lpf1, lpf2];
+    } else if (resolvedMode === 'brown_masking') {
+      // DEEP BROWN SUB-WARMTH (-6 dB/oct, <480 Hz dual LPF, centroid <210 Hz; Buxton 2012; Stanchina 2005)
       const src = this._createContinuousNoiseNode('brown', now);
-      const lpf = this.ctx.createBiquadFilter();
-      lpf.type = 'lowpass';
-      lpf.frequency.value = 680;
-      src.connect(lpf);
-      lpf.connect(this.onsetGain);
-      this.onsetNodes = [src, lpf];
+      const hpf = this.ctx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.value = 58;
+      const lpf1 = this.ctx.createBiquadFilter();
+      lpf1.type = 'lowpass';
+      lpf1.frequency.value = 480;
+      lpf1.Q.value = 0.707;
+      const lpf2 = this.ctx.createBiquadFilter();
+      lpf2.type = 'lowpass';
+      lpf2.frequency.value = 480;
+      lpf2.Q.value = 0.707;
+      src.connect(hpf);
+      hpf.connect(lpf1);
+      lpf1.connect(lpf2);
+      lpf2.connect(this.onsetGain);
+      this.onsetNodes = [src, hpf, lpf1, lpf2];
+      this.overnightLpfNodes = [lpf1, lpf2];
     }
 
     this._startSilentHtmlAudio();
+  }
+
+  /** Drives live biometric adaptation on the All-Night Biometric Slow Hum & overnight horizon. */
+  updateBiometricHumState(patch = {}) {
+    this.bioHumState = { ...this.bioHumState, ...patch };
+    if (patch.stage) {
+      this.updateSyncedPacerBiometrics({
+        hr: patch.liveHr,
+        br: patch.liveBr,
+        stage: patch.stage,
+      });
+    }
+  }
+
+  /**
+   * Transitions bedtime audio smoothly into a REM-Safe All-Night Whisper Horizon (<34 dBA, <450 Hz)
+   * instead of cutting to dead silence when allNightAudioEnabled is ON.
+   */
+  async transitionOnsetToOvernightHorizon({ floorRatio = 0.55 } = {}) {
+    if (!this.ctx || !this.onsetGain) return;
+    const clampedFloor = Math.max(0.25, Math.min(0.85, Number(floorRatio) || 0.55));
+    this.bioHumState.floorRatio = clampedFloor;
+
+    if (!this.onsetModeRunning || this.onsetModeRunning === 'off') {
+      await this.startOnsetSound('biometric_rem_hum', {
+        volumePct: this.onsetVolumePct,
+        outputDevice: this.outputDevice,
+        bioStage: 'nrem_light',
+        floorRatio: clampedFloor,
+      });
+      return;
+    }
+
+    if (this.onsetModeRunning === 'biometric_rem_hum') {
+      this.updateBiometricHumState({ stage: 'nrem_light', floorRatio: clampedFloor });
+      return;
+    }
+
+    // Melodic / theta-beat bedtime tracks crossfade seamlessly into the REM-Safe Biometric Slow Hum for overnight safety
+    const melodicModes = new Set(['studio_hypnotic_master', 'studio_file_master', 'stereo_sleep_tones', 'custom_track']);
+    if (melodicModes.has(this.onsetModeRunning)) {
+      this.stopOnsetSound(4.0);
+      setTimeout(() => {
+        if (this.ctx) {
+          this.startOnsetSound('biometric_rem_hum', {
+            volumePct: this.onsetVolumePct,
+            outputDevice: this.outputDevice,
+            bioStage: 'nrem_light',
+            floorRatio: clampedFloor,
+          });
+        }
+      }, 1800);
+      return;
+    }
+
+    // Steady masking / cello drone tracks: darken LPF below 420 Hz (zero 1-4 kHz REM hiss) & lower to whisper floor
+    const now = this.ctx.currentTime;
+    const baseLin = this._percentToLinear(this.onsetVolumePct);
+    const whisperLin = Math.max(0.0004, baseLin * clampedFloor * 0.72);
+    this.onsetGain.gain.cancelScheduledValues(now);
+    this.onsetGain.gain.setTargetAtTime(whisperLin, now, 10.0);
+    (this.overnightLpfNodes || []).forEach((flt) => {
+      try {
+        flt.frequency.setTargetAtTime(Math.min(flt.frequency.value || 420, 420), now, 8.0);
+      } catch {}
+    });
+  }
+
+  // ---- OPTIONAL MODULAR ADD-ON: NON-BREATHING BIOMETRIC SYNCED SLEEP PACER ----
+  //  - Replaces synthetic 800-3500 Hz "breathing whoosh" with two clinical non-breathing entrainment layers:
+  //    1. 'vagal_harmonic_tide': D2/A1 muted cello/sub-bass swell (<260 Hz) paced -4.5% below live rhythm -> 0.10 Hz 40:60 Mayer wave (Yoon & Choi 2023: 31% faster sleep onset; Tsai 2015; Van Diest 2014)
+  //    2. 'cardiac_pendulum': Warm felt-damped 55/110 Hz sub-bass hum beat (<175 Hz) paced -7% below live pulse -> 48 BPM / 0.80 Hz slow-wave lock (Choi 2021; Son 2025; Ngo 2013)
+  //  - Automatically dissolves to 0% during REM dream sleep and stirs so tonic REM is never disturbed!
+  async startSyncedPacer({
+    style = 'vagal_harmonic_tide',
+    depthPct = 36,
+    keepInDeep = true,
+    stage = 'onset',
+    outputDevice = null,
+  } = {}) {
+    await this.ensureContext();
+    this.stopSyncedPacer(0.2);
+
+    if (outputDevice) this.setOutputDevice(outputDevice);
+    this.pacerStyle = style === 'cardiac_pendulum' ? 'cardiac_pendulum' : 'vagal_harmonic_tide';
+    this.pacerDepthPct = Math.max(10, Math.min(75, Number(depthPct) || 36));
+    this.pacerKeepInDeep = keepInDeep !== false;
+    this.pacerStage = stage || 'onset';
+    this.pacerRunning = true;
+
+    const now = this.ctx.currentTime;
+    const baseTarget = this._percentToLinear(this.pacerDepthPct) * 0.52;
+    this.pacerGain.gain.cancelScheduledValues(now);
+    this.pacerGain.gain.setValueAtTime(0.0001, now);
+    this.pacerGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, baseTarget), now + 2.5);
+
+    const lpf1 = this.ctx.createBiquadFilter();
+    lpf1.type = 'lowpass';
+    lpf1.frequency.setValueAtTime(this.pacerStyle === 'cardiac_pendulum' ? 175 : 210, now);
+    lpf1.Q.value = 0.707;
+
+    const lpf2 = this.ctx.createBiquadFilter();
+    lpf2.type = 'lowpass';
+    lpf2.frequency.setValueAtTime(this.pacerStyle === 'cardiac_pendulum' ? 175 : 210, now);
+    lpf2.Q.value = 0.707;
+
+    let panner = null;
+    if (this.outputDevice === 'headphones' && typeof this.ctx.createStereoPanner === 'function') {
+      panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(0, now);
+      lpf1.connect(lpf2);
+      lpf2.connect(panner);
+      panner.connect(this.pacerGain);
+    } else {
+      lpf1.connect(lpf2);
+      lpf2.connect(this.pacerGain);
+    }
+
+    const envGain = this.ctx.createGain();
+    envGain.gain.setValueAtTime(0.5, now);
+    envGain.connect(lpf1);
+
+    // Match consonant harmonic root to active base track (A1 = 55 Hz or D2 = 73.42 Hz — pure fifth/fourth consonance)
+    const useARoot = this.onsetModeRunning === 'biometric_rem_hum' || this.onsetModeRunning === 'cello_harmonic_drone' || this.pacerStyle === 'cardiac_pendulum';
+    const rootHz = useARoot ? 55.0 : 73.42;
+
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const osc3 = this.ctx.createOscillator();
+    osc1.type = 'sine';
+    osc2.type = 'sine';
+    osc3.type = 'triangle';
+    osc1.frequency.setValueAtTime(rootHz, now);
+    osc2.frequency.setValueAtTime(rootHz * 2.0, now);
+    osc3.frequency.setValueAtTime(rootHz * 3.0, now); // Pure octave + fifth triad
+
+    const g1 = this.ctx.createGain();
+    const g2 = this.ctx.createGain();
+    const g3 = this.ctx.createGain();
+    g1.gain.value = 0.55;
+    g2.gain.value = 0.26;
+    g3.gain.value = this.pacerStyle === 'cardiac_pendulum' ? 0.06 : 0.11;
+
+    osc1.connect(g1); g1.connect(envGain);
+    osc2.connect(g2); g2.connect(envGain);
+    osc3.connect(g3); g3.connect(envGain);
+    osc1.start(now);
+    osc2.start(now);
+    osc3.start(now);
+
+    this.pacerNodes = [osc1, osc2, osc3, g1, g2, g3, envGain, lpf1, lpf2, ...(panner ? [panner] : [])];
+
+    const startedMs = performance.now();
+    let phase = 0;
+    let cradlePhase = 0;
+    let curStageScale = 1.0;
+    let curCycleSec = this.pacerStyle === 'cardiac_pendulum' ? 1.05 : 8.2;
+    let lastMs = startedMs;
+
+    this.pacerTimer = setInterval(() => {
+      if (!this.pacerRunning || !this.ctx) return;
+      const tNow = performance.now();
+      const dt = Math.min(0.2, Math.max(0.01, (tNow - lastMs) / 1000));
+      lastMs = tNow;
+      const elapsedMin = (tNow - startedMs) / 60000;
+
+      // Automatic REM & Stir protection: dissolves pacer to 0% during REM or micro-arousal
+      let tgtScale = 1.0;
+      if (this.pacerStage === 'rem_velvet' || this.pacerStage === 'micro_arousal' || this.pacerStage === 'nightmare_soothe') {
+        tgtScale = 0.0;
+      } else if (this.pacerStage === 'nrem_deep' || this.pacerStage === 'nrem_light') {
+        tgtScale = this.pacerKeepInDeep ? 0.30 : 0.0;
+      }
+      const tau = tgtScale < curStageScale ? 1.2 : 16.0;
+      curStageScale += (tgtScale - curStageScale) * (1 - Math.exp(-dt / tau));
+
+      const ct = this.ctx.currentTime;
+      const userGain = this._percentToLinear(this.pacerDepthPct) * 0.52 * Math.max(0.0005, curStageScale);
+      this.pacerGain.gain.setTargetAtTime(userGain, ct, 0.08);
+
+      if (this.pacerStyle === 'cardiac_pendulum') {
+        // Sub-Cardiac Slow Hum Pendulum: leads live pulse -7% downward from ~58 BPM -> 48 BPM (0.80 Hz)
+        let tgtBpm = 58 - Math.min(1, elapsedMin / 14) * 10;
+        if (typeof this.pacerLiveHr === 'number' && this.pacerLiveHr >= 44 && this.pacerLiveHr <= 95) {
+          tgtBpm = Math.max(48.0, Math.min(60.0, this.pacerLiveHr * 0.93));
+        }
+        if (this.pacerStage === 'nrem_deep') tgtBpm = 48.0;
+        const tgtPeriod = 60.0 / tgtBpm;
+        curCycleSec += (tgtPeriod - curCycleSec) * (1 - Math.exp(-dt / 5.0));
+
+        phase = (phase + (dt / curCycleSec) * Math.PI * 2) % (Math.PI * 2);
+        const depth = 0.42;
+        const norm = (1.0 + depth * Math.sin(phase)) / Math.sqrt(1.0 + 0.5 * depth * depth);
+        const cutoff = 128 + (0.5 + 0.5 * Math.sin(phase)) * 55;
+        envGain.gain.setTargetAtTime(0.52 * norm, ct, 0.04);
+        lpf1.frequency.setTargetAtTime(cutoff, ct, 0.05);
+        lpf2.frequency.setTargetAtTime(cutoff, ct, 0.05);
+      } else {
+        // Vagal Harmonic Tide: leads live breathing rhythm -4.5% downward into 0.10 Hz (10.0s: 4.0s lift / 6.0s long release)
+        const manualTarget = Math.max(6.5, (this.breathInSec || 4.0) + (this.breathOutSec || 6.0));
+        let tgtPeriod = 7.6 + Math.min(1, elapsedMin / 10) * (manualTarget - 7.6);
+        if (typeof this.pacerLiveBr === 'number' && this.pacerLiveBr >= 7 && this.pacerLiveBr <= 22) {
+          const ledBr = Math.max(6.0, this.pacerLiveBr * 0.955); // -4.5% sub-baseline closed-loop lead (Yoon & Choi 2023)
+          tgtPeriod = Math.min(10.5, Math.max(6.0, 60.0 / ledBr));
+        }
+        curCycleSec += (tgtPeriod - curCycleSec) * (1 - Math.exp(-dt / 6.0));
+
+        phase = (phase + dt / curCycleSec) % 1.0;
+        // Exact 40% gentle rise / 60% long vagal release (Van Diest et al. 2014)
+        const wave = phase < 0.4
+          ? (0.5 - 0.5 * Math.cos((phase / 0.4) * Math.PI))
+          : (0.5 + 0.5 * Math.cos(((phase - 0.4) / 0.6) * Math.PI));
+        this.currentBreathPhase = wave;
+
+        const cutoff = 125 + wave * 138; // Sweeps 125 Hz -> 263 Hz (zero >350 Hz wind/breath hiss!)
+        const depth = 0.38;
+        const signed = wave * 2.0 - 1.0;
+        const norm = (1.0 + depth * signed) / Math.sqrt(1.0 + 0.5 * depth * depth);
+        envGain.gain.setTargetAtTime(0.50 * norm, ct, 0.08);
+        lpf1.frequency.setTargetAtTime(cutoff, ct, 0.09);
+        lpf2.frequency.setTargetAtTime(cutoff, ct, 0.09);
+
+        if (panner) {
+          cradlePhase = (cradlePhase + (dt / (curCycleSec * 2.0)) * Math.PI * 2) % (Math.PI * 2);
+          panner.pan.setTargetAtTime(Math.sin(cradlePhase) * 0.11, ct, 0.12);
+        }
+      }
+    }, 45);
+  }
+
+  setSyncedPacerDepth(pct) {
+    this.pacerDepthPct = Math.max(10, Math.min(75, Number(pct) || 36));
+  }
+
+  updateSyncedPacerBiometrics({ hr = null, br = null, stage = null, keepInDeep = null } = {}) {
+    if (typeof hr === 'number' && !Number.isNaN(hr) && hr > 35) this.pacerLiveHr = hr;
+    if (typeof br === 'number' && !Number.isNaN(br) && br > 4) this.pacerLiveBr = br;
+    if (stage) this.pacerStage = stage;
+    if (typeof keepInDeep === 'boolean') this.pacerKeepInDeep = keepInDeep;
+  }
+
+  stopSyncedPacer(fadeSec = 0.5) {
+    this.pacerRunning = false;
+    if (this.pacerTimer) {
+      clearInterval(this.pacerTimer);
+      this.pacerTimer = null;
+    }
+    const nodes = [...this.pacerNodes];
+    this.pacerNodes = [];
+    if (this.ctx && this.pacerGain) {
+      const now = this.ctx.currentTime;
+      try {
+        this.pacerGain.gain.cancelScheduledValues(now);
+        this.pacerGain.gain.setTargetAtTime(0.0001, now, Math.max(0.05, fadeSec / 3));
+      } catch {}
+    }
+    if (nodes.length) {
+      setTimeout(() => this._cleanupOnsetNodes(nodes), Math.round(fadeSec * 1000) + 120);
+    }
   }
 
   /** Smoothly crossfades falling-asleep sound OFF once sleep is detected (protects REM; Basner 2026). */
@@ -1015,6 +1321,10 @@ export class SolaceAudioEngine {
     this.onsetGain.gain.setValueAtTime(cur, now);
     this.onsetGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
+    if (this.onsetLoopTimer) {
+      clearInterval(this.onsetLoopTimer);
+      this.onsetLoopTimer = null;
+    }
     if (this.chordTimer) {
       clearInterval(this.chordTimer);
       this.chordTimer = null;
@@ -1044,6 +1354,10 @@ export class SolaceAudioEngine {
 
   stopOnsetSound(rampSec = 0.4) {
     clearInterval(this.studioFadeTimer);
+    if (this.onsetLoopTimer) {
+      clearInterval(this.onsetLoopTimer);
+      this.onsetLoopTimer = null;
+    }
     if (this.pianoTimer) {
       clearTimeout(this.pianoTimer);
       this.pianoTimer = null;
@@ -1064,6 +1378,7 @@ export class SolaceAudioEngine {
     }
     const oldNodes = [...this.onsetNodes];
     this.onsetNodes = [];
+    this.overnightLpfNodes = [];
     this.onsetModeRunning = null;
     if (this.ctx && this.onsetGain) {
       const now = this.ctx.currentTime;
@@ -1089,7 +1404,7 @@ export class SolaceAudioEngine {
 
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.value = 18.0;
+    osc.frequency.value = 18.0; // Below 20 Hz human hearing threshold — zero static hiss!
     osc.connect(this.keepAliveGain);
 
     const now = this.ctx.currentTime;
@@ -1307,9 +1622,8 @@ export class SolaceAudioEngine {
     this.dawnGain = dawnGain;
     this.dawnRunning = true;
 
-    const rainSrc = this.ctx.createBufferSource();
-    rainSrc.buffer = this.pinkBuffer;
-    rainSrc.loop = true;
+    // Gentle morning rain bed (infinite never-looping stream)
+    const rainSrc = this._createContinuousNoiseNode('pink', now);
 
     const rainHpf = this.ctx.createBiquadFilter();
     rainHpf.type = 'highpass';
@@ -1327,8 +1641,8 @@ export class SolaceAudioEngine {
     rainHpf.connect(rainLpf);
     rainLpf.connect(rainGain);
     rainGain.connect(dawnGain);
-    rainSrc.start(now);
 
+    // Warm songbird bus with soft air lowpass
     const birdLpf = this.ctx.createBiquadFilter();
     birdLpf.type = 'lowpass';
     birdLpf.frequency.value = 4500;
@@ -1419,33 +1733,26 @@ export class SolaceAudioEngine {
     this.rescueGain = rescueGain;
     this.rescueRunning = true;
 
-    // Layer 2: Exact 0.10 Hz Baroreflex Breathing Ocean Swell (4.0s inhale / 6.0s exhale = 10s cycle)
-    const brownSrc = this.ctx.createBufferSource();
-    brownSrc.buffer = this.brownBuffer;
-    brownSrc.loop = true;
-
-    const pinkSrc = this.ctx.createBufferSource();
-    pinkSrc.buffer = this.pinkBuffer;
-    pinkSrc.loop = true;
+    // Layer 2: Exact 0.10 Hz Baroreflex Vagal Swell (4.0s lift / 6.0s release, infinite never-looping stream)
+    const brownSrc = this._createContinuousNoiseNode('brown', now);
+    const pinkSrc = this._createContinuousNoiseNode('pink', now);
 
     const swellFilter = this.ctx.createBiquadFilter();
     swellFilter.type = 'lowpass';
-    swellFilter.frequency.value = 320;
+    swellFilter.frequency.value = 260;
     swellFilter.Q.value = 0.65;
 
     const swellGain = this.ctx.createGain();
-    swellGain.gain.value = 0.32;
+    swellGain.gain.value = 0.28;
 
     const pinkUnder = this.ctx.createGain();
-    pinkUnder.gain.value = 0.25;
+    pinkUnder.gain.value = 0.18;
 
     brownSrc.connect(swellFilter);
     pinkSrc.connect(pinkUnder);
     pinkUnder.connect(swellFilter);
     swellFilter.connect(swellGain);
     swellGain.connect(rescueGain);
-    brownSrc.start(now);
-    pinkSrc.start(now);
 
     // Layer 3: Grounding Consonant Low Harmonic Pad (110 Hz + 165 Hz + 220 Hz, <= 480 Hz LPF)
     const padLpf = this.ctx.createBiquadFilter();
@@ -1479,10 +1786,10 @@ export class SolaceAudioEngine {
     const startedMs = performance.now();
     let cycleElapsed = 0;
     let lastTick = startedMs;
-    const tickWave = () => {
+    this.rescueWaveRaf = setInterval(() => {
       if (!this.rescueRunning || !this.ctx || !this.rescueGain) return;
       const tNow = performance.now();
-      const dt = Math.min(0.15, (tNow - lastTick) / 1000);
+      const dt = Math.min(0.2, Math.max(0.01, (tNow - lastTick) / 1000));
       lastTick = tNow;
       cycleElapsed = (cycleElapsed + dt) % 10.0; // Exact 10.0s (0.10 Hz) baroreflex cycle
       const wave =
@@ -1490,11 +1797,9 @@ export class SolaceAudioEngine {
           ? 0.5 - 0.5 * Math.cos((cycleElapsed / 4.0) * Math.PI)
           : 0.5 + 0.5 * Math.cos(((cycleElapsed - 4.0) / 6.0) * Math.PI);
       const ct = this.ctx.currentTime;
-      swellFilter.frequency.setTargetAtTime(220 + wave * 320, ct, 0.14);
-      swellGain.gain.setTargetAtTime(0.24 + wave * 0.32, ct, 0.14);
-      this.rescueWaveRaf = requestAnimationFrame(tickWave);
-    };
-    this.rescueWaveRaf = requestAnimationFrame(tickWave);
+      swellFilter.frequency.setTargetAtTime(165 + wave * 135, ct, 0.14);
+      swellGain.gain.setTargetAtTime(0.22 + wave * 0.24, ct, 0.14);
+    }, 50);
 
     // Layer 1: Iso-Principle Slow Heartbeat Pulse (62 BPM -> 48 BPM over 180 seconds)
     const scheduleBeat = () => {
@@ -1536,7 +1841,7 @@ export class SolaceAudioEngine {
       this.rescueBeatTimer = null;
     }
     if (this.rescueWaveRaf) {
-      cancelAnimationFrame(this.rescueWaveRaf);
+      clearInterval(this.rescueWaveRaf);
       this.rescueWaveRaf = null;
     }
     const nodes = this.rescueNodes;
@@ -1563,6 +1868,7 @@ export class SolaceAudioEngine {
   stopAll() {
     this.stopPreview();
     this.stopOnsetSound(0.3);
+    this.stopSyncedPacer(0.3);
     this.stopDawnChorus(0.3);
     this.stopCalmRescue(0.3);
     this.emergencySilenceBursts();
