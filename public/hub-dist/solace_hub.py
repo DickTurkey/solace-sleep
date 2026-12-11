@@ -1,0 +1,1755 @@
+#!/usr/bin/env python3
+"""
+Solace Bedroom Hub — Zero-App Local Hardware Bridge for Windows PC (Surface Pro) & Mac.
+
+Directly controls all bedroom gear over local Wi-Fi & Bluetooth with ZERO third-party phone apps:
+  1. LIFX Color Bulbs (Native LAN UDP 56700 — Zero-Blue Sunset & Exponential Real-Dawn Sunrise)
+  2. BestCon RM4C Mini Wireless IR Puck (python-broadlink — 15-sec Wi-Fi setup, 1-tap button learning,
+     controls Wall Mini-Split AC, Fireplace Heat-Only button, and future Water-Cooled Bed Pad)
+  3. Coospo HW807 Soft Armband (bleak — automatic Bluetooth Heart Rate, RMSSD calmness & RSA breathing)
+  4. Cloud Sync Bridge to your personal Solace Cloudflare Web App (lets iPhone, Android, Mac & PC
+     control your bedroom from anywhere!)
+"""
+
+import asyncio
+import base64
+import json
+import math
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import webbrowser
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+from aiohttp import web, ClientSession, ClientTimeout
+
+try:
+    import broadlink
+except ImportError:
+    broadlink = None
+
+try:
+    from bleak import BleakClient, BleakScanner
+except ImportError:
+    BleakClient = None
+    BleakScanner = None
+
+try:
+    from kasa import Discover as KasaDiscover, SmartPlug as KasaSmartPlug
+except ImportError:
+    KasaDiscover = None
+    KasaSmartPlug = None
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_FILE = BASE_DIR / "hub_config.json"
+IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
+PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
+SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
+
+HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
+HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
+LIFX_PORT = 56700
+
+
+def _get_local_lan_ip() -> Optional[str]:
+    """Detect active Wi-Fi/LAN IPv4 so Windows Surface Pro broadcasts on real Wi-Fi instead of virtual adapters."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.1.1", 80))
+        ip = s.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    finally:
+        s.close()
+    return None
+
+
+# =============================================================================
+# 1. NATIVE LIFX LAN ENGINE (UDP 56700 — ZERO EXTERNAL LIFX DEPENDENCIES)
+# =============================================================================
+class LifxLanController:
+    """Pure-Python LIFX LAN binary protocol (zero cloud, zero LIFX app needed)."""
+
+    def __init__(self):
+        self.lights: Dict[str, Dict[str, Any]] = {}  # mac_hex -> {ip, mac_bytes, label}
+        self._source_id = 0x534F4C43  # 'SOLC'
+        self._seq = 1
+        self._active_ramp_task: Optional[asyncio.Task] = None
+
+    def _next_seq(self) -> int:
+        self._seq = (self._seq + 1) % 256
+        return self._seq
+
+    def _build_packet(self, msg_type: int, payload: bytes = b"", target: bytes = b"\x00" * 8, tagged: bool = False) -> bytes:
+        size = 36 + len(payload)
+        # Frame: size (H), protocol/addressable/tagged/origin (H), source (I)
+        flags = 1024 | (1 << 12) | ((1 << 13) if tagged else 0)
+        frame = struct.pack("<HHI", size, flags, self._source_id)
+        # Frame Address: target (8s), reserved (6s), flags (B), sequence (B)
+        addr = struct.pack("<8s6sBB", target[:8].ljust(8, b"\x00"), b"\x00" * 6, 0x01, self._next_seq())
+        # Protocol Header: reserved (Q), type (H), reserved (H)
+        proto = struct.pack("<QHH", 0, msg_type, 0)
+        return frame + addr + proto + payload
+
+    def discover_sync(self, timeout: float = 2.0) -> List[Dict[str, Any]]:
+        found: Dict[str, Dict[str, Any]] = {}
+        lan_ip = _get_local_lan_ip() or ""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(0.35)
+        try:
+            try:
+                sock.bind((lan_ip, 0))
+            except Exception:
+                sock.bind(("", 0))
+            pkt = self._build_packet(2, b"", tagged=True)  # GetService (2)
+            sock.sendto(pkt, ("255.255.255.255", LIFX_PORT))
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                try:
+                    data, addr = sock.recvfrom(1024)
+                    if len(data) >= 36:
+                        msg_type = struct.unpack_from("<H", data, 32)[0]
+                        target = data[8:16]
+                        mac_hex = target[:6].hex(":")
+                        if msg_type == 3 and mac_hex not in found:  # StateService (3)
+                            found[mac_hex] = {"ip": addr[0], "mac": mac_hex, "target": target, "label": f"LIFX ({addr[0]})"}
+                            # Request friendly bulb label (GetLabel = 23)
+                            lbl_pkt = self._build_packet(23, b"", target=target, tagged=False)
+                            sock.sendto(lbl_pkt, (addr[0], LIFX_PORT))
+                        elif msg_type == 25 and mac_hex in found and len(data) >= 68:  # StateLabel (25)
+                            raw_lbl = data[36:68].split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+                            if raw_lbl:
+                                found[mac_hex]["label"] = raw_lbl
+                except socket.timeout:
+                    continue
+        finally:
+            sock.close()
+
+        if found:
+            self.lights = found
+        return [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
+
+    def _send_to_all(self, msg_type: int, payload: bytes):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        try:
+            if self.lights:
+                for light in self.lights.values():
+                    pkt = self._build_packet(msg_type, payload, target=light["target"], tagged=False)
+                    sock.sendto(pkt, (light["ip"], LIFX_PORT))
+            else:
+                # Broadcast fallback so bulbs respond even before manual scan
+                pkt = self._build_packet(msg_type, payload, tagged=True)
+                sock.sendto(pkt, ("255.255.255.255", LIFX_PORT))
+        finally:
+            sock.close()
+
+    def set_power(self, on: bool, duration_ms: int = 1200):
+        level = 65535 if on else 0
+        payload = struct.pack("<HI", level, max(0, int(duration_ms)))
+        self._send_to_all(117, payload)  # SetPower (117)
+
+    def set_hsbk(self, hue_deg: float, sat_pct: float, bri_pct: float, kelvin: int = 2500, duration_ms: int = 1500):
+        hue = int((hue_deg % 360.0) / 360.0 * 65535)
+        sat = int(max(0.0, min(100.0, sat_pct)) / 100.0 * 65535)
+        bri = int(max(0.0, min(100.0, bri_pct)) / 100.0 * 65535)
+        kel = max(1500, min(9000, int(kelvin)))
+        # SetColor (102): reserved(B), hue(H), sat(H), bri(H), kelvin(H), duration(I)
+        payload = struct.pack("<BHHHHI", 0, hue, sat, bri, kel, max(0, int(duration_ms)))
+        self._send_to_all(102, payload)
+
+    def cancel_ramp(self):
+        if self._active_ramp_task and not self._active_ramp_task.done():
+            self._active_ramp_task.cancel()
+        self._active_ramp_task = None
+
+    def start_sunset(self, duration_min: float = 25, start_warmth_k: int = 2600, end_zero_blue_red: bool = True):
+        self.cancel_ramp()
+
+        async def _runner():
+            total_sec = max(15.0, float(duration_min) * 60.0)
+            steps = max(8, int(total_sec / 10))
+            step_sec = total_sec / steps
+            step_ms = int(step_sec * 1000)
+
+            # Turn on gently at soft warm candle amber (28% max -> keeps melanopic lux low per Brown 2022 / Pan 2023)
+            self.set_hsbk(28, 38, 28, start_warmth_k, duration_ms=1500)
+            self.set_power(True, duration_ms=1500)
+            await asyncio.sleep(1.6)
+
+            for i in range(1, steps + 1):
+                t = i / steps
+                # Smooth glide: 2600K warm candle -> 1500K ember -> ultra-dim 1% pure zero-blue crimson -> off on sleep
+                if end_zero_blue_red:
+                    if t < 0.5:
+                        u = t / 0.5
+                        hue = 28 - 18 * u
+                        sat = 38 + 62 * u
+                        bri = 28 - 16 * u
+                        kel = int(start_warmth_k - (start_warmth_k - 1500) * u)
+                    else:
+                        u = (t - 0.5) / 0.5
+                        hue = max(0, 10 * (1 - u))
+                        sat = 100
+                        bri = max(1.0, 12 * ((1 - u) ** 1.5))
+                        kel = 1500
+                else:
+                    hue = 28
+                    sat = 38
+                    bri = max(1.0, 28 * ((1 - t) ** 1.5))
+                    kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
+
+                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
+                await asyncio.sleep(step_sec)
+
+        self._active_ramp_task = asyncio.create_task(_runner())
+
+    def start_sunrise(self, duration_min: float = 30, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 6000):
+        self.cancel_ramp()
+
+        async def _runner():
+            total_sec = max(15.0, float(duration_min) * 60.0)
+            steps = max(12, int(total_sec / 10))
+            step_sec = total_sec / steps
+            step_ms = int(step_sec * 1000)
+
+            # Start at barely-visible 1% zero-blue deep crimson ember BEFORE turning power on
+            self.set_hsbk(0, 100, max(1.0, start_pct), 1500, duration_ms=400)
+            await asyncio.sleep(0.45)
+            self.set_power(True, duration_ms=2500)
+
+            for i in range(1, steps + 1):
+                t = i / steps
+                # Human eye perceives brightness logarithmically -> exponential t^2.2 feels like a real sunrise!
+                bri = start_pct + (max_pct - start_pct) * (t ** 2.2)
+
+                if t < 0.25:
+                    # Deep dawn ember red -> fiery orange
+                    u = t / 0.25
+                    hue = 0 + 18 * u
+                    sat = 100
+                    kel = 1500
+                elif t < 0.60:
+                    # Fiery orange -> warm golden sunlight
+                    u = (t - 0.25) / 0.35
+                    hue = 18 + 20 * u
+                    sat = 100 - 65 * u
+                    kel = int(1500 + 1500 * u)
+                else:
+                    # Golden sunlight -> crisp circadian morning daylight
+                    u = (t - 0.60) / 0.40
+                    hue = 38
+                    sat = max(0, 35 * (1 - u))
+                    kel = int(3000 + (end_warmth_k - 3000) * u)
+
+                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
+                await asyncio.sleep(step_sec)
+
+        self._active_ramp_task = asyncio.create_task(_runner())
+
+
+# =============================================================================
+# 2. BESTCON RM4C MINI WIRELESS IR PUCK (ZERO BROADLINK PHONE APP)
+# =============================================================================
+class BestConPuckController:
+    """Supports 1 or 2 BestCon RM4C Mini pucks on home Wi-Fi (Bedroom + optional Downstairs Puck)."""
+
+    def __init__(self):
+        self.device = None
+        self.ip: Optional[str] = None
+        self.pucks: Dict[str, Any] = {}  # ip -> broadlink device
+        self.downstairs_ip: Optional[str] = None
+        self.codes: Dict[str, Dict[str, Any]] = {}
+        self._load_local_codes()
+
+    def _load_local_codes(self):
+        if IR_STORE_FILE.exists():
+            try:
+                self.codes = json.loads(IR_STORE_FILE.read_text("utf-8"))
+            except Exception:
+                self.codes = {}
+
+    def _save_local_codes(self):
+        try:
+            IR_STORE_FILE.write_text(json.dumps(self.codes, indent=2), "utf-8")
+        except Exception:
+            pass
+
+    def discover_sync(self, timeout: int = 4) -> Optional[Dict[str, Any]]:
+        if broadlink is None:
+            return None
+        try:
+            lan_ip = _get_local_lan_ip()
+            try:
+                devices = (
+                    broadlink.discover(timeout=timeout, local_ip_address=lan_ip)
+                    if lan_ip
+                    else broadlink.discover(timeout=timeout)
+                )
+            except TypeError:
+                devices = broadlink.discover(timeout=timeout)
+
+            found_ips: List[str] = []
+            for d in devices or []:
+                if hasattr(d, "enter_learning") and hasattr(d, "send_data"):
+                    try:
+                        d.auth()
+                    except Exception:
+                        continue
+                    ip = d.host[0]
+                    self.pucks[ip] = d
+                    if ip not in found_ips:
+                        found_ips.append(ip)
+
+            # Fallback: try fast direct unicast hello() on previously cached puck IPs
+            if not found_ips and PUCK_IPS_FILE.exists() and hasattr(broadlink, "hello"):
+                try:
+                    cached = json.loads(PUCK_IPS_FILE.read_text("utf-8"))
+                    for cip in cached if isinstance(cached, list) else []:
+                        try:
+                            d = broadlink.hello(cip, timeout=2)
+                            if d and hasattr(d, "send_data"):
+                                d.auth()
+                                self.pucks[cip] = d
+                                found_ips.append(cip)
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
+
+            if found_ips:
+                try:
+                    PUCK_IPS_FILE.write_text(json.dumps(found_ips), "utf-8")
+                except Exception:
+                    pass
+                if not self.ip or self.ip not in self.pucks:
+                    self.ip = found_ips[0]
+                    self.device = self.pucks[self.ip]
+                # Automatically assign a 2nd detected puck as the Downstairs puck!
+                other_ips = [x for x in found_ips if x != self.ip]
+                if other_ips and (not self.downstairs_ip or self.downstairs_ip not in self.pucks):
+                    self.downstairs_ip = other_ips[0]
+                return {
+                    "ip": self.ip,
+                    "downstairsIp": self.downstairs_ip,
+                    "allPucks": found_ips,
+                    "model": str(getattr(self.device, "model", "BestCon RM4C Mini")),
+                }
+        except Exception as exc:
+            print(f"[Puck] Discovery note: {exc}")
+        return None
+
+    def _pick_device_for_slot(self, slot_key: str, device_group: str = ""):
+        is_downstairs = slot_key.startswith("downstairs_") or device_group == "downstairs"
+        if is_downstairs and self.downstairs_ip and self.downstairs_ip in self.pucks:
+            return self.pucks[self.downstairs_ip]
+        return self.device
+
+    def setup_wifi_sync(self, ssid: str, password: str, security_mode: int = 3) -> Dict[str, Any]:
+        if broadlink is None:
+            return {"ok": False, "message": "Install python-broadlink first (run Install_Windows.bat)."}
+        try:
+            broadlink.setup(ssid, password, security_mode)
+            return {"ok": True, "message": "Wi-Fi credentials sent to your BestCon puck!"}
+        except Exception as exc:
+            return {"ok": False, "message": f"Wi-Fi setup failed: {exc}"}
+
+    def learn_button_sync(self, slot_key: str, label: str, device_group: str, timeout_sec: int = 15) -> Dict[str, Any]:
+        if not self.device:
+            self.discover_sync(3)
+        target_dev = self._pick_device_for_slot(slot_key, device_group)
+        if not target_dev:
+            return {"ok": False, "message": "BestCon puck not found on Wi-Fi yet. Run Find Puck first."}
+
+        try:
+            target_dev.enter_learning()
+            deadline = time.time() + timeout_sec
+            while time.time() < deadline:
+                time.sleep(0.35)
+                try:
+                    packet = target_dev.check_data()
+                    if packet:
+                        b64 = base64.b64encode(packet).decode("ascii")
+                        self.codes[slot_key] = {
+                            "slotKey": slot_key,
+                            "label": label,
+                            "deviceGroup": device_group,
+                            "codeB64": b64,
+                        }
+                        self._save_local_codes()
+                        return {"ok": True, "slotKey": slot_key, "codeB64": b64}
+                except Exception:
+                    continue
+            return {"ok": False, "message": "Timed out waiting for remote button press — try again closer to the puck."}
+        except Exception as exc:
+            return {"ok": False, "message": f"Learning error: {exc}"}
+
+    def send_slot_sync(self, slot_key: str) -> Dict[str, Any]:
+        entry = self.codes.get(slot_key)
+        if not entry or not entry.get("codeB64"):
+            return {"ok": False, "message": f"Button '{slot_key}' has not been learned yet."}
+        if not self.device:
+            self.discover_sync(3)
+        target_dev = self._pick_device_for_slot(slot_key, entry.get("deviceGroup", ""))
+        if not target_dev:
+            return {"ok": False, "message": "BestCon puck not found on Wi-Fi."}
+        try:
+            raw = base64.b64decode(entry["codeB64"])
+            target_dev.send_data(raw)
+            return {"ok": True, "slotKey": slot_key}
+        except Exception as exc:
+            return {"ok": False, "message": f"Send error: {exc}"}
+
+
+# =============================================================================
+# 2B. TP-LINK KASA WI-FI SMART PLUG CONTROLLER (CAT HEATED BED IN ANY ROOM!)
+# =============================================================================
+class KasaSmartPlugController:
+    """Local Wi-Fi control for TP-Link Kasa EP10 / HS103 smart plugs (zero cloud fees)."""
+
+    def __init__(self):
+        self.plugs: Dict[str, Dict[str, Any]] = {}  # ip -> {ip, alias, is_on}
+        self.cat_plug_ip: Optional[str] = None
+
+    async def discover(self) -> List[Dict[str, Any]]:
+        if KasaDiscover is None:
+            return []
+        try:
+            found = await KasaDiscover.discover(timeout=3)
+            out = []
+            for ip, dev in found.items():
+                try:
+                    await dev.update()
+                    alias = getattr(dev, "alias", f"Kasa Plug ({ip})")
+                    is_on = bool(getattr(dev, "is_on", False))
+                    self.plugs[ip] = {"ip": ip, "alias": alias, "isOn": is_on}
+                    out.append(self.plugs[ip])
+                    if not self.cat_plug_ip or "cat" in alias.lower() or "kitty" in alias.lower() or "pet" in alias.lower():
+                        self.cat_plug_ip = ip
+                except Exception:
+                    continue
+            return out
+        except Exception as exc:
+            print(f"[Kasa] Discovery note: {exc}")
+            return []
+
+    async def set_cat_pad(self, turn_on: bool, explicit_ip: str = "") -> Dict[str, Any]:
+        if KasaSmartPlug is None:
+            return {"ok": False, "message": "Install python-kasa (re-run Install_Windows.bat) to control Kasa plugs."}
+        target_ip = explicit_ip.strip() or self.cat_plug_ip
+        if not target_ip:
+            await self.discover()
+            target_ip = self.cat_plug_ip
+        if not target_ip:
+            return {"ok": False, "message": "No Kasa smart plug found on home Wi-Fi yet. Plug it in and tap Find Smart Plugs."}
+        try:
+            plug = KasaSmartPlug(target_ip)
+            await plug.update()
+            if turn_on:
+                await plug.turn_on()
+            else:
+                await plug.turn_off()
+            await plug.update()
+            self.cat_plug_ip = target_ip
+            self.plugs[target_ip] = {"ip": target_ip, "alias": getattr(plug, "alias", "Cat Bed Plug"), "isOn": bool(plug.is_on)}
+            return {"ok": True, "ip": target_ip, "isOn": bool(plug.is_on)}
+        except Exception as exc:
+            return {"ok": False, "message": f"Kasa plug error: {exc}"}
+
+
+# =============================================================================
+# 2C. ROKU TV LOCAL WI-FI CONTROL (ECP PORT 8060 + BESTCON IR BACKUP)
+# =============================================================================
+class RokuTvController:
+    """Controls a Roku TV over home Wi-Fi (no cloud) with BestCon IR backup."""
+
+    ALLOWED_ECP_KEYS = {
+        "Info", "Up", "Down", "Left", "Right", "Select", "Back", "Home",
+        "PowerOn", "PowerOff", "Power", "VolumeUp", "VolumeDown", "VolumeMute",
+    }
+    IR_KEY_MAP = {
+        "Info": "tv_options_star",
+        "Up": "tv_up",
+        "Down": "tv_down",
+        "Left": "tv_left",
+        "Right": "tv_right",
+        "Select": "tv_ok",
+        "Back": "tv_back",
+        "Power": "tv_power",
+        "PowerOn": "tv_power",
+        "PowerOff": "tv_power",
+    }
+
+    def __init__(self):
+        self.ip: Optional[str] = None
+        self.name: Optional[str] = None
+        self.last_power_mode: Optional[str] = None
+
+    def discover_sync(self, timeout: float = 2.5) -> List[str]:
+        """Auto-find Roku TVs on home Wi-Fi via standard SSDP discovery."""
+        msg = (
+            "M-SEARCH * HTTP/1.1\r\n"
+            "Host: 239.255.255.250:1900\r\n"
+            'Man: "ssdp:discover"\r\n'
+            "ST: roku:ecp\r\n"
+            "MX: 2\r\n\r\n"
+        ).encode("utf-8")
+        found: List[str] = []
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(0.4)
+        try:
+            sock.sendto(msg, ("239.255.255.250", 1900))
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                try:
+                    data, addr = sock.recvfrom(2048)
+                    text = data.decode("utf-8", errors="ignore")
+                    m = re.search(r"LOCATION:\s*http://([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):8060", text, re.I)
+                    ip = m.group(1) if m else addr[0]
+                    if ip and ip not in found:
+                        found.append(ip)
+                except socket.timeout:
+                    continue
+        except Exception as exc:
+            print(f"[Roku] Discovery note: {exc}")
+        finally:
+            sock.close()
+
+        if found and not self.ip:
+            self.ip = found[0]
+        return found
+
+    async def get_device_info(self, explicit_ip: str = "") -> Dict[str, Any]:
+        ip = explicit_ip.strip() or self.ip
+        if not ip:
+            return {"ok": False, "message": "No Roku TV IP found yet."}
+        try:
+            timeout = ClientTimeout(total=4)
+            async with ClientSession(timeout=timeout) as sess:
+                async with sess.get(f"http://{ip}:8060/query/device-info") as r:
+                    if r.status != 200:
+                        return {"ok": False, "ip": ip, "message": f"Roku TV replied HTTP {r.status}"}
+                    xml_text = await r.text()
+            root = ET.fromstring(xml_text)
+            name = (
+                root.findtext("user-device-name")
+                or root.findtext("friendly-device-name")
+                or root.findtext("model-name")
+                or f"Roku TV ({ip})"
+            )
+            power_mode = (root.findtext("power-mode") or "").strip()
+            self.ip = ip
+            self.name = name
+            self.last_power_mode = power_mode or "Unknown"
+            is_on = power_mode.lower() == "poweron"
+            return {"ok": True, "ip": ip, "name": name, "powerMode": self.last_power_mode, "isOn": is_on}
+        except Exception as exc:
+            return {"ok": False, "ip": ip, "message": f"Could not reach Roku TV at {ip}: {exc}"}
+
+    async def _send_ecp_key(self, ip: str, key: str) -> bool:
+        if key not in self.ALLOWED_ECP_KEYS:
+            return False
+        try:
+            timeout = ClientTimeout(total=3)
+            async with ClientSession(timeout=timeout) as sess:
+                async with sess.post(f"http://{ip}:8060/keypress/{key}") as r:
+                    return r.status in (200, 204)
+        except Exception:
+            return False
+
+    async def _run_macro(
+        self,
+        ip: Optional[str],
+        macro_str: str,
+        delay_ms: int = 600,
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+    ) -> Dict[str, Any]:
+        steps = [s.strip() for s in str(macro_str or "").split(",") if s.strip()]
+        if not steps:
+            return {"ok": False, "message": "No Roku picture menu steps configured."}
+        delay_sec = max(0.2, min(2.5, delay_ms / 1000.0))
+        sent = 0
+        for step in steps:
+            low = step.lower()
+            if low.startswith("wait"):
+                sec = float(re.sub(r"[^0-9.]", "", low) or "1")
+                await asyncio.sleep(max(0.3, min(10.0, sec)))
+                continue
+            # Match allowed Roku key case-insensitively
+            canonical = next((k for k in self.ALLOWED_ECP_KEYS if k.lower() == low), None)
+            if not canonical:
+                continue
+            ok = False
+            if ip:
+                ok = await self._send_ecp_key(ip, canonical)
+            elif ir_puck and loop:
+                slot = self.IR_KEY_MAP.get(canonical)
+                if slot and slot in ir_puck.codes:
+                    res = await loop.run_in_executor(None, ir_puck.send_slot_sync, slot)
+                    ok = bool(res.get("ok"))
+            if ok:
+                sent += 1
+            await asyncio.sleep(delay_sec)
+        return {"ok": sent > 0, "stepsSent": sent, "mode": "wifi" if ip else "ir"}
+
+    async def _resolve_ip(self, explicit_ip: str, loop) -> Optional[str]:
+        ip = explicit_ip.strip() or self.ip
+        if not ip and loop:
+            found = await loop.run_in_executor(None, self.discover_sync, 2.0)
+            if found:
+                ip = found[0]
+        return ip
+
+    async def set_night_mode(
+        self,
+        explicit_ip: str = "",
+        macro_str: str = "Info,Down,Select,Down,Right,Back",
+        delay_ms: int = 600,
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        ip = await self._resolve_ip(explicit_ip, loop)
+        if ip:
+            info = await self.get_device_info(ip)
+            if info.get("ok") and not force and info.get("powerMode") and not info.get("isOn"):
+                return {"ok": True, "skipped": True, "message": f"{info.get('name', 'Roku TV')} is currently off — skipped night picture mode."}
+            res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
+            return {**res, "ip": ip, "name": self.name}
+        if ir_puck and "tv_options_star" in ir_puck.codes:
+            return await self._run_macro(None, macro_str, delay_ms, ir_puck, loop)
+        return {"ok": False, "message": "Roku TV not found on home Wi-Fi yet. Enable 'Control by mobile apps' on your Roku TV and tap Find Roku TV."}
+
+    async def power_off(
+        self,
+        explicit_ip: str = "",
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+        used_night_mode: bool = False,
+    ) -> Dict[str, Any]:
+        ip = await self._resolve_ip(explicit_ip, loop)
+        if ip:
+            info = await self.get_device_info(ip)
+            if info.get("ok") and info.get("powerMode") and not info.get("isOn"):
+                return {"ok": True, "alreadyOff": True, "message": f"{info.get('name', 'Roku TV')} is already off."}
+            ok = await self._send_ecp_key(ip, "PowerOff")
+            self.last_power_mode = "DisplayOff" if ok else self.last_power_mode
+            return {"ok": ok, "ip": ip, "mode": "wifi"}
+        if ir_puck and loop and used_night_mode and "tv_power" in ir_puck.codes:
+            return await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
+        return {"ok": False, "message": "Roku TV not connected over Wi-Fi (and no IR backup button paired)."}
+
+    async def morning_restore_normal(
+        self,
+        explicit_ip: str = "",
+        macro_str: str = "Info,Down,Select,Down,Left,Back",
+        delay_ms: int = 600,
+        wake_wait_sec: float = 6.0,
+        ir_puck: Optional[BestConPuckController] = None,
+        loop=None,
+    ) -> Dict[str, Any]:
+        ip = await self._resolve_ip(explicit_ip, loop)
+        if ip:
+            info = await self.get_device_info(ip)
+            was_on = bool(info.get("isOn"))
+            if not was_on:
+                await self._send_ecp_key(ip, "PowerOn")
+                await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
+            macro_res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
+            await asyncio.sleep(1.5)
+            await self._send_ecp_key(ip, "PowerOff")
+            self.last_power_mode = "DisplayOff"
+            return {"ok": macro_res.get("ok", True), "ip": ip, "mode": "wifi", "restoredAndTurnedOff": True}
+        if ir_puck and loop and "tv_power" in ir_puck.codes and "tv_options_star" in ir_puck.codes:
+            await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
+            await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
+            macro_res = await self._run_macro(None, macro_str, delay_ms, ir_puck, loop)
+            await asyncio.sleep(1.5)
+            await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
+            return {"ok": macro_res.get("ok", True), "mode": "ir", "restoredAndTurnedOff": True}
+        return {"ok": False, "message": "Roku TV not found on Wi-Fi yet. Tap Find Roku TV in Bedroom Hub."}
+
+
+# =============================================================================
+# 2D. MORNING PANDORA AUTO-PLAY ON BLUETOOTH BOSE SPEAKER
+# =============================================================================
+class PandoraMorningLauncher:
+    """Opens your saved Pandora station in your logged-in browser so it plays straight to your Bose speaker."""
+
+    def __init__(self):
+        self.last_url: Optional[str] = None
+        self.last_launched_at: Optional[float] = None
+        self.active: bool = False
+
+    def normalize_url(self, raw_url: str) -> Optional[str]:
+        url = str(raw_url or "").strip()
+        if not url:
+            return "https://www.pandora.com"
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme in ("http", "https") and (host == "pandora.com" or host.endswith(".pandora.com")):
+            return url.replace("http://", "https://", 1)
+        return None
+
+    def play_station(self, raw_url: str = "") -> Dict[str, Any]:
+        safe_url = self.normalize_url(raw_url)
+        if not safe_url:
+            return {"ok": False, "message": "Please paste a valid pandora.com station link (e.g. https://www.pandora.com/station/play/...)."}
+        try:
+            opened = webbrowser.open(safe_url, new=2)
+            self.last_url = safe_url
+            self.last_launched_at = time.time()
+            self.active = True
+            return {"ok": bool(opened), "url": safe_url}
+        except Exception as exc:
+            return {"ok": False, "message": f"Could not open Pandora in your browser: {exc}"}
+
+
+# =============================================================================
+# 2E. PC SPEAKER VOLUME & MEDIA PLAYBACK REMOTE (CONTROLLABLE FROM MOBILE!)
+# =============================================================================
+class PcAudioMediaController:
+    """Controls the bedside Windows PC (Surface Pro) or Mac master speaker volume and media keys."""
+
+    WIN_VK = {
+        "mute": 0xAD,
+        "vol_down": 0xAE,
+        "vol_up": 0xAF,
+        "next": 0xB0,
+        "prev": 0xB1,
+        "stop": 0xB2,
+        "play_pause": 0xB3,
+    }
+
+    def __init__(self):
+        self.volume_pct: int = 55
+        self.muted: bool = False
+
+    def _win_press_vk(self, vk_code: int, times: int = 1):
+        import ctypes
+        user32 = ctypes.windll.user32
+        for _ in range(max(1, times)):
+            user32.keybd_event(vk_code, 0, 0, 0)
+            user32.keybd_event(vk_code, 0, 2, 0)
+            time.sleep(0.025)
+
+    def _win_ps_volume(self, set_pct: Optional[int] = None, set_mute: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+        """Exact Windows Core Audio IAudioEndpointVolume via built-in PowerShell (zero extra installs)."""
+        action_lines = []
+        if set_pct is not None:
+            scalar = max(0.0, min(1.0, float(set_pct) / 100.0))
+            action_lines.append(f"[AudioCtrl]::SetVol({scalar:.3f}f)")
+            action_lines.append("[AudioCtrl]::SetMute($false)")
+        if set_mute is not None:
+            action_lines.append(f"[AudioCtrl]::SetMute(${'true' if set_mute else 'false'})")
+        ps_script = r"""
+$code = @"
+using System;
+using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr pNotify);
+    int UnregisterControlChangeNotify(IntPtr pNotify);
+    int GetChannelCount(out int pnChannelCount);
+    int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
+    int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+    int GetMasterVolumeLevel(out float pfLevelDB);
+    int GetMasterVolumeLevelScalar(out float pfLevel);
+    int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
+    int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
+    int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+    int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+    int GetMute(out bool pbMute);
+}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolume aev); }
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int NotImpl1(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject {}
+public class AudioCtrl {
+    static IAudioEndpointVolume GetAev() {
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice dev; enumerator.GetDefaultAudioEndpoint(0, 1, out dev);
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        IAudioEndpointVolume aev; dev.Activate(ref iid, 23, IntPtr.Zero, out aev);
+        return aev;
+    }
+    public static float GetVol() { float v; GetAev().GetMasterVolumeLevelScalar(out v); return v; }
+    public static void SetVol(float v) { GetAev().SetMasterVolumeLevelScalar(v, Guid.Empty); }
+    public static bool GetMute() { bool m; GetAev().GetMute(out m); return m; }
+    public static void SetMute(bool m) { GetAev().SetMute(m, Guid.Empty); }
+}
+"@
+Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+""" + "\n".join(action_lines) + "\n" + r'Write-Output ("VOL=" + [math]::Round([AudioCtrl]::GetVol() * 100) + ";MUTE=" + [AudioCtrl]::GetMute())'
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                capture_output=True, text=True, timeout=6,
+            )
+            out = (proc.stdout or "").strip()
+            m_v = re.search(r"VOL=(\d+)", out)
+            m_m = re.search(r"MUTE=(True|False)", out, re.I)
+            if m_v:
+                self.volume_pct = max(0, min(100, int(m_v.group(1))))
+            if m_m:
+                self.muted = m_m.group(1).lower() == "true"
+            if m_v:
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+        except Exception:
+            pass
+        return None
+
+    def get_volume_sync(self) -> Dict[str, Any]:
+        if sys.platform == "darwin":
+            try:
+                out = subprocess.check_output(
+                    ["osascript", "-e", "output volume of (get volume settings) & \",\" & output muted of (get volume settings)"],
+                    text=True, timeout=3,
+                ).strip()
+                parts = [p.strip() for p in out.split(",")]
+                if parts and parts[0].isdigit():
+                    self.volume_pct = int(parts[0])
+                if len(parts) > 1:
+                    self.muted = parts[1].lower() == "true"
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+            except Exception:
+                pass
+        elif sys.platform.startswith("win"):
+            res = self._win_ps_volume()
+            if res:
+                return res
+        return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+
+    def set_volume_sync(self, pct: int) -> Dict[str, Any]:
+        target = max(0, min(100, int(pct)))
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["osascript", "-e", f"set volume output volume {target}"], check=False, timeout=3)
+                subprocess.run(["osascript", "-e", "set volume output muted false"], check=False, timeout=3)
+                self.volume_pct = target
+                self.muted = False
+                return {"ok": True, "volumePct": self.volume_pct, "muted": False}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        if sys.platform.startswith("win"):
+            res = self._win_ps_volume(set_pct=target)
+            if res:
+                return res
+            # Clean fallback via Windows system volume keys (each tap = 2%)
+            try:
+                self._win_press_vk(self.WIN_VK["vol_down"], 50)
+                steps = int(round(target / 2.0))
+                if steps > 0:
+                    self._win_press_vk(self.WIN_VK["vol_up"], steps)
+                self.volume_pct = target
+                self.muted = False
+                return {"ok": True, "volumePct": self.volume_pct, "muted": False}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        self.volume_pct = target
+        return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+
+    def step_volume_sync(self, delta: int) -> Dict[str, Any]:
+        self.get_volume_sync()
+        return self.set_volume_sync(self.volume_pct + int(delta))
+
+    def toggle_mute_sync(self) -> Dict[str, Any]:
+        next_mute = not self.muted
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["osascript", "-e", f"set volume output muted {'true' if next_mute else 'false'}"], check=False, timeout=3)
+                self.muted = next_mute
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        if sys.platform.startswith("win"):
+            res = self._win_ps_volume(set_mute=next_mute)
+            if res:
+                return res
+            try:
+                self._win_press_vk(self.WIN_VK["mute"], 1)
+                self.muted = next_mute
+                return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        self.muted = next_mute
+        return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
+
+    def media_command_sync(self, action: str) -> Dict[str, Any]:
+        if sys.platform.startswith("win"):
+            vk = self.WIN_VK.get(action)
+            if not vk:
+                return {"ok": False, "message": f"Unsupported media action: {action}"}
+            try:
+                self._win_press_vk(vk, 1)
+                return {"ok": True, "action": action}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        if sys.platform == "darwin":
+            # Best-effort Chrome/Safari Pandora tab spacebar/next or Apple Music control
+            try:
+                if action == "stop":
+                    subprocess.run(["osascript", "-e", "set volume output muted true"], check=False, timeout=3)
+                    self.muted = True
+                elif action in ("play_pause", "next"):
+                    js_cmd = (
+                        "document.querySelector('[data-qa=\"play_button\"],[data-qa=\"pause_button\"],.PlayButton')?.click()"
+                        if action == "play_pause"
+                        else "document.querySelector('[data-qa=\"skip_button\"],.SkipButton')?.click()"
+                    )
+                    apple = (
+                        'tell application "Google Chrome"\n'
+                        '  repeat with w in windows\n'
+                        '    repeat with t in tabs of w\n'
+                        '      if URL of t contains "pandora.com" then\n'
+                        f'        execute t javascript "{js_cmd}"\n'
+                        '      end if\n'
+                        '    end repeat\n'
+                        '  end repeat\n'
+                        'end tell'
+                    )
+                    subprocess.run(["osascript", "-e", apple], check=False, timeout=4)
+                return {"ok": True, "action": action}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
+        return {"ok": True, "action": action}
+
+
+# =============================================================================
+# 2F. 24/7 PC CENTRAL HUB CLOCK SCHEDULER (INCLUDING 7:20 AM MASTER ALL-OFF!)
+# =============================================================================
+class HubClockScheduler:
+    """Runs daily ON/OFF schedules and Master All-Off right on the always-on bedside PC."""
+
+    def __init__(self, hub: "SolaceBedroomHub"):
+        self.hub = hub
+        self._fired_keys: set = set()
+        self.last_action: Optional[str] = None
+
+    @staticmethod
+    def _day_matches(days_mode: str, weekday_idx: int) -> bool:
+        # Python weekday(): 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        if days_mode == "weekdays":
+            return weekday_idx < 5
+        if days_mode == "weekends":
+            return weekday_idx >= 5
+        return True
+
+    @staticmethod
+    def _fmt_12h(hhmm: str) -> str:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+        if not m:
+            return hhmm
+        h, mi = int(m.group(1)), int(m.group(2))
+        ampm = "PM" if h >= 12 else "AM"
+        h12 = 12 if h % 12 == 0 else h % 12
+        return f"{h12}:{mi:02d} {ampm}"
+
+    def get_next_summary(self, settings: Dict[str, Any]) -> str:
+        s = settings or {}
+        if s.get("masterAllOffEnabled", True):
+            t = s.get("masterAllOffTime", "07:20")
+            return f"Master All-Off armed for {self._fmt_12h(t)}"
+        return "Master All-Off paused"
+
+    async def tick_once(self):
+        s = self.hub.settings or {}
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        hhmm = now.strftime("%H:%M")
+        wday = now.weekday()
+
+        # Trim old dates so set stays tiny forever
+        if len(self._fired_keys) > 200:
+            self._fired_keys = {k for k in self._fired_keys if k.startswith(today)}
+
+        # 1. Master Daily All-Off Shutoff (default: 07:20 AM!)
+        if s.get("masterAllOffEnabled", True):
+            master_time = str(s.get("masterAllOffTime", "07:20")).strip()
+            master_days = str(s.get("masterAllOffDays", "all"))
+            fire_key = f"{today}:master_all_off:{master_time}"
+            if master_time == hhmm and self._day_matches(master_days, wday) and fire_key not in self._fired_keys:
+                self._fired_keys.add(fire_key)
+                self.last_action = f"Master All-Off fired at {self._fmt_12h(hhmm)}"
+                print(f"[Scheduler] {self.last_action}")
+                await self.hub.execute_command("master_all_off", {"targets": s.get("masterAllOffTargets") or {}})
+
+        # 2. Individual Device Schedules (turn ON / turn OFF at exact clock times!)
+        schedules = s.get("deviceSchedules") or {}
+        for dev_key, cfg in schedules.items():
+            if not isinstance(cfg, dict) or not cfg.get("enabled"):
+                continue
+            if not self._day_matches(str(cfg.get("days", "all")), wday):
+                continue
+
+            on_time = str(cfg.get("onTime", "")).strip()
+            off_time = str(cfg.get("offTime", "")).strip()
+
+            if on_time and on_time == hhmm:
+                fk = f"{today}:{dev_key}:on:{on_time}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    await self._run_device_event(dev_key, True, s)
+
+            if off_time and off_time == hhmm:
+                fk = f"{today}:{dev_key}:off:{off_time}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    await self._run_device_event(dev_key, False, s)
+
+    async def _run_device_event(self, dev_key: str, turn_on: bool, s: Dict[str, Any]):
+        label = f"{dev_key} {'ON' if turn_on else 'OFF'} @ {datetime.now().strftime('%H:%M')}"
+        self.last_action = f"Scheduled {label}"
+        print(f"[Scheduler] {self.last_action}")
+
+        if dev_key == "light":
+            if turn_on:
+                await self.hub.execute_command("sunset_start", {
+                    "durationMin": s.get("sunsetDurationMin", 25),
+                    "startWarmthK": s.get("sunsetStartWarmthK", 2600),
+                    "endZeroBlueRed": s.get("sunsetEndZeroBlueRed", True),
+                })
+            else:
+                await self.hub.execute_command("light_off", {})
+        elif dev_key == "heat":
+            if turn_on:
+                await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
+            else:
+                await self.hub.execute_command("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
+        elif dev_key == "ac":
+            if turn_on:
+                cmd = "ac_winter_hold" if s.get("acSeasonMode", "winter_heat_hold") == "winter_heat_hold" else "ac_sleep_cool"
+                await self.hub.execute_command(cmd, {"displayOff": s.get("acDisplayLightOff", True)})
+            else:
+                await self.hub.execute_command("ac_off", {})
+        elif dev_key == "downstairs":
+            await self.hub.execute_command("downstairs_heat_on" if turn_on else "downstairs_heat_off", {})
+        elif dev_key == "catPad":
+            await self.hub.execute_command("cat_pad_on" if turn_on else "cat_pad_off", {"plugIp": s.get("catPadPlugIp", "")})
+        elif dev_key == "bedPad":
+            if turn_on:
+                await self.hub.execute_command("bed_pad_precool", {})
+            else:
+                await self.hub.execute_command("bed_pad_off", {})
+        elif dev_key == "tv":
+            if turn_on:
+                await self.hub.execute_command("tv_night_mode_on", {
+                    "ip": s.get("rokuTvIp", ""),
+                    "macro": s.get("rokuTvNightMacro", "Info,Down,Select,Down,Right,Back"),
+                    "delayMs": s.get("rokuTvStepDelayMs", 600),
+                })
+            else:
+                await self.hub.execute_command("tv_power_off", {"ip": s.get("rokuTvIp", "")})
+        elif dev_key == "pandora":
+            if turn_on:
+                await self.hub.execute_command("pandora_play", {"stationUrl": s.get("pandoraStationUrl", "")})
+            else:
+                await self.hub.execute_command("pandora_stop", {})
+
+    async def run_forever(self):
+        while True:
+            try:
+                await self.tick_once()
+            except Exception as exc:
+                print(f"[Scheduler] Tick note: {exc}")
+            await asyncio.sleep(10.0)
+
+
+# =============================================================================
+# 3. COOSPO HW807 ARMBAND AUTO-MONITOR (BLEAK)
+# =============================================================================
+class CoospoArmbandMonitor:
+    def __init__(self):
+        self.connected = False
+        self.present = False
+        self.device_name: Optional[str] = None
+        self.hr: Optional[int] = None
+        self.rmssd: Optional[int] = None
+        self.br: Optional[float] = None
+        self.movement: float = 0.0
+        self._last_hr: Optional[int] = None
+        self._rr_buf: List[tuple] = []
+
+    def _parse_hr(self, _sender: int, data: bytearray):
+        if len(data) < 2:
+            return
+        flags = data[0]
+        is_16 = (flags & 0x01) != 0
+        contact_detected = (flags & 0x02) != 0
+        contact_supported = (flags & 0x04) != 0
+        has_energy = (flags & 0x08) != 0
+        has_rr = (flags & 0x10) != 0
+        idx = 1
+        hr = struct.unpack_from("<H", data, idx)[0] if is_16 else data[idx]
+        idx += 2 if is_16 else 1
+        if has_energy:
+            idx += 2
+        now = time.time()
+        if has_rr:
+            while idx + 1 < len(data):
+                rr_raw = struct.unpack_from("<H", data, idx)[0]
+                idx += 2
+                rr_ms = (rr_raw / 1024.0) * 1000.0
+                if 320 <= rr_ms <= 1900:
+                    self._rr_buf.append((now, rr_ms))
+            cutoff = now - 60.0
+            self._rr_buf = [x for x in self._rr_buf if x[0] >= cutoff]
+
+        if self._last_hr is not None:
+            self.movement = min(100.0, abs(hr - self._last_hr) * 5.0)
+        self._last_hr = hr
+        self.hr = int(hr)
+        self.present = contact_detected if contact_supported else (hr > 28)
+        self.rmssd = self._calc_rmssd()
+        self.br = self._calc_rsa_br()
+
+    def _calc_rmssd(self) -> Optional[int]:
+        if len(self._rr_buf) < 8:
+            return None
+        vals = [x[1] for x in self._rr_buf[-30:]]
+        diffs = [vals[i] - vals[i - 1] for i in range(1, len(vals)) if abs(vals[i] - vals[i - 1]) < 280]
+        if len(diffs) < 4:
+            return None
+        return int(round(math.sqrt(sum(d * d for d in diffs) / len(diffs))))
+
+    def _calc_rsa_br(self) -> Optional[float]:
+        if len(self._rr_buf) < 18:
+            return None
+        smooth = []
+        for i in range(1, len(self._rr_buf) - 1):
+            t = self._rr_buf[i][0]
+            v = (self._rr_buf[i - 1][1] + self._rr_buf[i][1] + self._rr_buf[i + 1][1]) / 3.0
+            smooth.append((t, v))
+        mean = sum(x[1] for x in smooth) / len(smooth)
+        peaks = []
+        for i in range(1, len(smooth) - 1):
+            if smooth[i][1] < smooth[i - 1][1] and smooth[i][1] <= smooth[i + 1][1] and smooth[i][1] < mean - 6:
+                if not peaks or smooth[i][0] - peaks[-1] >= 2.2:
+                    peaks.append(smooth[i][0])
+        if len(peaks) >= 3:
+            span_min = (peaks[-1] - peaks[0]) / 60.0
+            if span_min > 0.18:
+                est = (len(peaks) - 1) / span_min
+                if 6.0 <= est <= 24.0:
+                    return round(est, 1)
+        return None
+
+    async def run_forever(self):
+        if BleakScanner is None or BleakClient is None:
+            print("[Armband] bleak not installed — direct browser Bluetooth still available.")
+            return
+        while True:
+            try:
+                target = None
+                try:
+                    adv_map = await BleakScanner.discover(timeout=5.0, return_adv=True)
+                    for dev, adv in adv_map.values():
+                        uuids = [str(u).lower() for u in (getattr(adv, "service_uuids", None) or [])]
+                        nm = ((dev.name or "") + " " + (getattr(adv, "local_name", None) or "")).lower()
+                        if HR_SERVICE_UUID in uuids or any(k in nm for k in ("coospo", "hw807", "hw706", "hw9")):
+                            target = dev
+                            break
+                except TypeError:
+                    devices = await BleakScanner.discover(timeout=5.0, service_uuids=[HR_SERVICE_UUID])
+                    target = devices[0] if devices else None
+
+                if not target:
+                    await asyncio.sleep(6.0)
+                    continue
+
+                self.device_name = target.name or "Coospo Armband"
+                print(f"[Armband] Connecting to {self.device_name}...")
+                async with BleakClient(target) as client:
+                    self.connected = True
+                    await client.start_notify(HR_CHAR_UUID, self._parse_hr)
+                    print(f"[Armband] Live stream active from {self.device_name}!")
+                    while client.is_connected:
+                        await asyncio.sleep(2.0)
+            except Exception as exc:
+                print(f"[Armband] Standby ({exc})")
+            finally:
+                self.connected = False
+                self.present = False
+                await asyncio.sleep(5.0)
+
+
+# =============================================================================
+# 4. SOLACE HUB SERVER + CLOUDFLARE CLOUD SYNC BRIDGE
+# =============================================================================
+class SolaceBedroomHub:
+    def __init__(self):
+        self.config = self._load_config()
+        self.lifx = LifxLanController()
+        self.puck = BestConPuckController()
+        self.kasa = KasaSmartPlugController()
+        self.roku = RokuTvController()
+        self.pandora = PandoraMorningLauncher()
+        self.audio_ctrl = PcAudioMediaController()
+        self.armband = CoospoArmbandMonitor()
+        self.settings: Dict[str, Any] = self._load_cached_settings()
+        self.settings_updated_at: Optional[str] = None
+        self.scheduler = HubClockScheduler(self)
+        self._ui_event_seq: int = 0
+        self.last_ui_event: Optional[Dict[str, Any]] = None
+        self._cloud_sync_task: Optional[asyncio.Task] = None
+
+    def _load_cached_settings(self) -> Dict[str, Any]:
+        if SETTINGS_CACHE_FILE.exists():
+            try:
+                return json.loads(SETTINGS_CACHE_FILE.read_text("utf-8"))
+            except Exception:
+                pass
+        return {
+            "masterAllOffEnabled": True,
+            "masterAllOffTime": "07:20",
+            "masterAllOffDays": "all",
+            "masterAllOffTargets": {
+                "heat": True, "ac": True, "downstairs": True, "bedPad": True,
+                "catPad": True, "light": True, "tv": True, "music": True,
+            },
+        }
+
+    def _save_cached_settings(self, settings: Dict[str, Any]):
+        self.settings = settings
+        try:
+            SETTINGS_CACHE_FILE.write_text(json.dumps(settings, indent=2), "utf-8")
+        except Exception:
+            pass
+
+    def _emit_pc_ui_event(self, action: str, payload: Dict[str, Any]):
+        self._ui_event_seq += 1
+        self.last_ui_event = {
+            "seq": self._ui_event_seq,
+            "action": action,
+            "payload": payload,
+            "ts": time.time(),
+        }
+
+    def _load_config(self) -> Dict[str, Any]:
+        cfg = {
+            "port": int(os.environ.get("SOLACE_HUB_PORT", "8765")),
+            "cloud_url": os.environ.get("SOLACE_CLOUD_URL", "").rstrip("/"),
+            "hub_token": os.environ.get("SOLACE_HUB_TOKEN", ""),
+        }
+        if CONFIG_FILE.exists():
+            try:
+                file_cfg = json.loads(CONFIG_FILE.read_text("utf-8"))
+                cfg.update({k: v for k, v in file_cfg.items() if v})
+                cfg["cloud_url"] = str(cfg.get("cloud_url", "")).rstrip("/")
+            except Exception:
+                pass
+        return cfg
+
+    def get_status_dict(self) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "cloudPaired": bool(self.config.get("cloud_url") and self.config.get("hub_token")),
+            "lifxCount": len(self.lifx.lights),
+            "lifxLabels": [v["label"] for v in self.lifx.lights.values()],
+            "puckConnected": self.puck.device is not None,
+            "puckIp": self.puck.ip,
+            "downstairsPuckIp": self.puck.downstairs_ip,
+            "puckCount": len(self.puck.pucks),
+            "kasaPlugs": list(self.kasa.plugs.values()),
+            "catPlugIp": self.kasa.cat_plug_ip,
+            "rokuTvIp": self.roku.ip,
+            "rokuTvName": self.roku.name,
+            "rokuTvPowerMode": self.roku.last_power_mode,
+            "learnedSlots": list(self.puck.codes.keys()),
+            "armbandConnected": self.armband.connected,
+            "armbandPresent": self.armband.present,
+            "armbandName": self.armband.device_name,
+            "hr": self.armband.hr,
+            "rmssd": self.armband.rmssd,
+            "br": self.armband.br,
+            "movement": self.armband.movement,
+            "pcVolumePct": self.audio_ctrl.volume_pct,
+            "pcMuted": self.audio_ctrl.muted,
+            "pandoraActive": self.pandora.active,
+            "pandoraUrl": self.pandora.last_url,
+            "schedulerLocalTime": datetime.now().strftime("%H:%M"),
+            "lastScheduledAction": self.scheduler.last_action,
+            "nextScheduledSummary": self.scheduler.get_next_summary(self.settings),
+            "settingsUpdatedAt": self.settings_updated_at,
+            "lastUiEvent": self.last_ui_event,
+        }
+
+    async def execute_command(self, command_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        print(f"[Hub] Executing: {command_type} {payload}")
+
+        # --- LIFX Lighting ---
+        if command_type == "discover_lights":
+            lights = await loop.run_in_executor(None, self.lifx.discover_sync, 2.2)
+            return {"ok": True, "lights": lights}
+
+        if command_type == "sunset_start":
+            self.lifx.start_sunset(
+                duration_min=payload.get("durationMin", 25),
+                start_warmth_k=payload.get("startWarmthK", 2600),
+                end_zero_blue_red=payload.get("endZeroBlueRed", True),
+            )
+            return {"ok": True}
+
+        if command_type == "sunrise_start":
+            self.lifx.start_sunrise(
+                duration_min=payload.get("durationMin", 30),
+                start_pct=payload.get("startPct", 1),
+                max_pct=payload.get("maxPct", 85),
+                end_warmth_k=payload.get("endWarmthK", 6000),
+            )
+            return {"ok": True}
+
+        if command_type == "light_zero_blue":
+            # Ultra-dim 8% zero-blue deep red (Pan 2023 PMC10484593: bright red raises alertness; dim red spares melatonin)
+            self.lifx.cancel_ramp()
+            self.lifx.set_hsbk(0, 100, 8, 1500, duration_ms=1200)
+            self.lifx.set_power(True, duration_ms=1200)
+            return {"ok": True}
+
+        if command_type == "light_off":
+            self.lifx.cancel_ramp()
+            self.lifx.set_power(False, duration_ms=2000)
+            return {"ok": True}
+
+        # --- BestCon IR Puck Setup & Learning ---
+        if command_type == "discover_puck":
+            puck = await loop.run_in_executor(None, self.puck.discover_sync, 4)
+            return {"ok": puck is not None, "puck": puck}
+
+        if command_type == "setup_puck_wifi":
+            return await loop.run_in_executor(
+                None,
+                self.puck.setup_wifi_sync,
+                payload.get("ssid", ""),
+                payload.get("password", ""),
+            )
+
+        if command_type == "learn_ir":
+            res = await loop.run_in_executor(
+                None,
+                self.puck.learn_button_sync,
+                payload.get("slotKey", ""),
+                payload.get("label", ""),
+                payload.get("deviceGroup", "other"),
+            )
+            if res.get("ok"):
+                asyncio.create_task(self._upload_ir_code_to_cloud(payload, res["codeB64"]))
+            return res
+
+        if command_type == "send_ir":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, payload.get("slotKey", ""))
+
+        # --- Compound Overnight Room Actions (Wall AC, Fireplace Heat, Water Bed Pad) ---
+        if command_type in ("ac_sleep_cool", "ac_winter_hold"):
+            r1 = await loop.run_in_executor(None, self.puck.send_slot_sync, command_type)
+            if payload.get("displayOff"):
+                await asyncio.sleep(1.2)
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
+            return r1
+
+        if command_type == "ac_step_up":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_step_up")
+
+        if command_type == "ac_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+
+        if command_type == "preheat_start":
+            source = payload.get("source", "fireplace_only")
+            results = []
+            if source in ("fireplace_only", "both_boost"):
+                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on"))
+                await asyncio.sleep(0.8)
+            if source in ("ac_heat_only", "both_boost"):
+                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on"))
+            return {"ok": any(r.get("ok") for r in results), "results": results}
+
+        if command_type == "ac_heat_boost_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+
+        if command_type == "preheat_off":
+            source = payload.get("source", "fireplace_only")
+            results = []
+            if source in ("fireplace_only", "both_boost"):
+                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off"))
+                await asyncio.sleep(0.8)
+            if source in ("ac_heat_only", "both_boost"):
+                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off"))
+            return {"ok": any(r.get("ok") for r in results), "results": results}
+
+        if command_type == "cold_rescue_heat":
+            # Automatic armband-triggered heat pulse when sleeper shows cold stress!
+            pulse_min = max(3, min(30, int(payload.get("pulseMin", 12))))
+            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
+            if not res.get("ok"):
+                res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on")
+
+            async def _auto_off_rescue():
+                await asyncio.sleep(pulse_min * 60)
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+
+            asyncio.create_task(_auto_off_rescue())
+            return {"ok": res.get("ok", False), "pulseMin": pulse_min}
+
+        if command_type == "cold_rescue_heat_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+
+        if command_type == "bed_pad_precool":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_high")
+
+        if command_type == "bed_pad_night_level":
+            lvl = payload.get("level", "medium")
+            slot = f"bed_pad_{lvl}" if lvl in ("low", "medium", "high") else "bed_pad_medium"
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, slot)
+
+        if command_type == "bed_pad_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_off")
+
+        # --- Downstairs Morning Coffee Pre-Heat (2nd BestCon Puck!) ---
+        if command_type == "downstairs_heat_on":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_on")
+
+        if command_type == "downstairs_heat_off":
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_off")
+
+        # --- Cat Heated Bed (TP-Link Kasa Wi-Fi Smart Plug in Cat's Room!) ---
+        if command_type == "discover_plugs":
+            plugs = await self.kasa.discover()
+            return {"ok": True, "plugs": plugs, "catPlugIp": self.kasa.cat_plug_ip}
+
+        if command_type == "cat_pad_on":
+            return await self.kasa.set_cat_pad(True, str(payload.get("plugIp", "")))
+
+        if command_type == "cat_pad_off":
+            return await self.kasa.set_cat_pad(False, str(payload.get("plugIp", "")))
+
+        # --- Roku TV Bedtime Warm / No-Blue Mode + Sleep Auto-Off + Morning Restore ---
+        if command_type == "discover_roku":
+            explicit = str(payload.get("ip", "")).strip()
+            if explicit:
+                info = await self.roku.get_device_info(explicit)
+                return {"ok": bool(info.get("ok")), "roku": info}
+            ips = await loop.run_in_executor(None, self.roku.discover_sync, 2.5)
+            if ips:
+                info = await self.roku.get_device_info(ips[0])
+                return {"ok": True, "roku": info, "ips": ips}
+            return {"ok": False, "ips": [], "message": "No Roku TV answered on home Wi-Fi yet. Check Settings -> System -> Advanced -> Control by mobile apps -> Enabled."}
+
+        if command_type == "tv_night_mode_on":
+            return await self.roku.set_night_mode(
+                explicit_ip=str(payload.get("ip", "")),
+                macro_str=str(payload.get("macro", "Info,Down,Select,Down,Right,Back")),
+                delay_ms=int(payload.get("delayMs", 600)),
+                ir_puck=self.puck,
+                loop=loop,
+                force=bool(payload.get("force", False)),
+            )
+
+        if command_type == "tv_power_off":
+            return await self.roku.power_off(
+                explicit_ip=str(payload.get("ip", "")),
+                ir_puck=self.puck,
+                loop=loop,
+                used_night_mode=bool(payload.get("usedNightMode", False)),
+            )
+
+        if command_type == "tv_morning_restore":
+            return await self.roku.morning_restore_normal(
+                explicit_ip=str(payload.get("ip", "")),
+                macro_str=str(payload.get("macro", "Info,Down,Select,Down,Left,Back")),
+                delay_ms=int(payload.get("delayMs", 600)),
+                wake_wait_sec=float(payload.get("wakeWaitSec", 6.0)),
+                ir_puck=self.puck,
+                loop=loop,
+            )
+
+        # --- Morning Up-and-Moving Pandora Auto-Play & Mobile Music Remote ---
+        if command_type == "pandora_play":
+            url = str(payload.get("stationUrl", "") or self.settings.get("pandoraStationUrl", ""))
+            if payload.get("volumePct") is not None:
+                await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, int(payload["volumePct"]))
+            self._emit_pc_ui_event("stop_sleep_audio", {"reason": "Starting Pandora"})
+            return self.pandora.play_station(url)
+
+        if command_type == "pandora_stop":
+            self.pandora.active = False
+            self._emit_pc_ui_event("stop_sleep_audio", {"reason": "Stopped from mobile / schedule"})
+            return await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "stop")
+
+        if command_type == "volume_set":
+            pct = int(payload.get("volumePct", 55))
+            return await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, pct)
+
+        if command_type == "volume_step":
+            delta = int(payload.get("delta", 5))
+            return await loop.run_in_executor(None, self.audio_ctrl.step_volume_sync, delta)
+
+        if command_type == "volume_mute_toggle":
+            return await loop.run_in_executor(None, self.audio_ctrl.toggle_mute_sync)
+
+        if command_type in ("media_play_pause", "media_next", "media_prev", "media_stop"):
+            act = command_type.replace("media_", "")
+            if act == "stop":
+                self.pandora.active = False
+            return await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, act)
+
+        # --- Remote PC Sleep Session & Sleep Audio Forwarding (Mobile -> Bedside PC Browser!) ---
+        if command_type in ("pc_start_sleep", "pc_stop_sleep", "pc_stop_audio", "pc_preview_audio"):
+            self._emit_pc_ui_event(command_type, payload)
+            return {"ok": True, "forwarded": command_type}
+
+        # --- Master Daily All-Off Shutoff (7:20 AM or Manual 1-Tap Turn Everything Off!) ---
+        if command_type == "master_all_off":
+            raw_targets = payload.get("targets") or self.settings.get("masterAllOffTargets") or {}
+            t = {
+                "heat": raw_targets.get("heat", True),
+                "ac": raw_targets.get("ac", True),
+                "downstairs": raw_targets.get("downstairs", True),
+                "bedPad": raw_targets.get("bedPad", True),
+                "catPad": raw_targets.get("catPad", True),
+                "light": raw_targets.get("light", True),
+                "tv": raw_targets.get("tv", True),
+                "music": raw_targets.get("music", True),
+            }
+            done = []
+            if t["heat"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                await asyncio.sleep(0.4)
+                done.append("heat")
+            if t["ac"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+                await asyncio.sleep(0.4)
+                done.append("ac")
+            if t["downstairs"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_off")
+                await asyncio.sleep(0.4)
+                done.append("downstairs")
+            if t["bedPad"]:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_off")
+                done.append("bedPad")
+            if t["catPad"]:
+                await self.kasa.set_cat_pad(False, str(self.settings.get("catPadPlugIp", "")))
+                done.append("catPad")
+            if t["light"]:
+                self.lifx.cancel_ramp()
+                self.lifx.set_power(False, duration_ms=1200)
+                done.append("light")
+            if t["tv"]:
+                await self.roku.power_off(
+                    explicit_ip=str(self.settings.get("rokuTvIp", "")),
+                    ir_puck=self.puck,
+                    loop=loop,
+                    used_night_mode=False,
+                )
+                done.append("tv")
+            if t["music"]:
+                self.pandora.active = False
+                self._emit_pc_ui_event("pc_stop_sleep", {"reason": "Master All-Off"})
+                await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "stop")
+                done.append("music")
+            return {"ok": True, "turnedOff": done, "message": f"Master All-Off completed ({len(done)} systems shut off)."}
+
+        return {"ok": False, "message": f"Unknown command: {command_type}"}
+
+    async def _upload_ir_code_to_cloud(self, payload: Dict[str, Any], code_b64: str):
+        cloud_url = self.config.get("cloud_url")
+        token = self.config.get("hub_token")
+        if not cloud_url or not token:
+            return
+        try:
+            async with ClientSession() as sess:
+                await sess.post(
+                    f"{cloud_url}/api/ir-codes",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={
+                        "slotKey": payload.get("slotKey"),
+                        "label": payload.get("label"),
+                        "deviceGroup": payload.get("deviceGroup", "other"),
+                        "codeB64": code_b64,
+                    },
+                    timeout=10,
+                )
+        except Exception as exc:
+            print(f"[Cloud] IR sync skipped: {exc}")
+
+    def pair_cloud(self, cloud_url: str, hub_token: str) -> Dict[str, Any]:
+        clean_url = str(cloud_url or "").strip().rstrip("/")
+        clean_tok = str(hub_token or "").strip()
+        if not clean_url.startswith(("http://", "https://")) or not clean_tok.startswith("solace_hub_"):
+            return {"ok": False, "message": "Invalid Cloud URL or Pairing Key."}
+        self.config["cloud_url"] = clean_url
+        self.config["hub_token"] = clean_tok
+        try:
+            CONFIG_FILE.write_text(
+                json.dumps({"port": int(self.config.get("port", 8765)), "cloud_url": clean_url, "hub_token": clean_tok}, indent=2),
+                "utf-8",
+            )
+        except Exception as exc:
+            print(f"[Cloud] Could not write hub_config.json: {exc}")
+        if self._cloud_sync_task is None or self._cloud_sync_task.done():
+            self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
+        print(f"[Cloud] Auto-paired to {clean_url}!")
+        return {"ok": True, "cloudPaired": True, "cloudUrl": clean_url}
+
+    async def cloud_sync_loop(self):
+        cloud_url = self.config.get("cloud_url")
+        token = self.config.get("hub_token")
+        if not cloud_url or not token:
+            print("[Cloud] Standing by in Local Mode — sign into Solace in your browser to auto-pair Cloud Sync!")
+            return
+
+        print(f"[Cloud] Syncing with {cloud_url} every 2 seconds for instant mobile remote control...")
+
+        # Initial pull of any IR codes already saved in Cloudflare D1
+        try:
+            headers = {"Authorization": f"Bearer {token}"}
+            async with ClientSession() as sess:
+                async with sess.get(f"{cloud_url}/api/ir-codes", headers=headers, timeout=10) as r:
+                    if r.status == 200:
+                        data = await r.json()
+                        for c in data.get("codes", []):
+                            self.puck.codes[c["slot_key"]] = {
+                                "slotKey": c["slot_key"],
+                                "label": c["label"],
+                                "deviceGroup": c["device_group"],
+                                "codeB64": c["code_b64"],
+                            }
+                        self.puck._save_local_codes()
+        except Exception:
+            pass
+
+        while True:
+            cloud_url = self.config.get("cloud_url")
+            token = self.config.get("hub_token")
+            if not cloud_url or not token:
+                await asyncio.sleep(3.0)
+                continue
+            headers = {"Authorization": f"Bearer {token}"}
+            try:
+                async with ClientSession() as sess:
+                    async with sess.post(
+                        f"{cloud_url}/api/hub/heartbeat",
+                        headers=headers,
+                        json={"status": self.get_status_dict()},
+                        timeout=12,
+                    ) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            if data.get("settings"):
+                                self._save_cached_settings(data["settings"])
+                            if data.get("settingsUpdatedAt"):
+                                self.settings_updated_at = data["settingsUpdatedAt"]
+                            for cmd in data.get("commands", []):
+                                result = await self.execute_command(cmd["commandType"], cmd.get("payload") or {})
+                                await sess.post(
+                                    f"{cloud_url}/api/hub/command/{cmd['id']}/complete",
+                                    headers=headers,
+                                    json={"ok": result.get("ok", True), "result": result},
+                                    timeout=10,
+                                )
+            except Exception as exc:
+                print(f"[Cloud] Heartbeat retry ({exc})")
+            await asyncio.sleep(2.0)
+
+    def build_http_app(self) -> web.Application:
+        @web.middleware
+        async def cors_middleware(request: web.Request, handler):
+            if request.method == "OPTIONS":
+                resp = web.Response(status=204)
+            else:
+                resp = await handler(request)
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, Access-Control-Request-Private-Network"
+            resp.headers["Access-Control-Allow-Private-Network"] = "true"
+            return resp
+
+        app = web.Application(middlewares=[cors_middleware])
+
+        async def handle_status(_req):
+            return web.json_response(self.get_status_dict())
+
+        async def handle_pair(req):
+            body = await req.json()
+            res = self.pair_cloud(body.get("cloudUrl", ""), body.get("hubToken", ""))
+            return web.json_response(res)
+
+        async def handle_settings(req):
+            body = await req.json()
+            self._save_cached_settings(body.get("settings", body))
+            return web.json_response({"ok": True})
+
+        async def handle_command(req):
+            body = await req.json()
+            res = await self.execute_command(body.get("commandType", ""), body.get("payload") or {})
+            return web.json_response(res)
+
+        async def handle_ir_codes(_req):
+            return web.json_response({"codes": list(self.puck.codes.values())})
+
+        app.router.add_get("/status", handle_status)
+        app.router.add_post("/pair", handle_pair)
+        app.router.add_post("/settings", handle_settings)
+        app.router.add_post("/command", handle_command)
+        app.router.add_get("/ir-codes", handle_ir_codes)
+        return app
+
+    async def start(self):
+        loop = asyncio.get_running_loop()
+        print("==================================================")
+        print("  SOLACE BEDROOM HUB — Running Locally on Port", self.config["port"])
+        print("==================================================")
+        # Initial quick LAN discovery
+        lights = await loop.run_in_executor(None, self.lifx.discover_sync, 1.8)
+        puck = await loop.run_in_executor(None, self.puck.discover_sync, 2)
+        plugs = await self.kasa.discover()
+        roku_ips = await loop.run_in_executor(None, self.roku.discover_sync, 1.8)
+        if roku_ips:
+            await self.roku.get_device_info(roku_ips[0])
+        puck_str = f"Ready ({len(self.puck.pucks)} found: {puck['ip']}{', downstairs ' + puck['downstairsIp'] if puck.get('downstairsIp') else ''})" if puck else "Standby"
+        roku_str = f"{self.roku.name} ({self.roku.ip})" if self.roku.ip else "Standby"
+        await loop.run_in_executor(None, self.audio_ctrl.get_volume_sync)
+        print(f"[Startup] LIFX bulbs: {len(lights)} | BestCon Pucks: {puck_str} | Kasa Plugs: {len(plugs)} | Roku TV: {roku_str} | PC Vol: {self.audio_ctrl.volume_pct}% | {self.scheduler.get_next_summary(self.settings)}")
+
+        asyncio.create_task(self.armband.run_forever())
+        self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
+        asyncio.create_task(self.scheduler.run_forever())
+
+        runner = web.AppRunner(self.build_http_app())
+        await runner.setup()
+        port = int(self.config["port"])
+        site_v4 = web.TCPSite(runner, "127.0.0.1", port)
+        await site_v4.start()
+        try:
+            site_v6 = web.TCPSite(runner, "::1", port)
+            await site_v6.start()
+        except Exception:
+            pass
+        print(f"[Ready] Open Solace in your browser — Local Hub active at http://localhost:{port}")
+        while True:
+            await asyncio.sleep(3600)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(SolaceBedroomHub().start())
+    except KeyboardInterrupt:
+        print("\nSolace Bedroom Hub stopped cleanly.")
