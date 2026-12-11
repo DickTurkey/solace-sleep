@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js';
+import { AdaptiveSleepCoach } from './adaptive-coach.js';
 import { SolaceAudioEngine } from './audio-engine.js';
 import { BleArmbandManager } from './ble-armband.js';
 import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js';
@@ -206,27 +207,35 @@ class SolaceApp {
 
     $('btnSimStir').addEventListener('click', () => {
       this.simulator.triggerStir(4);
-      this._toast('Simulated toss & turn — watch pink noise pause instantly!');
+      this._toast('Simulated toss and turn: watch pink noise pause immediately.');
     });
 
     $('btnSimJumpHeat').addEventListener('click', () => {
-      const targetMin = Math.max(210, Math.round(this.sleepEngine.targetNightHours * 60 - this.settings.heatLeadTimeMin - 3));
+      const leadMax = Math.max(this.settings.heatLeadTimeMin || 40, this.settings.sunriseDurationMin || 45);
+      const targetMin = Math.max(210, Math.round(this.sleepEngine.targetNightHours * 60 - leadMax - 3));
       this.simulator.jumpToMinute(targetMin);
       this.sleepEngine.simElapsedSec = targetMin * 60;
-      this._toast('Jumped right before pre-wake room heating & sunrise!');
+      this._toast('Jumped right before pre-wake room heating and ultra-slow dawn sunrise.');
     });
 
     // Bedtime & Wake Window pickers
     ['inpBedtime', 'inpWakeStart', 'inpWakeEnd'].forEach((id) => {
       $(id).addEventListener('change', () => {
         this.settings.bedtime = $('inpBedtime').value || '22:30';
-        this.settings.wakeWindowStart = $('inpWakeStart').value || '06:15';
+        this.settings.wakeWindowStart = $('inpWakeStart').value || '06:30';
         this.settings.wakeWindowEnd = $('inpWakeEnd').value || '06:45';
         this._renderNightTimeline();
         this._renderPreHeatBanner();
         this._scheduleSave();
       });
     });
+
+    // Smart Self-Learning Sleep Optimizer controls
+    this._bindSwitch('chkAutoAdaptEnabled', 'autoAdaptEnabled', () => this._renderAdaptiveCoachUI());
+    $('btnFeelGroggy').addEventListener('click', () => this._handleMorningCheckIn('groggy'));
+    $('btnFeelGood').addEventListener('click', () => this._handleMorningCheckIn('good'));
+    $('btnFeelGreat').addEventListener('click', () => this._handleMorningCheckIn('great'));
+    $('btnUndoAdapt').addEventListener('click', () => this._handleUndoAdapt());
 
     // Quick Bedroom Controls (work across both Tonight, Schedules, and Room tabs)
     document.querySelectorAll('[data-quick]').forEach((btn) => {
@@ -257,7 +266,7 @@ class SolaceApp {
       this._scheduleSave();
       const res = await this.api.sendHubCommand('volume_step', { delta: -5 }, this.settings.localHubUrl);
       if (typeof res.volumePct === 'number') this._renderPcVolumeUI(res.volumePct, !!res.muted);
-      this._toast(res.via === 'offline' ? 'Preview mode — connect Bedroom Hub to adjust PC speaker.' : `Speaker volume down (${res.volumePct ?? next}%)`);
+      this._toast(res.via === 'offline' ? 'Preview mode: connect Bedroom Hub to adjust PC speaker.' : `Speaker volume down (${res.volumePct ?? next}%)`);
     });
 
     $('btnVolUp').addEventListener('click', async () => {
@@ -267,10 +276,53 @@ class SolaceApp {
       this._scheduleSave();
       const res = await this.api.sendHubCommand('volume_step', { delta: 5 }, this.settings.localHubUrl);
       if (typeof res.volumePct === 'number') this._renderPcVolumeUI(res.volumePct, !!res.muted);
-      this._toast(res.via === 'offline' ? 'Preview mode — connect Bedroom Hub to adjust PC speaker.' : `Speaker volume up (${res.volumePct ?? next}%)`);
+      this._toast(res.via === 'offline' ? 'Preview mode: connect Bedroom Hub to adjust PC speaker.' : `Speaker volume up (${res.volumePct ?? next}%)`);
     });
 
     $('btnJumpSchedules').addEventListener('click', () => this.switchView('schedules'));
+  }
+
+  _handleMorningCheckIn(feeling) {
+    const res = AdaptiveSleepCoach.applyMorningFeeling(feeling, this.settings);
+    this.sleepEngine.updateSettings(this.settings);
+    this._applySettingsToUI();
+    this._scheduleSave();
+    this._toast(res.message);
+  }
+
+  _handleUndoAdapt() {
+    const res = AdaptiveSleepCoach.undoLast(this.settings);
+    if (res.restored) {
+      this.sleepEngine.updateSettings(this.settings);
+      this._applySettingsToUI();
+      this._scheduleSave();
+    }
+    this._toast(res.message);
+  }
+
+  _renderAdaptiveCoachUI() {
+    const learner = this.settings.adaptiveLearner || {};
+    const nights = Number(learner.nightsAnalyzed) || 0;
+    $('badgeAdaptiveNights').textContent = `${nights} night${nights === 1 ? '' : 's'} learned`;
+    $('btnUndoAdapt').style.display = learner.lastUndoSnapshot ? 'inline-flex' : 'none';
+
+    const box = $('adaptiveCoachNotes');
+    const notes = Array.isArray(learner.historyNotes) ? learner.historyNotes : [];
+    if (!notes.length) {
+      box.textContent =
+        this.settings.autoAdaptEnabled === false
+          ? 'Smart Sleep Optimizer is currently paused. Turn the switch above back on anytime you want automatic fine-tuning.'
+          : 'Smart Sleep Optimizer is armed for tonight. After each real night (or morning check-in above), Solace refines your volume, sound, slow-wave rhythm, sunrise, and morning warmth automatically.';
+      return;
+    }
+    box.innerHTML = '';
+    notes.slice(0, 4).forEach((item) => {
+      const row = document.createElement('div');
+      row.style.marginBottom = '4px';
+      const label = item.dateLabel ? `[${item.dateLabel}] ` : '';
+      row.textContent = `${label}${item.text || ''}`;
+      box.appendChild(row);
+    });
   }
 
   async _startSleepSession(simulated = false) {
@@ -310,10 +362,10 @@ class SolaceApp {
     if (simulated) {
       const spd = Number($('simSpeedSelect').value) || 60;
       this.simulator.start(spd);
-      this._toast(`Fast Sleep Preview started (${spd}× speed) — listen to the sunset & audio!`);
+      this._toast(`Fast Sleep Preview started (${spd}x speed): listen to the wind-down and audio.`);
     } else {
       this._requestWakeLock();
-      this._toast('Sleep Sanctuary active — goodnight!');
+      this._toast('Sleep Sanctuary active. Goodnight.');
     }
   }
 
@@ -331,25 +383,21 @@ class SolaceApp {
     $('orbPhaseLabel').textContent = 'Ready for Bed';
     $('orbSub').textContent = "Tap Begin Tonight's Sleep";
     $('oledStatus').textContent = 'Ready for Bed';
+    $('valStage').textContent = 'Standby';
     this._updateGreetingAndClock();
 
     if (record && record.summary.totalDurationMin >= 1) {
-      this._toast('Sleep session saved to your Morning Report.');
+      this._toast('Sleep session saved to your Morning Report (zero heart-rate data stored).');
     }
   }
 
   _handleBiometricReading(reading) {
-    if (reading.hr !== null && reading.hr !== undefined) {
-      $('valHr').textContent = Math.round(reading.hr);
-    }
+    const meta = PHASE_META[this.sleepEngine.phase] || PHASE_META.IDLE;
+    $('valStage').textContent = meta.shortStage || 'Standby';
     if (reading.br !== null && reading.br !== undefined) {
       $('valBr').textContent = reading.br.toFixed(1);
     }
-    if (reading.rmssd !== null && reading.rmssd !== undefined) {
-      $('valRmssd').textContent = reading.rmssd;
-    }
-
-    const meta = PHASE_META[this.sleepEngine.phase] || PHASE_META.IDLE;
+    $('valSteadiness').textContent = Math.round(this.sleepEngine.currentSteadiness || 88);
     const waveVal = typeof reading.wave === 'number' ? reading.wave : Math.sin(Date.now() / 1200) * 0.4;
     this.waveChart.push(waveVal, meta.color);
 
@@ -378,6 +426,7 @@ class SolaceApp {
     $('orbPhaseLabel').textContent = meta.label;
     $('orbSub').textContent = meta.badge;
     $('oledStatus').textContent = meta.label;
+    $('valStage').textContent = meta.shortStage || 'Standby';
 
     if (next === PHASES.PAUSED_STIR || next === PHASES.SUNRISE_WAKE || next === PHASES.IDLE) {
       this.audio.emergencySilenceBursts();
@@ -480,14 +529,17 @@ class SolaceApp {
         wakeWaitSec: 6.0,
       };
     } else if (action === 'pandora_play') {
+      this.sleepEngine.cancelPendingPandoraTimer();
       this.audio.stopAll();
       payload = {
         stationUrl: this.settings.pandoraStationUrl || 'https://www.pandora.com',
         volumePct: this.settings.pcSpeakerVolumePct ?? 55,
       };
     } else if (action === 'pandora_stop') {
+      this.sleepEngine.cancelPendingPandoraTimer();
       this.audio.stopAll();
     } else if (action === 'master_all_off') {
+      this.sleepEngine.cancelPendingPandoraTimer();
       this.audio.stopAll();
       payload = { targets: this.settings.masterAllOffTargets || {} };
     }
@@ -506,12 +558,13 @@ class SolaceApp {
       window.open(url, '_blank', 'noopener');
       this._toast('Opened your Pandora station!');
     } else {
-      this._toast('Preview mode — start your Bedroom Hub on Surface Pro/Mac to control live gear.');
+      this._toast('Preview mode: start your Bedroom Hub on Surface Pro or Mac to control live gear.');
     }
   }
 
   _updateLiveMetrics(m) {
     $('valDeep').textContent = m.deepMinutes;
+    $('valSteadiness').textContent = Math.round(m.steadiness ?? 88);
     $('badgeBurstCounter').textContent = `${m.burstCount} bursts`;
 
     const hrs = Math.floor(m.elapsedSec / 3600);
@@ -519,7 +572,7 @@ class SolaceApp {
     const label = hrs > 0 ? `${hrs}h ${String(mins).padStart(2, '0')}m` : `${mins}m`;
     $('orbClock').textContent = label;
     if (this.sleepEngine.simulatedMode) {
-      $('simElapsedText').textContent = `${label} into night • ${m.safetyPauses} safety pauses`;
+      $('simElapsedText').textContent = `${label} into night • ${m.safetyPauses} stir pauses`;
     }
   }
 
@@ -537,6 +590,16 @@ class SolaceApp {
   async _onSessionComplete(record) {
     this.sessions = await this.api.saveSession(record);
     this.selectedSessionId = record.id;
+
+    const learned = AdaptiveSleepCoach.analyzeAndAdapt(record.summary, this.settings);
+    if (learned) {
+      this._applySettingsToUI();
+      await this.api.saveSettings(this.settings);
+      if (learned.changed) {
+        this._toast('Smart Sleep Optimizer learned from tonight and fine-tuned your next sleep.');
+      }
+    }
+
     this._renderSessionList();
     this._renderSelectedSession();
   }
@@ -582,13 +645,13 @@ class SolaceApp {
         const info = await this.audio.loadCustomAudioFile(file);
         const mins = Math.floor(info.durationSec / 60);
         const secs = String(info.durationSec % 60).padStart(2, '0');
-        $('customTrackStatus').textContent = `Loaded: ${info.name} (${mins}:${secs}) — ready to play & auto-fade off on sleep!`;
-        $('customTrackDesc').textContent = `Loaded "${info.name}" — plays gently at bedtime and fades off automatically once asleep.`;
+        $('customTrackStatus').textContent = `Loaded: ${info.name} (${mins}:${secs}), ready to play and auto-fade off on sleep.`;
+        $('customTrackDesc').textContent = `Loaded "${info.name}": plays gently at bedtime and fades off automatically once asleep.`;
         this.settings.onsetSoundMode = 'custom_track';
         this._selectChoiceCard('onsetModeGrid', 'data-onset', 'custom_track');
         this._toast(`Loaded "${info.name}"`);
       } catch {
-        this._toast('Could not read that audio file — try WAV, M4A, or MP3.');
+        this._toast('Could not read that audio file. Try WAV, M4A, or MP3.');
       }
     });
 
@@ -626,10 +689,11 @@ class SolaceApp {
 
     this._bindSwitch('chkDeepPink', 'deepPinkEnabled');
     this._bindRange('rngBurstVol', 'valBurstVol', 'burstVolumePct', (v) => `${v}%`, (v) => this.audio.setBurstVolume(v));
+    this._bindRange('rngFixedRateHz', 'valFixedRateHz', 'fixedRateHz', (v) => `${Number(v).toFixed(2)} Hz`);
     this._bindRange('rngActiveWin', 'valActiveWin', 'activeWindowHours', (v) => `${Number(v).toFixed(1)} hrs`);
     this._bindRange('rngKeepAlive', 'valKeepAlive', 'keepAliveLevel', (v) => `Level ${v}`, (v) => this.audio.setKeepAliveLevel(v));
     this._bindRange('rngStableMin', 'valStableMin', 'stableMinutesRequired', (v) => `${v} min`);
-    this._bindRange('rngHrJump', 'valHrJump', 'hrJumpStopBpm', (v) => `+${v} bpm`);
+    this._bindRange('rngHrJump', 'valHrJump', 'hrJumpStopBpm', (v) => `Level ${v}`);
     this._bindRange('rngCooldown', 'valCooldown', 'cooldownSec', (v) => `${v} s`);
   }
 
@@ -660,10 +724,11 @@ class SolaceApp {
   _bindRoomControls() {
     this._bindSwitch('chkLightEnabled', 'lightEnabled', () => this._renderNightTimeline());
     this._bindRange('rngSunsetMin', 'valSunsetMin', 'sunsetDurationMin', (v) => `${v} min`, () => this._renderNightTimeline());
+    this._bindSwitch('chkSunsetByBedtime', 'sunsetFinishByBedtime', () => this._renderNightTimeline());
     this._bindSwitch('chkZeroBlue', 'sunsetEndZeroBlueRed');
     this._bindSwitch('chkSunsetAutoOff', 'sunsetAutoOffOnSleep');
     this._bindRange('rngSunriseMin', 'valSunriseMin', 'sunriseDurationMin', (v) => `${v} min`, () => this._renderNightTimeline());
-    this._bindRange('rngSunriseMax', 'valSunriseMax', 'sunriseMaxPct', (v) => `${v}%`);
+    this._bindRange('rngSunriseMax', 'valSunriseMax', 'sunriseMaxPct', (v) => `${v}%`, () => this._renderNightTimeline());
     this._bindSwitch('chkSmartWake', 'smartLightSleepWake');
     this._bindSwitch('chkWakeChime', 'wakeChimeEnabled');
 
@@ -754,6 +819,13 @@ class SolaceApp {
       this.sleepEngine.updateSettings(this.settings);
       this._scheduleSave();
     });
+    this._bindRange(
+      'rngPandoraDelay',
+      'valPandoraDelay',
+      'pandoraDelayAfterWakeMin',
+      (v) => (Number(v) === 0 ? 'Immediate' : `${v} min`),
+      () => this._renderNightTimeline()
+    );
     this._bindSwitch('chkPandoraOnMoving', 'pandoraTriggerOnMoving');
     this._bindSwitch('chkPandoraOnBandOff', 'pandoraTriggerOnBandOff');
   }
@@ -894,7 +966,7 @@ class SolaceApp {
 
     const extra = hubStatus?.lastScheduledAction ? ` • Last run: ${hubStatus.lastScheduledAction}` : '';
     if (enabled) {
-      $('tonightAllOffLabel').innerHTML = `Daily Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}) — shuts off ${names.join(', ') || 'selected devices'}.`;
+      $('tonightAllOffLabel').innerHTML = `Daily Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}): shuts off ${names.join(', ') || 'selected devices'}.`;
       $('schedulerLiveNote').innerHTML = `Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}) on your bedside PC Central Hub${extra}.`;
     } else {
       $('tonightAllOffLabel').innerHTML = 'Daily Master All-Off is currently <strong>paused</strong>.';
@@ -1138,7 +1210,7 @@ class SolaceApp {
       parts.push(st.lifxCount ? `${st.lifxCount} LIFX bulb(s)` : 'LIFX standby');
       parts.push(st.puckConnected ? `BestCon Puck ready` : 'Puck standby');
       if (st.rokuTvIp) parts.push(`${st.rokuTvName || 'Roku TV'} ready`);
-      parts.push(st.armbandConnected ? `Armband ${st.hr || '--'} bpm` : 'Armband standby');
+      parts.push(st.armbandConnected ? 'Armband Ready' : 'Armband standby');
       $('hubHardwareSummary').textContent = `Connected hardware: ${parts.join(' • ')}`;
 
       if (st.lifxLabels && st.lifxLabels.length) {
@@ -1195,16 +1267,16 @@ class SolaceApp {
         }
       }
 
-      // Feed live armband vitals streamed by Bedroom Hub (lets iPhone watch Surface Pro's armband!)
-      if (st.armbandConnected && typeof st.hr === 'number' && !this.ble.connected && !this.simulator.running) {
+      // Feed live armband sleep signals streamed by Bedroom Hub (zero BPM displayed or saved)
+      if (st.armbandConnected && (typeof st.hr === 'number' || typeof st.br === 'number') && !this.ble.connected && !this.simulator.running) {
         this.hubArmbandLive = true;
         const present = st.armbandPresent !== false;
         $('dotArmband').className = 'status-dot' + (present ? ' online' : ' warm');
-        $('txtArmband').textContent = present ? `Armband (${st.hr} bpm)` : 'Armband Off Arm';
+        $('txtArmband').textContent = present ? 'Armband Active' : 'Armband Off Arm';
         $('btnConnectArmbandHero').textContent = 'Armband Live (Hub)';
         this._handleBiometricReading({
           t: Date.now(),
-          hr: st.hr,
+          hr: typeof st.hr === 'number' ? st.hr : null,
           rmssd: st.rmssd ?? null,
           br: st.br ?? null,
           movement: st.movement ?? 2,
@@ -1338,7 +1410,7 @@ class SolaceApp {
     const list = $('sessionList');
     if (!this.sessions.length) {
       list.innerHTML =
-        '<div class="muted-note">No saved nights yet — run a night or Fast Sleep Preview and your morning report will appear here automatically.</div>';
+        '<div class="muted-note">No saved nights yet. Run a night or Fast Sleep Preview and your morning report will appear here automatically (zero heart-rate numbers stored).</div>';
       return;
     }
     list.innerHTML = '';
@@ -1356,7 +1428,7 @@ class SolaceApp {
       item.innerHTML = `
         <div>
           <div style="font-weight:600;font-size:0.9rem;">${dateStr} ${sm.simulated ? '<span class="badge" style="margin-left:6px;">Preview</span>' : ''}</div>
-          <div class="session-meta">Total: ${this._fmtMins(sm.totalSleepMin)} • Deep: ${this._fmtMins(sm.deepSleepMin)} • Lowest HR: ${sm.lowestHr || '--'} bpm • ${sm.burstCount || 0} bursts</div>
+          <div class="session-meta">Total: ${this._fmtMins(sm.totalSleepMin)} • Deep: ${this._fmtMins(sm.deepSleepMin)} • Fell asleep: ${this._fmtMins(sm.timeToFallAsleepMin)} • ${sm.burstCount || 0} bursts</div>
         </div>
         <button class="btn btn-sm btn-danger" data-del="${s.id}">Delete</button>
       `;
@@ -1383,7 +1455,7 @@ class SolaceApp {
       drawHypnogram($('hypnoCanvas'), []);
       $('repTotal').textContent = '--';
       $('repDeep').textContent = '--';
-      $('repLowHr').textContent = '--';
+      $('repFallAsleep').textContent = '--';
       $('repBursts').textContent = '--';
       return;
     }
@@ -1398,7 +1470,7 @@ class SolaceApp {
     $('reportTagBadge').textContent = sm.simulated ? 'Preview Run' : 'Saved Night';
     $('repTotal').textContent = this._fmtMins(sm.totalSleepMin);
     $('repDeep').textContent = this._fmtMins(sm.deepSleepMin);
-    $('repLowHr').textContent = sm.lowestHr ? `${sm.lowestHr} bpm` : '--';
+    $('repFallAsleep').textContent = this._fmtMins(sm.timeToFallAsleepMin);
     $('repBursts').textContent = String(sm.burstCount ?? 0);
     drawHypnogram($('hypnoCanvas'), sess.timeline || []);
   }
@@ -1429,10 +1501,11 @@ class SolaceApp {
     setRange('rngFadeOut', 'valFadeOut', s.onsetFadeOutSec, (v) => `${v} s`);
     setRange('rngFallbackMin', 'valFallbackMin', s.onsetFallbackTimerMin, (v) => `${v} min`);
     setRange('rngBurstVol', 'valBurstVol', s.burstVolumePct, (v) => `${v}%`);
+    setRange('rngFixedRateHz', 'valFixedRateHz', s.fixedRateHz ?? 0.93, (v) => `${Number(v).toFixed(2)} Hz`);
     setRange('rngActiveWin', 'valActiveWin', s.activeWindowHours, (v) => `${Number(v).toFixed(1)} hrs`);
     setRange('rngKeepAlive', 'valKeepAlive', s.keepAliveLevel, (v) => `Level ${v}`);
     setRange('rngStableMin', 'valStableMin', s.stableMinutesRequired, (v) => `${v} min`);
-    setRange('rngHrJump', 'valHrJump', s.hrJumpStopBpm, (v) => `+${v} bpm`);
+    setRange('rngHrJump', 'valHrJump', s.hrJumpStopBpm, (v) => `Level ${v}`);
     setRange('rngCooldown', 'valCooldown', s.cooldownSec, (v) => `${v} s`);
 
     setRange('rngSunsetMin', 'valSunsetMin', s.sunsetDurationMin, (v) => `${v} min`);
@@ -1446,11 +1519,19 @@ class SolaceApp {
     setRange('rngPadOffMin', 'valPadOffMin', s.bedPadAutoOffBeforeWakeMin, (v) => `${v} min early`);
     setRange('rngDownstairsLead', 'valDownstairsLead', s.downstairsHeatLeadTimeMin ?? 30, (v) => `${v} min early`);
     setRange('rngDownstairsOff', 'valDownstairsOff', s.downstairsHeatAutoOffAfterWakeMin ?? 60, (v) => `${v} min after`);
+    setRange(
+      'rngPandoraDelay',
+      'valPandoraDelay',
+      s.pandoraDelayAfterWakeMin ?? 5,
+      (v) => (Number(v) === 0 ? 'Immediate' : `${v} min`)
+    );
 
     // Switches & Selects
+    $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
     $('chkDeepPink').checked = !!s.deepPinkEnabled;
     $('chkLightEnabled').checked = !!s.lightEnabled;
+    $('chkSunsetByBedtime').checked = s.sunsetFinishByBedtime !== false;
     $('chkZeroBlue').checked = !!s.sunsetEndZeroBlueRed;
     $('chkSunsetAutoOff').checked = !!s.sunsetAutoOffOnSleep;
     $('chkSmartWake').checked = !!s.smartLightSleepWake;
@@ -1502,6 +1583,7 @@ class SolaceApp {
     this._renderNightTimeline();
     this._renderDeviceSchedules();
     this._renderMasterAllOffBanner();
+    this._renderAdaptiveCoachUI();
     this._updateQuickLabels();
   }
 
@@ -1528,10 +1610,10 @@ class SolaceApp {
     const s = this.settings;
     const banner = $('preheatBanner');
     if (!s.heatEnabled) {
-      banner.innerHTML = 'Pre-wake heating is currently turned <strong>off</strong>. Flip the switch above whenever you want your room warmed up before sunrise.';
+      banner.innerHTML = 'Pre-wake heating is currently turned <strong>off</strong>. Flip the switch above whenever you want your room warmed up before wake time.';
       return;
     }
-    const wakeStart = this._parseHM(s.wakeWindowStart, '06:15');
+    const wakeStart = this._parseHM(s.wakeWindowStart, '06:30');
     const heatStart = (wakeStart - s.heatLeadTimeMin + 1440) % 1440;
     const srcText =
       s.heatSource === 'both_boost'
@@ -1539,68 +1621,57 @@ class SolaceApp {
         : s.heatSource === 'ac_heat_only'
           ? '<strong>Wall AC Heat</strong>'
           : '<strong>Fireplace Heat</strong> (flames stay on)';
-    banner.innerHTML = `Wake window opens at <strong>${this._fmtHM(wakeStart)}</strong> → Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early).`;
+    banner.innerHTML = `Wake time is <strong>${this._fmtHM(wakeStart)}</strong>: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
     this._updateQuickLabels();
   }
 
   _renderNightTimeline(activePhase = null) {
     const s = this.settings;
     const bedMin = this._parseHM(s.bedtime, '22:30');
-    const wakeMin = this._parseHM(s.wakeWindowStart, '06:15');
-    const heatMin = (wakeMin - s.heatLeadTimeMin + 1440) % 1440;
-    const coldGuardMin = (bedMin + Math.round(s.acColdGuardAfterHours * 60)) % 1440;
-
-    const heatDesc =
-      !s.heatEnabled
-        ? 'Heating off'
-        : s.heatSource === 'both_boost'
-          ? 'AC Cool off → Fireplace + AC Boost'
-          : s.heatSource === 'ac_heat_only'
-            ? 'AC Cool off → Wall AC Heat'
-            : 'AC Cool off → Fireplace Heat';
+    const sunsetStartMin = (bedMin - (s.sunsetDurationMin || 45) + 1440) % 1440;
+    const wakeMin = this._parseHM(s.wakeWindowStart, '06:30');
+    const heatMin = (wakeMin - (s.heatLeadTimeMin || 40) + 1440) % 1440;
+    const sunriseStartMin = (wakeMin - (s.sunriseDurationMin || 45) + 1440) % 1440;
+    const pandoraDelay = Number(s.pandoraDelayAfterWakeMin ?? 5);
 
     const steps = [
       {
-        time: this._fmtHM(bedMin),
-        name: 'Zero-Blue Sunset & Audio',
+        time: s.sunsetFinishByBedtime !== false ? `${this._fmtHM(sunsetStartMin)} to ${this._fmtHM(bedMin)}` : this._fmtHM(bedMin),
+        name: '1% Zero-Blue Wind-Down',
         note: s.rokuTvEnabled && s.rokuTvNightModeAtBedtime
-          ? `${s.sunsetDurationMin}m sunset + Roku TV warm mode`
-          : s.bedPadEnabled && s.bedPadPreCoolEnabled
-            ? `${s.sunsetDurationMin}m dim-down + bed pad pre-chill`
-            : `${s.sunsetDurationMin}m sunset + calming audio`,
+          ? `Dims to 1% red by ${this._fmtHM(bedMin)} + TV warm mode`
+          : `Dims to barely-visible 1% red by ${this._fmtHM(bedMin)}`,
         active: activePhase === PHASES.FALLING_ASLEEP,
       },
       {
         time: 'On Sleep',
-        name: 'Audio & TV Off',
+        name: '100% Dark & Silent',
         note: s.rokuTvEnabled && s.rokuTvAutoOffOnSleep
-          ? 'TV & audio off + night climate'
-          : s.acEnabled && s.acCoolOnSleep
-            ? 'Fades audio off + Wall AC Cool'
-            : 'Fades audio & lamp off',
+          ? 'Light 0%, TV off, audio fades off, cool air'
+          : 'Light 0%, audio fades off, cool sleep air',
         active: activePhase === PHASES.ASLEEP_LIGHT,
       },
       {
         time: `First ${s.activeWindowHours}h`,
         name: 'Deep-Sleep Pink Pulses',
-        note: s.deepPinkEnabled ? 'Gentle bursts with instant stir pause' : 'Quiet deep-sleep tracking',
+        note: s.deepPinkEnabled
+          ? `50 ms paired ${(s.fixedRateHz ?? 0.93).toFixed(2)} Hz pulses + stir pause`
+          : 'Quiet deep-sleep tracking',
         active: activePhase === PHASES.DEEP_SLEEP,
       },
       {
-        time: s.heatEnabled ? this._fmtHM(heatMin) : this._fmtHM(coldGuardMin),
-        name: s.heatEnabled ? 'Pre-Wake Room Heat' : '4 AM Cold Guard',
-        note: s.heatEnabled
-          ? `${s.heatLeadTimeMin}m early: ${heatDesc}`
-          : s.acColdGuardEnabled
-            ? 'Eases AC before dream sleep'
-            : 'Steady room temperature',
-        active: activePhase === PHASES.WAKE_PREHEAT,
+        time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
+        name: 'Slow Dawn & Warm Room',
+        note: `${s.sunriseDurationMin}m dawn to ${s.sunriseMaxPct || 100}% + ${s.heatLeadTimeMin}m pre-heat`,
+        active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
-        time: this._fmtHM(wakeMin),
-        name: 'Light-Sleep Sunrise',
-        note: `${s.sunriseDurationMin}m dawn${s.pandoraEnabled ? ' → morning Pandora' : s.wakeChimeEnabled ? ' + soft chime' : ''}`,
-        active: activePhase === PHASES.SUNRISE_WAKE,
+        time: `${this._fmtHM(wakeMin)} (+${pandoraDelay}m)`,
+        name: '100% Sun, TV Reset & Pandora',
+        note: s.pandoraEnabled
+          ? `Full daylight, TV Normal reset, Pandora +${pandoraDelay}m after wake`
+          : 'Full 6500K daylight + TV Normal reset',
+        active: false,
       },
     ];
 
