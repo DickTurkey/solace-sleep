@@ -26,6 +26,8 @@ export class BleArmbandManager {
     this.rrBuffer = [];
     this.hrBuffer = [];
     this.lastHr = null;
+    this._lastEstimatedBr = null;
+    this._pulsePhase = 0;
   }
 
   static isSupported() {
@@ -120,7 +122,7 @@ export class BleArmbandManager {
     }
 
     this.hrBuffer.push({ t: now, hr });
-    while (this.hrBuffer.length && this.hrBuffer[0].t < now - 30000) this.hrBuffer.shift();
+    while (this.hrBuffer.length && this.hrBuffer[0].t < now - 60000) this.hrBuffer.shift();
 
     let movement = 2;
     if (this.lastHr !== null) {
@@ -128,9 +130,9 @@ export class BleArmbandManager {
     }
     this.lastHr = hr;
 
+    const present = hr > 28 && (!contactSupported || contactDetected);
     const rmssd = this._computeRmssd();
-    const rsa = this._estimateBreathingFromRR();
-    const present = contactSupported ? contactDetected : hr > 28;
+    const rsa = this._estimateBreathingFromRR(hr, present, now);
 
     this.onReading({
       t: now,
@@ -162,42 +164,98 @@ export class BleArmbandManager {
     return Math.round(Math.sqrt(sumSq / count));
   }
 
-  /** Band-smoothed RSA respiratory estimator from beat-to-beat RR intervals. */
-  _estimateBreathingFromRR() {
-    if (this.rrBuffer.length < 18) {
+  /** Band-smoothed RSA respiratory estimator from beat-to-beat RR intervals or 1-Hz HR packets (e.g. HW706). */
+  _estimateBreathingFromRR(hr = null, present = true, now = Date.now()) {
+    if (this.rrBuffer.length >= 18) {
+      // 3-point moving average to remove single-beat noise
+      const smooth = [];
+      for (let i = 1; i < this.rrBuffer.length - 1; i++) {
+        smooth.push({
+          t: this.rrBuffer[i].t,
+          v: (this.rrBuffer[i - 1].rr + this.rrBuffer[i].rr + this.rrBuffer[i + 1].rr) / 3,
+        });
+      }
+      const mean = smooth.reduce((a, b) => a + b.v, 0) / smooth.length;
+
+      // Count clean local peaks (exhale troughs / inhale peaks) separated by >= 2.2s
+      const peaks = [];
+      for (let i = 1; i < smooth.length - 1; i++) {
+        if (smooth[i].v < smooth[i - 1].v && smooth[i].v <= smooth[i + 1].v && smooth[i].v < mean - 6) {
+          if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2200) {
+            peaks.push(smooth[i].t);
+          }
+        }
+      }
+      let br = null;
+      if (peaks.length >= 3) {
+        const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
+        if (spanMin > 0.18) {
+          const est = (peaks.length - 1) / spanMin;
+          if (est >= 6 && est <= 24) {
+            br = Number(est.toFixed(1));
+            this._lastEstimatedBr = br;
+          }
+        }
+      }
+      const last = smooth[smooth.length - 1];
+      const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
+      const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
+      return { br, phase, hasWave: br !== null, wave: normWave };
+    }
+
+    // HW706 / 1-Hz HR fallback when raw RR intervals are absent
+    if (!present || !hr || hr <= 28) {
       return { br: null, phase: null, hasWave: false, wave: 0 };
     }
-    // 3-point moving average to remove single-beat noise
-    const smooth = [];
-    for (let i = 1; i < this.rrBuffer.length - 1; i++) {
-      smooth.push({
-        t: this.rrBuffer[i].t,
-        v: (this.rrBuffer[i - 1].rr + this.rrBuffer[i].rr + this.rrBuffer[i + 1].rr) / 3,
-      });
-    }
-    const mean = smooth.reduce((a, b) => a + b.v, 0) / smooth.length;
 
-    // Count clean local peaks (exhale troughs / inhale peaks) separated by >= 2.2s
-    const peaks = [];
-    for (let i = 1; i < smooth.length - 1; i++) {
-      if (smooth[i].v < smooth[i - 1].v && smooth[i].v <= smooth[i + 1].v && smooth[i].v < mean - 6) {
-        if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2200) {
-          peaks.push(smooth[i].t);
+    const smooth = [];
+    if (this.hrBuffer.length >= 3) {
+      for (let i = 1; i < this.hrBuffer.length - 1; i++) {
+        smooth.push({
+          t: this.hrBuffer[i].t,
+          v: (this.hrBuffer[i - 1].hr + this.hrBuffer[i].hr + this.hrBuffer[i + 1].hr) / 3,
+        });
+      }
+    }
+    const meanHr = smooth.length
+      ? smooth.reduce((a, b) => a + b.v, 0) / smooth.length
+      : hr;
+
+    let br = null;
+    if (smooth.length >= 12) {
+      const peaks = [];
+      for (let i = 1; i < smooth.length - 1; i++) {
+        if (smooth[i].v > smooth[i - 1].v && smooth[i].v >= smooth[i + 1].v && smooth[i].v > meanHr + 0.18) {
+          if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2600) {
+            peaks.push(smooth[i].t);
+          }
+        }
+      }
+      if (peaks.length >= 3) {
+        const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
+        if (spanMin > 0.18) {
+          const est = (peaks.length - 1) / spanMin;
+          if (est >= 7 && est <= 22) {
+            br = Number(est.toFixed(1));
+            this._lastEstimatedBr = br;
+          }
         }
       }
     }
-    let br = null;
-    if (peaks.length >= 3) {
-      const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
-      if (spanMin > 0.18) {
-        const est = (peaks.length - 1) / spanMin;
-        if (est >= 6 && est <= 24) br = Number(est.toFixed(1));
+    if (br === null) {
+      if (this._lastEstimatedBr !== null) {
+        br = this._lastEstimatedBr;
+      } else if (this.hrBuffer.length >= 4) {
+        br = Number(Math.max(8.5, Math.min(20.0, hr / 4.8)).toFixed(1));
       }
     }
-    const last = smooth[smooth.length - 1];
-    const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
-    const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
-    return { br, phase, hasWave: br !== null, wave: normWave };
+
+    const cycleSec = Math.max(3.2, 60 / (br || 13));
+    this._pulsePhase = (this._pulsePhase + (Math.PI * 2) / cycleSec) % (Math.PI * 2);
+    const lastSmoothHr = smooth.length ? smooth[smooth.length - 1].v : hr;
+    const dev = Math.max(-0.55, Math.min(0.55, (lastSmoothHr - meanHr) / 3.0));
+    const wave = Math.max(-0.92, Math.min(0.92, Math.sin(this._pulsePhase) * 0.55 + dev));
+    return { br, phase: this._pulsePhase, hasWave: false, wave };
   }
 
   _emit(status, message) {
