@@ -29,7 +29,7 @@ export const DEFAULT_SETTINGS = {
   onsetFallbackTimerMin: 35,
 
   // Deep Sleep Pink Noise Bursts (Stage 2 - Ngo et al. 2013 Neuron / 2015 J Neurosci PMC4412888)
-  deepPinkEnabled: true,
+  deepPinkEnabled: false,
   burstMode: 'fixed', // 'fixed' | 'breath'
   fixedRateHz: 0.93, // Exact 1.075 s 2-click ISI + 2.5 s refractory rest (Ngo 2015)
   burstVolumePct: 18,
@@ -42,7 +42,7 @@ export const DEFAULT_SETTINGS = {
   hrJumpStopBpm: 8,
   movementCutoffPct: 18,
   cooldownSec: 25,
-  calmRescueEnabled: true,
+  calmRescueEnabled: false,
   calmRescueSpikeThreshold: 14,
   calmRescueVolumePct: 38,
 
@@ -69,8 +69,8 @@ export const DEFAULT_SETTINGS = {
 
   // Wall-Mounted AC Nighttime Cooling / Winter Cracked-Window Heat Hold
   acEnabled: true,
-  acSeasonMode: 'winter_heat_hold', // 'summer_cool' | 'winter_heat_hold'
-  acCoolOnSleep: true,
+  acSeasonMode: 'summer_cool', // 'summer_cool' | 'winter_heat_hold'
+  acCoolOnSleep: false,
   acDisplayLightOff: true,
   acColdGuardEnabled: true,
   acColdGuardAction: 'step_up', // 'step_up' | 'turn_off'
