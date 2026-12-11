@@ -175,48 +175,7 @@ class LifxLanController:
             self._active_ramp_task.cancel()
         self._active_ramp_task = None
 
-    def start_sunset(self, duration_min: float = 25, start_warmth_k: int = 2600, end_zero_blue_red: bool = True):
-        self.cancel_ramp()
-
-        async def _runner():
-            total_sec = max(15.0, float(duration_min) * 60.0)
-            steps = max(8, int(total_sec / 10))
-            step_sec = total_sec / steps
-            step_ms = int(step_sec * 1000)
-
-            # Turn on gently at soft warm candle amber (28% max -> keeps melanopic lux low per Brown 2022 / Pan 2023)
-            self.set_hsbk(28, 38, 28, start_warmth_k, duration_ms=1500)
-            self.set_power(True, duration_ms=1500)
-            await asyncio.sleep(1.6)
-
-            for i in range(1, steps + 1):
-                t = i / steps
-                # Smooth glide: 2600K warm candle -> 1500K ember -> ultra-dim 1% pure zero-blue crimson -> off on sleep
-                if end_zero_blue_red:
-                    if t < 0.5:
-                        u = t / 0.5
-                        hue = 28 - 18 * u
-                        sat = 38 + 62 * u
-                        bri = 28 - 16 * u
-                        kel = int(start_warmth_k - (start_warmth_k - 1500) * u)
-                    else:
-                        u = (t - 0.5) / 0.5
-                        hue = max(0, 10 * (1 - u))
-                        sat = 100
-                        bri = max(1.0, 12 * ((1 - u) ** 1.5))
-                        kel = 1500
-                else:
-                    hue = 28
-                    sat = 38
-                    bri = max(1.0, 28 * ((1 - t) ** 1.5))
-                    kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
-
-                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
-                await asyncio.sleep(step_sec)
-
-        self._active_ramp_task = asyncio.create_task(_runner())
-
-    def start_sunrise(self, duration_min: float = 30, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 6000):
+    def start_sunset(self, duration_min: float = 45, start_warmth_k: int = 2400, end_zero_blue_red: bool = True):
         self.cancel_ramp()
 
         async def _runner():
@@ -225,34 +184,78 @@ class LifxLanController:
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
-            # Start at barely-visible 1% zero-blue deep crimson ember BEFORE turning power on
+            # Start at soft 24% warm candle amber (2400K, <8 melanopic EDI lux per Brown 2022 PMC8929548)
+            self.set_hsbk(26, 42, 24, start_warmth_k, duration_ms=1800)
+            self.set_power(True, duration_ms=1800)
+            await asyncio.sleep(1.9)
+
+            for i in range(1, steps + 1):
+                t = i / steps
+                # Smooth perceptual wind-down landing at barely-visible 1.0% pure ~630nm zero-blue red RIGHT at bedtime (10:30 PM)
+                if end_zero_blue_red:
+                    if t < 0.45:
+                        u = t / 0.45
+                        hue = 26 - 16 * u
+                        sat = 42 + 58 * u
+                        bri = 24 - 13 * u
+                        kel = int(start_warmth_k - (start_warmth_k - 1500) * u)
+                    else:
+                        u = (t - 0.45) / 0.55
+                        hue = max(0.0, 10.0 * (1.0 - u))
+                        sat = 100.0
+                        bri = max(1.0, 1.0 + 10.0 * ((1.0 - u) ** 1.8))
+                        kel = 1500
+                else:
+                    hue = 26
+                    sat = 42
+                    bri = max(1.0, 1.0 + 23.0 * ((1.0 - t) ** 1.8))
+                    kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
+
+                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
+                await asyncio.sleep(step_sec)
+
+            # Hold quietly at barely-visible 1.0% pure ~630nm zero-blue red until armband confirms sleep -> 0% off
+            self.set_hsbk(0, 100, 1.0, 1500, duration_ms=1500)
+
+        self._active_ramp_task = asyncio.create_task(_runner())
+
+    def start_sunrise(self, duration_min: float = 45, start_pct: float = 1, max_pct: float = 100, end_warmth_k: int = 6500):
+        self.cancel_ramp()
+
+        async def _runner():
+            total_sec = max(15.0, float(duration_min) * 60.0)
+            steps = max(16, int(total_sec / 10))
+            step_sec = total_sec / steps
+            step_ms = int(step_sec * 1000)
+
+            # Start at barely-perceptible 1% ~630nm deep crimson horizon glow BEFORE turning power on
             self.set_hsbk(0, 100, max(1.0, start_pct), 1500, duration_ms=400)
             await asyncio.sleep(0.45)
             self.set_power(True, duration_ms=2500)
 
             for i in range(1, steps + 1):
                 t = i / steps
-                # Human eye perceives brightness logarithmically -> exponential t^2.2 feels like a real sunrise!
-                bri = start_pct + (max_pct - start_pct) * (t ** 2.2)
+                # Ultra-slow perceptual dawn curve (t^2.6 stays gentle early through closed eyelids, reaching full blast 100% AT wake time!)
+                bri = start_pct + (max_pct - start_pct) * (t ** 2.6)
 
-                if t < 0.25:
-                    # Deep dawn ember red -> fiery orange
-                    u = t / 0.25
+                if t < 0.30:
+                    # Deep ~630nm horizon red -> warm dawn ember orange
+                    u = t / 0.30
                     hue = 0 + 18 * u
                     sat = 100
                     kel = 1500
-                elif t < 0.60:
-                    # Fiery orange -> warm golden sunlight
-                    u = (t - 0.25) / 0.35
+                elif t < 0.65:
+                    # Dawn orange -> golden morning sun
+                    u = (t - 0.30) / 0.35
                     hue = 18 + 20 * u
                     sat = 100 - 65 * u
-                    kel = int(1500 + 1500 * u)
+                    kel = int(1500 + 1700 * u)
                 else:
-                    # Golden sunlight -> crisp circadian morning daylight
-                    u = (t - 0.60) / 0.40
+                    # Golden sun -> full-blast 6500K blue-enriched crisp morning daylight (~480nm melanopic wake peak; Hilditch 2022)
+                    u = (t - 0.65) / 0.35
                     hue = 38
                     sat = max(0, 35 * (1 - u))
-                    kel = int(3000 + (end_warmth_k - 3000) * u)
+                    kel = int(3200 + (end_warmth_k - 3200) * u)
 
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
                 await asyncio.sleep(step_sec)
@@ -970,6 +973,14 @@ class HubClockScheduler:
             return f"Master All-Off armed for {self._fmt_12h(t)}"
         return "Master All-Off paused"
 
+    @staticmethod
+    def _shift_hhmm(hhmm: str, delta_min: int) -> Optional[str]:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+        if not m:
+            return None
+        total = (int(m.group(1)) * 60 + int(m.group(2)) + int(delta_min)) % 1440
+        return f"{total // 60:02d}:{total % 60:02d}"
+
     async def tick_once(self):
         s = self.hub.settings or {}
         now = datetime.now()
@@ -980,6 +991,59 @@ class HubClockScheduler:
         # Trim old dates so set stays tiny forever
         if len(self._fired_keys) > 200:
             self._fired_keys = {k for k in self._fired_keys if k.startswith(today)}
+
+        # 0. Automatic Daily Circadian Timeline (Pre-10:30 PM Wind-Down, Pre-Wake Room Warmth & Slow 100% Dawn Sunrise!)
+        if s.get("autoDailySunAndHeat", True):
+            bedtime = str(s.get("bedtime", "22:30")).strip()
+            sunset_dur = int(s.get("sunsetDurationMin", 45))
+            winddown_start = (
+                self._shift_hhmm(bedtime, -sunset_dur)
+                if s.get("sunsetFinishByBedtime", True)
+                else bedtime
+            )
+            if s.get("lightEnabled", True) and winddown_start == hhmm:
+                fk = f"{today}:auto_winddown:{winddown_start}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    self.last_action = f"Evening light wind-down started at {self._fmt_12h(hhmm)} (1% barely-visible red by {self._fmt_12h(bedtime)})"
+                    print(f"[Scheduler] {self.last_action}")
+                    await self.hub.execute_command("sunset_start", {
+                        "durationMin": sunset_dur,
+                        "startWarmthK": s.get("sunsetStartWarmthK", 2400),
+                        "endZeroBlueRed": s.get("sunsetEndZeroBlueRed", True),
+                    })
+                    if s.get("rokuTvEnabled", True) and s.get("rokuTvNightModeAtBedtime", True):
+                        await self.hub.execute_command("tv_night_mode_on", {
+                            "ip": s.get("rokuTvIp", ""),
+                            "macro": s.get("rokuTvNightMacro", "Info,Down,Select,Down,Right,Back"),
+                            "delayMs": s.get("rokuTvStepDelayMs", 600),
+                        })
+
+            wake_time = str(s.get("wakeWindowStart", "06:30")).strip()
+            sunrise_dur = int(s.get("sunriseDurationMin", 45))
+            sunrise_start = self._shift_hhmm(wake_time, -sunrise_dur)
+            if s.get("lightEnabled", True) and s.get("sunriseEnabled", True) and sunrise_start == hhmm:
+                fk = f"{today}:auto_sunrise:{sunrise_start}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    self.last_action = f"Slow {sunrise_dur}-min dawn sunrise started at {self._fmt_12h(hhmm)} (100% full daylight by {self._fmt_12h(wake_time)})"
+                    print(f"[Scheduler] {self.last_action}")
+                    await self.hub.execute_command("sunrise_start", {
+                        "durationMin": sunrise_dur,
+                        "startPct": s.get("sunriseStartPct", 1),
+                        "maxPct": s.get("sunriseMaxPct", 100),
+                        "endWarmthK": s.get("sunriseEndWarmthK", 6500),
+                    })
+
+            heat_lead = int(s.get("heatLeadTimeMin", 40))
+            heat_start = self._shift_hhmm(wake_time, -heat_lead)
+            if s.get("heatEnabled", True) and heat_start == hhmm:
+                fk = f"{today}:auto_preheat:{heat_start}"
+                if fk not in self._fired_keys:
+                    self._fired_keys.add(fk)
+                    self.last_action = f"Pre-wake room heat started at {self._fmt_12h(hhmm)} (warm by {self._fmt_12h(wake_time)})"
+                    print(f"[Scheduler] {self.last_action}")
+                    await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
 
         # 1. Master Daily All-Off Shutoff (default: 07:20 AM!)
         if s.get("masterAllOffEnabled", True):
@@ -1258,9 +1322,11 @@ class SolaceBedroomHub:
                 pass
         return cfg
 
-    def get_status_dict(self) -> Dict[str, Any]:
-        return {
+    def get_status_dict(self, include_live_hr: bool = True) -> Dict[str, Any]:
+        # Strictly ZERO heart-rate recording: cloud heartbeats strip hr & rmssd completely!
+        st: Dict[str, Any] = {
             "ok": True,
+            "zeroHrStored": True,
             "cloudPaired": bool(self.config.get("cloud_url") and self.config.get("hub_token")),
             "lifxCount": len(self.lifx.lights),
             "lifxLabels": [v["label"] for v in self.lifx.lights.values()],
@@ -1277,8 +1343,6 @@ class SolaceBedroomHub:
             "armbandConnected": self.armband.connected,
             "armbandPresent": self.armband.present,
             "armbandName": self.armband.device_name,
-            "hr": self.armband.hr,
-            "rmssd": self.armband.rmssd,
             "br": self.armband.br,
             "movement": self.armband.movement,
             "pcVolumePct": self.audio_ctrl.volume_pct,
@@ -1291,6 +1355,10 @@ class SolaceBedroomHub:
             "settingsUpdatedAt": self.settings_updated_at,
             "lastUiEvent": self.last_ui_event,
         }
+        if include_live_hr:
+            st["hr"] = self.armband.hr
+            st["rmssd"] = self.armband.rmssd
+        return st
 
     async def execute_command(self, command_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         loop = asyncio.get_running_loop()
@@ -1319,10 +1387,17 @@ class SolaceBedroomHub:
             return {"ok": True}
 
         if command_type == "light_zero_blue":
-            # Ultra-dim 8% zero-blue deep red (Pan 2023 PMC10484593: bright red raises alertness; dim red spares melatonin)
+            # Ultra-dim 4% pure ~630nm zero-blue deep red (Pan 2023 PMC10484593: dim red spares melatonin & avoids alertness)
             self.lifx.cancel_ramp()
-            self.lifx.set_hsbk(0, 100, 8, 1500, duration_ms=1200)
+            self.lifx.set_hsbk(0, 100, 4, 1500, duration_ms=1200)
             self.lifx.set_power(True, duration_ms=1200)
+            return {"ok": True}
+
+        if command_type == "light_barely_visible_red":
+            # Barely-visible 1% pure ~630nm zero-blue red (exact 10:30 PM pre-sleep hold until armband detects sleep -> 0% off!)
+            self.lifx.cancel_ramp()
+            self.lifx.set_hsbk(0, 100, 1, 1500, duration_ms=1500)
+            self.lifx.set_power(True, duration_ms=1500)
             return {"ok": True}
 
         if command_type == "light_off":
@@ -1648,7 +1723,7 @@ class SolaceBedroomHub:
                     async with sess.post(
                         f"{cloud_url}/api/hub/heartbeat",
                         headers=headers,
-                        json={"status": self.get_status_dict()},
+                        json={"status": self.get_status_dict(include_live_hr=False)},
                         timeout=12,
                     ) as resp:
                         if resp.status == 200:
