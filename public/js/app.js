@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211e';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211e';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211e';
-import { BleArmbandManager } from './ble-armband.js?v=20261211e';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211e';
-import { OvernightSimulator } from './simulator.js?v=20261211e';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211e';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211f';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211f';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211f';
+import { BleArmbandManager } from './ble-armband.js?v=20261211f';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211f';
+import { OvernightSimulator } from './simulator.js?v=20261211f';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211f';
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -80,6 +80,7 @@ class SolaceApp {
     this.isUserAdjustingVolume = false;
     this.lastProcessedUiEventSeq = 0;
     this.onsetPreviewPlaying = false;
+    this.pacerPreviewPlaying = false;
     this.dawnPreviewPlaying = false;
     this.rescuePreviewPlaying = false;
     this.authMode = 'login';
@@ -352,6 +353,7 @@ class SolaceApp {
 
   async _startSleepSession(simulated = false) {
     if (this.onsetPreviewPlaying) this._toggleOnsetPreview(false);
+    if (this.pacerPreviewPlaying) this._togglePacerPreview(false);
 
     // Unlock audio engine immediately on user gesture
     await this.audio.ensureContext();
@@ -364,6 +366,7 @@ class SolaceApp {
 
     const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
     const startVolPct = this.settings.onsetVolumePct;
+    const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
 
     await this.audio.startKeepAlive(this.settings.deepPinkEnabled === true);
     if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && (!pos || pos.stage !== 'sunrise')) {
@@ -371,6 +374,17 @@ class SolaceApp {
         breathInSec: this.settings.onsetBreathInSec,
         breathOutSec: this.settings.onsetBreathOutSec,
         volumePct: startVolPct,
+        outputDevice: this.settings.audioOutputDevice,
+        bioStage: 'onset',
+        floorRatio,
+      });
+    }
+    if (this.settings.syncedPacerEnabled !== false && (!pos || pos.stage !== 'sunrise')) {
+      await this.audio.startSyncedPacer({
+        style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+        depthPct: this.settings.syncedPacerDepthPct ?? 36,
+        keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+        stage: 'onset',
         outputDevice: this.settings.audioOutputDevice,
       });
     }
@@ -409,6 +423,8 @@ class SolaceApp {
     }
     this.audio.stopAll();
     this.api.sendHubCommand('windows_quiet_off', {}, this.settings.localHubUrl).catch(() => {});
+    this.pacerPreviewPlaying = false;
+    if ($('btnPreviewPacer')) $('btnPreviewPacer').textContent = 'Test Pacer Layer';
     this.rescuePreviewPlaying = false;
     if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Calm Me Down Now';
     if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Test Calm Rescue';
@@ -462,18 +478,23 @@ class SolaceApp {
         : Math.sin(Date.now() / 1200) * 0.4;
     this.waveChart.push(waveVal, meta.color);
 
-    // Adaptive breathing-ocean pacing gently stays ~10% slower than live breathing rate
-    if (
-      this.sleepEngine.running &&
-      this.sleepEngine.phase === PHASES.FALLING_ASLEEP &&
-      this.settings.onsetAdaptivePace &&
-      reading.br &&
-      reading.br >= 8 &&
-      reading.br <= 22
-    ) {
-      const targetBr = Math.max(5.5, reading.br * 0.88);
-      const cycleSec = 60 / targetBr;
-      this.audio.setBreathPace(cycleSec * 0.4, cycleSec * 0.6);
+    // Live biometric sync for non-breathing Synced Sleep Pacer & All-Night Biometric Slow Hum
+    if (this.settings.onsetAdaptivePace !== false && reading.present !== false) {
+      this.audio.updateSyncedPacerBiometrics({
+        hr: typeof reading.hr === 'number' ? reading.hr : null,
+        br: typeof reading.br === 'number' ? reading.br : null,
+      });
+      if (
+        this.sleepEngine.running &&
+        this.sleepEngine.phase === PHASES.FALLING_ASLEEP &&
+        reading.br &&
+        reading.br >= 8 &&
+        reading.br <= 22
+      ) {
+        const targetBr = Math.max(6.0, reading.br * 0.955);
+        const cycleSec = 60 / targetBr;
+        this.audio.setBreathPace(cycleSec * 0.4, cycleSec * 0.6);
+      }
     }
   }
 
@@ -507,6 +528,19 @@ class SolaceApp {
     }
     if (action === 'onset_audio_fade_off') {
       this.audio.fadeOutOnset(payload.fadeSec || this.settings.onsetFadeOutSec);
+      this.audio.stopSyncedPacer(Math.min(20, payload.fadeSec || 12));
+      return;
+    }
+    if (action === 'onset_transition_overnight') {
+      this.audio.transitionOnsetToOvernightHorizon({ floorRatio: payload.floorRatio ?? 0.55 });
+      this.audio.updateSyncedPacerBiometrics({
+        stage: 'nrem_light',
+        keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+      });
+      return;
+    }
+    if (action === 'biometric_audio_update') {
+      this.audio.updateBiometricHumState(payload);
       return;
     }
     if (action === 'dawn_chorus_start') {
@@ -708,7 +742,7 @@ class SolaceApp {
       if (this.onsetPreviewPlaying) {
         this._toggleOnsetPreview(this.settings.onsetSoundMode !== 'off');
       }
-      if (this.sleepEngine.running && !this.sleepEngine.asleepConfirmed) {
+      if (this.sleepEngine.running && !this.sleepEngine.didSunrise) {
         if (this.settings.onsetSoundMode === 'off') {
           this.audio.stopOnsetSound(0.6);
         } else if (this.settings.onsetSoundMode !== 'custom_track' || this.audio.customTrackBuffer) {
@@ -717,6 +751,8 @@ class SolaceApp {
             breathOutSec: this.settings.onsetBreathOutSec,
             volumePct: this.sleepEngine.currentOnsetVolPct ?? this.settings.onsetVolumePct,
             outputDevice: this.settings.audioOutputDevice,
+            bioStage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+            floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
           });
         }
         this.sleepEngine.updateSettings(this.settings);
@@ -773,6 +809,63 @@ class SolaceApp {
       }
       this.audio.setOnsetVolume(v);
     });
+    this._bindSwitch('chkAllNightAudio', 'allNightAudioEnabled', () => this._renderNightTimeline());
+    this._bindRange('rngAllNightFloor', 'valAllNightFloor', 'allNightWhisperFloorPct', (v) => `${v}%`, (v) => {
+      this.audio.updateBiometricHumState({ floorRatio: Math.max(0.25, Math.min(0.85, Number(v) / 100)) });
+    });
+
+    // Optional Add-On Layer: Biometric Synced Sleep Pacer
+    this._bindSwitch('chkSyncedPacer', 'syncedPacerEnabled', async (enabled) => {
+      if (this.sleepEngine.running && !this.sleepEngine.didSunrise) {
+        if (enabled) {
+          await this.audio.startSyncedPacer({
+            style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+            depthPct: this.settings.syncedPacerDepthPct ?? 36,
+            keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+            stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+            outputDevice: this.settings.audioOutputDevice,
+          });
+          this._toast('Biometric Synced Sleep Pacer layered on.');
+        } else {
+          this.audio.stopSyncedPacer(0.6);
+          this._toast('Biometric Synced Sleep Pacer turned off.');
+        }
+      } else if (!enabled && this.pacerPreviewPlaying) {
+        this._togglePacerPreview(false);
+      }
+    });
+
+    $('pacerStyleGrid').addEventListener('click', async (e) => {
+      const card = e.target.closest('[data-pacer]');
+      if (!card) return;
+      this.settings.syncedPacerStyle = card.dataset.pacer;
+      this._selectChoiceCard('pacerStyleGrid', 'data-pacer', this.settings.syncedPacerStyle);
+      this._scheduleSave();
+      if (this.pacerPreviewPlaying) {
+        await this._togglePacerPreview(true);
+      } else if (this.sleepEngine.running && this.settings.syncedPacerEnabled !== false && !this.sleepEngine.didSunrise) {
+        await this.audio.startSyncedPacer({
+          style: this.settings.syncedPacerStyle,
+          depthPct: this.settings.syncedPacerDepthPct ?? 36,
+          keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+          stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+          outputDevice: this.settings.audioOutputDevice,
+        });
+        this._toast(`Switched Synced Pacer to ${card.querySelector('.choice-card-title')?.textContent || this.settings.syncedPacerStyle}.`);
+      }
+    });
+
+    $('btnPreviewPacer').addEventListener('click', () => {
+      this._togglePacerPreview(!this.pacerPreviewPlaying);
+    });
+
+    this._bindRange('rngPacerDepth', 'valPacerDepth', 'syncedPacerDepthPct', (v) => `${v}%`, (v) => {
+      this.audio.setSyncedPacerDepth(v);
+    });
+    this._bindSwitch('chkPacerKeepDeep', 'syncedPacerKeepSteadyInDeep', (keep) => {
+      this.audio.updateSyncedPacerBiometrics({ keepInDeep: !!keep });
+    });
+
     this._bindSwitch('chkOnsetRamp', 'onsetRampEnabled');
     this._bindRange('rngOnsetStartVol', 'valOnsetStartVol', 'onsetStartVolumePct', (v) => `${v}%`);
     this._bindRange('rngOnsetPeakVol', 'valOnsetPeakVol', 'onsetPeakVolumePct', (v) => `${v}%`);
@@ -820,7 +913,9 @@ class SolaceApp {
 
   async _toggleManualCalmRescue() {
     if (this.rescuePreviewPlaying) {
-      this.rescuePreviewPlaying = false;
+      this.pacerPreviewPlaying = false;
+    if ($('btnPreviewPacer')) $('btnPreviewPacer').textContent = 'Test Pacer Layer';
+    this.rescuePreviewPlaying = false;
       this.audio.stopCalmRescue(1.0);
       if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Calm Me Down Now';
       if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Test Calm Rescue';
@@ -914,10 +1009,34 @@ class SolaceApp {
     }
   }
 
+  async _togglePacerPreview(shouldPlay) {
+    if (!shouldPlay) {
+      this.pacerPreviewPlaying = false;
+      this.audio.stopSyncedPacer(0.4);
+      if ($('btnPreviewPacer')) $('btnPreviewPacer').textContent = 'Test Pacer Layer';
+      return;
+    }
+    this.pacerPreviewPlaying = true;
+    if ($('btnPreviewPacer')) $('btnPreviewPacer').textContent = 'Stop Pacer Test';
+    await this.audio.startSyncedPacer({
+      style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+      depthPct: this.settings.syncedPacerDepthPct ?? 36,
+      keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+      stage: 'onset',
+      outputDevice: this.settings.audioOutputDevice,
+    });
+    const styleName =
+      this.settings.syncedPacerStyle === 'cardiac_pendulum'
+        ? 'Sub-Cardiac Slow Hum Pendulum (pulse-led 60 to 48 BPM)'
+        : 'Vagal Harmonic Tide (4s warm lift / 6s melting release)';
+    this._toast(`Previewing ${styleName} (layers cleanly over any sleep track).`);
+  }
+
   async _toggleOnsetPreview(shouldPlay) {
     if (!shouldPlay) {
       this.onsetPreviewPlaying = false;
       this.audio.stopOnsetSound(0.4);
+      if (!this.pacerPreviewPlaying) this.audio.stopSyncedPacer(0.4);
       $('btnPreviewOnset').textContent = 'Listen to Preview';
       return;
     }
@@ -932,7 +1051,18 @@ class SolaceApp {
       breathOutSec: this.settings.onsetBreathOutSec,
       volumePct: this.settings.onsetVolumePct,
       outputDevice: this.settings.audioOutputDevice,
+      bioStage: 'onset',
+      floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
     });
+    if (this.settings.syncedPacerEnabled !== false) {
+      await this.audio.startSyncedPacer({
+        style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+        depthPct: this.settings.syncedPacerDepthPct ?? 36,
+        keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+        stage: 'onset',
+        outputDevice: this.settings.audioOutputDevice,
+      });
+    }
   }
 
   // =========================================================================
@@ -1538,12 +1668,14 @@ class SolaceApp {
         const updated = await this.api.pullRemoteSettingsIfChanged(info.settingsUpdatedAt);
         if (updated) {
           const prevMode = this.settings.onsetSoundMode;
+          const prevPacer = this.settings.syncedPacerEnabled;
+          const prevPacerStyle = this.settings.syncedPacerStyle;
           this.settings = mergeWithDefaults(updated);
           this.sleepEngine.updateSettings(this.settings);
           if (!this.settings.micDbGuardEnabled && this.dbMonitor.running && !this.dbMonitor.manualTest) {
             this.dbMonitor.stop();
           }
-          if (this.sleepEngine.running && !this.sleepEngine.asleepConfirmed && prevMode !== this.settings.onsetSoundMode) {
+          if (this.sleepEngine.running && !this.sleepEngine.didSunrise && prevMode !== this.settings.onsetSoundMode) {
             if (this.settings.onsetSoundMode === 'off') {
               this.audio.stopOnsetSound(0.6);
             } else if (this.settings.onsetSoundMode !== 'custom_track' || this.audio.customTrackBuffer) {
@@ -1552,9 +1684,28 @@ class SolaceApp {
                 breathOutSec: this.settings.onsetBreathOutSec,
                 volumePct: this.sleepEngine.currentOnsetVolPct ?? this.settings.onsetVolumePct,
                 outputDevice: this.settings.audioOutputDevice,
+                bioStage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+                floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
               });
             }
           }
+          if (this.sleepEngine.running && !this.sleepEngine.didSunrise && (prevPacer !== this.settings.syncedPacerEnabled || prevPacerStyle !== this.settings.syncedPacerStyle)) {
+            if (this.settings.syncedPacerEnabled !== false) {
+              await this.audio.startSyncedPacer({
+                style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+                depthPct: this.settings.syncedPacerDepthPct ?? 36,
+                keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+                stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+                outputDevice: this.settings.audioOutputDevice,
+              });
+            } else {
+              this.audio.stopSyncedPacer(0.6);
+            }
+          }
+          this.audio.setSyncedPacerDepth(this.settings.syncedPacerDepthPct ?? 36);
+          this.audio.updateBiometricHumState({
+            floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
+          });
           if (!this.sleepEngine.running || this.sleepEngine.asleepConfirmed || this.sleepEngine.onsetRampManualOverride || this.settings.onsetRampEnabled === false) {
             this.audio.setOnsetVolume(this.settings.onsetVolumePct);
           }
@@ -1805,7 +1956,7 @@ class SolaceApp {
       item.innerHTML = `
         <div>
           <div style="font-weight:600;font-size:0.9rem;">${dateStr} ${sm.simulated ? '<span class="badge" style="margin-left:6px;">Preview</span>' : ''}</div>
-          <div class="session-meta">Total: ${this._fmtMins(sm.totalSleepMin)} • Deep: ${this._fmtMins(sm.deepSleepMin)} • Fell asleep: ${this._fmtMins(sm.timeToFallAsleepMin)} • ${sm.burstCount || 0} bursts</div>
+          <div class="session-meta">Total: ${this._fmtMins(sm.totalSleepMin)} • Deep: ${this._fmtMins(sm.deepSleepMin)} • REM: ${this._fmtMins(sm.remSleepMin ?? 0)} • Fell asleep: ${this._fmtMins(sm.timeToFallAsleepMin)}</div>
         </div>
         <button class="btn btn-sm btn-danger" data-del="${s.id}">Delete</button>
       `;
@@ -1864,6 +2015,7 @@ class SolaceApp {
 
     this._applyOutputDeviceUI();
     this._selectChoiceCard('onsetModeGrid', 'data-onset', s.onsetSoundMode);
+    this._selectChoiceCard('pacerStyleGrid', 'data-pacer', s.syncedPacerStyle || 'vagal_harmonic_tide');
     this._selectChoiceCard('burstModeGrid', 'data-burst', s.burstMode);
     this._selectChoiceCard('heatSourceGrid', 'data-heat', s.heatSource);
 
@@ -1873,6 +2025,8 @@ class SolaceApp {
       $(valId).textContent = fmt(val);
     };
     setRange('rngOnsetVol', 'valOnsetVol', s.onsetVolumePct, (v) => `${v}%`);
+    setRange('rngAllNightFloor', 'valAllNightFloor', s.allNightWhisperFloorPct ?? 55, (v) => `${v}%`);
+    setRange('rngPacerDepth', 'valPacerDepth', s.syncedPacerDepthPct ?? 36, (v) => `${v}%`);
     setRange('rngOnsetStartVol', 'valOnsetStartVol', s.onsetStartVolumePct ?? 12, (v) => `${v}%`);
     setRange('rngOnsetPeakVol', 'valOnsetPeakVol', s.onsetPeakVolumePct ?? 75, (v) => `${v}%`);
     setRange('rngMicMaxOnsetDb', 'valMicMaxOnsetDb', s.micMaxOnsetDb ?? 50, (v) => `${v} dB`);
@@ -1919,6 +2073,9 @@ class SolaceApp {
 
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
+    $('chkAllNightAudio').checked = s.allNightAudioEnabled !== false;
+    $('chkSyncedPacer').checked = s.syncedPacerEnabled !== false;
+    $('chkPacerKeepDeep').checked = s.syncedPacerKeepSteadyInDeep !== false;
     $('chkOnsetRamp').checked = !!s.onsetRampEnabled;
     $('chkMicDbGuard').checked = !!s.micDbGuardEnabled;
     $('chkCalmRescueEnabled').checked = !!s.calmRescueEnabled;
@@ -2040,19 +2197,19 @@ class SolaceApp {
       },
       {
         time: 'On Sleep',
-        name: '100% Dark & Silent',
-        note: s.rokuTvEnabled && s.rokuTvAutoOffOnSleep
-          ? 'Light 0%, TV off, audio fades off, cool air'
-          : 'Light 0%, audio fades off, cool sleep air',
+        name: s.allNightAudioEnabled !== false ? '100% Dark + REM Whisper' : '100% Dark & Silent',
+        note: s.allNightAudioEnabled !== false
+          ? 'Light 0%, TV off, <34 dB biometric hum'
+          : (s.rokuTvEnabled && s.rokuTvAutoOffOnSleep ? 'Light 0%, TV off, audio fades off' : 'Light 0%, audio fades off'),
         active: activePhase === PHASES.ASLEEP_LIGHT,
       },
       {
-        time: `First ${s.activeWindowHours}h`,
-        name: 'Deep-Sleep Pink Pulses',
-        note: s.deepPinkEnabled
-          ? `50 ms paired ${(s.fixedRateHz ?? 0.93).toFixed(2)} Hz pulses + stir pause`
-          : 'Quiet deep-sleep tracking',
-        active: activePhase === PHASES.DEEP_SLEEP,
+        time: 'Deep & REM',
+        name: '48 BPM Deep / Flat REM',
+        note: s.allNightAudioEnabled !== false
+          ? '0.80 Hz deep hum -> flat smooth REM shield'
+          : (s.deepPinkEnabled ? `50 ms paired ${(s.fixedRateHz ?? 0.93).toFixed(2)} Hz pulses` : 'Quiet sleep tracking'),
+        active: activePhase === PHASES.DEEP_SLEEP || activePhase === PHASES.REM_SLEEP,
       },
       {
         time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
