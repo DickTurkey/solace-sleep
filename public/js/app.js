@@ -80,6 +80,7 @@ class SolaceApp {
     this.isUserAdjustingVolume = false;
     this.lastProcessedUiEventSeq = 0;
     this.onsetPreviewPlaying = false;
+    this.dawnPreviewPlaying = false;
     this.authMode = 'login';
     this.wakeLock = null;
     this.deferredInstallPrompt = null;
@@ -468,6 +469,10 @@ class SolaceApp {
     }
     if (action === 'onset_audio_fade_off') {
       this.audio.fadeOutOnset(payload.fadeSec || this.settings.onsetFadeOutSec);
+      return;
+    }
+    if (action === 'dawn_chorus_start') {
+      this.audio.startDawnChorus({ ...payload, preview: this.sleepEngine.simulatedMode });
       return;
     }
     if (action === 'wake_chime') {
@@ -865,7 +870,25 @@ class SolaceApp {
     this._bindRange('rngSunriseMin', 'valSunriseMin', 'sunriseDurationMin', (v) => `${v} min`, () => this._renderNightTimeline());
     this._bindRange('rngSunriseMax', 'valSunriseMax', 'sunriseMaxPct', (v) => `${v}%`, () => this._renderNightTimeline());
     this._bindSwitch('chkSmartWake', 'smartLightSleepWake');
+    this._bindSwitch('chkDawnChorus', 'dawnChorusEnabled');
     this._bindSwitch('chkWakeChime', 'wakeChimeEnabled');
+
+    $('btnPreviewDawn').addEventListener('click', async () => {
+      if (this.dawnPreviewPlaying) {
+        this.dawnPreviewPlaying = false;
+        this.audio.stopDawnChorus(0.5);
+        $('btnPreviewDawn').textContent = 'Test Dawn Rain & Birds';
+        return;
+      }
+      this.dawnPreviewPlaying = true;
+      $('btnPreviewDawn').textContent = 'Stop Dawn Preview';
+      await this.audio.startDawnChorus({
+        preview: true,
+        startVolPct: 12,
+        maxVolPct: this.settings.dawnChorusMaxVolPct ?? 48,
+      });
+      this._toast('Previewing gentle morning rain and dawn songbirds...');
+    });
 
     // Pre-Wake Room Heating
     this._bindSwitch('chkHeatEnabled', 'heatEnabled', () => {
@@ -1744,6 +1767,7 @@ class SolaceApp {
     $('chkZeroBlue').checked = !!s.sunsetEndZeroBlueRed;
     $('chkSunsetAutoOff').checked = !!s.sunsetAutoOffOnSleep;
     $('chkSmartWake').checked = !!s.smartLightSleepWake;
+    $('chkDawnChorus').checked = s.dawnChorusEnabled !== false;
     $('chkWakeChime').checked = !!s.wakeChimeEnabled;
     $('chkHeatEnabled').checked = !!s.heatEnabled;
     $('chkAcEnabled').checked = !!s.acEnabled;
