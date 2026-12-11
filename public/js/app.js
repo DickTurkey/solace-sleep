@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211d';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211d';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211d';
-import { BleArmbandManager } from './ble-armband.js?v=20261211d';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211d';
-import { OvernightSimulator } from './simulator.js?v=20261211d';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211d';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211e';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211e';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211e';
+import { BleArmbandManager } from './ble-armband.js?v=20261211e';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211e';
+import { OvernightSimulator } from './simulator.js?v=20261211e';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211e';
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -365,7 +365,7 @@ class SolaceApp {
     const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
     const startVolPct = this.settings.onsetVolumePct;
 
-    await this.audio.startKeepAlive();
+    await this.audio.startKeepAlive(this.settings.deepPinkEnabled === true);
     if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && (!pos || pos.stage !== 'sunrise')) {
       await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
         breathInSec: this.settings.onsetBreathInSec,
@@ -396,6 +396,7 @@ class SolaceApp {
         this.dbMonitor.setCalibrationOffset(this.settings.micCalibrationOffsetDb ?? 0);
         this.dbMonitor.start(false);
       }
+      this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
       this._requestWakeLock();
       this._toast('Sleep Sanctuary active. Goodnight.');
     }
@@ -407,6 +408,7 @@ class SolaceApp {
       this.dbMonitor.stop();
     }
     this.audio.stopAll();
+    this.api.sendHubCommand('windows_quiet_off', {}, this.settings.localHubUrl).catch(() => {});
     this.rescuePreviewPlaying = false;
     if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Calm Me Down Now';
     if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Test Calm Rescue';
@@ -1919,7 +1921,7 @@ class SolaceApp {
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
     $('chkOnsetRamp').checked = !!s.onsetRampEnabled;
     $('chkMicDbGuard').checked = !!s.micDbGuardEnabled;
-    $('chkCalmRescueEnabled').checked = s.calmRescueEnabled !== false;
+    $('chkCalmRescueEnabled').checked = !!s.calmRescueEnabled;
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
     $('chkDeepPink').checked = !!s.deepPinkEnabled;
     $('chkLightEnabled').checked = !!s.lightEnabled;
