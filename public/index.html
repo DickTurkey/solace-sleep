@@ -1140,30 +1140,40 @@
 
             <div class="grid-2">
               <div>
-                <div class="field-stack">
-                  <label for="inpLocalHubUrl">Local Bedroom Hub Address (when on your Surface Pro / Mac)</label>
-                  <div style="display:flex;gap:8px;">
-                    <input type="text" id="inpLocalHubUrl" value="http://localhost:8765" style="flex:1;" />
-                    <button class="btn btn-sm btn-primary" id="btnCheckHub">Check Connection</button>
-                  </div>
-                </div>
-                <div class="muted-note" id="hubHardwareSummary" style="margin-top:12px;">
+                <div class="muted-note" id="hubHardwareSummary" style="margin-bottom:12px;">
                   Waiting for your Bedroom Hub to come online. You can still customize every setting and run Fast Sleep Preview right now.
                 </div>
+                <details id="hubAdvancedWrap" style="margin-top:8px;">
+                  <summary style="cursor:pointer;font-size:0.84rem;color:var(--text-dim);">Advanced Connection Settings (Windows PC / Mac)</summary>
+                  <div class="field-stack" style="margin-top:10px;">
+                    <label for="inpLocalHubUrl">Local Bedroom Hub Address (when on your Windows PC / Mac)</label>
+                    <div style="display:flex;gap:8px;">
+                      <input type="text" id="inpLocalHubUrl" value="http://localhost:8765" style="flex:1;" />
+                      <button class="btn btn-sm btn-primary" id="btnCheckHub">Check Connection</button>
+                    </div>
+                  </div>
+                </details>
               </div>
 
               <div>
-                <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">1-Click Download (PC, Mac, iOS &amp; Android)</strong>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-                  <a href="/api/download/windows-exe" class="btn btn-primary btn-sm" style="text-decoration:none;">Download for Windows PC (.exe)</a>
-                  <a href="/api/download/hub.zip?os=mac" class="btn btn-sm" style="text-decoration:none;">Download for Mac (.zip)</a>
-                  <a href="/download" class="btn btn-sm btn-warm" style="text-decoration:none;">iOS &amp; Android Download Page</a>
+                <div id="hubConnectedCompactWrap" style="display:none;background:rgba(46,204,167,0.08);border:1px solid rgba(46,204,167,0.28);border-radius:14px;padding:14px 16px;">
+                  <strong style="font-size:0.92rem;display:block;color:var(--teal);margin-bottom:4px;">PC Bedroom Hub Active</strong>
+                  <p style="font-size:0.84rem;color:var(--text-dim);margin:0 0 12px 0;">Running silently in the background on this computer (no extra install needed).</p>
+                  <a href="/download" class="btn btn-sm" style="text-decoration:none;">Add Phone / Tablet App (iOS &amp; Android)</a>
                 </div>
-                <ul class="step-list">
-                  <li><span class="step-num">1</span><span><strong>Windows PC:</strong> Download and double-click <strong>SolaceSleepSetup.exe</strong> above. It automatically uninstalls any previous version and runs silently in the background with zero black box.</span></li>
-                  <li><span class="step-num">2</span><span><strong>Mac:</strong> Unzip and open <code>Start_Solace_Hub.command</code>.</span></li>
-                  <li><span class="step-num">3</span><span><strong>iOS / Android:</strong> Open <a href="/download" style="color:var(--lavender);">/download</a> to scan the QR code and tap <strong>Share -&gt; Add to Home Screen</strong> for a full-screen app icon!</span></li>
-                </ul>
+                <div id="hubInstallCardWrap">
+                  <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">1-Click Download (PC, Mac, iOS &amp; Android)</strong>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                    <a href="/api/download/windows-exe" class="btn btn-primary btn-sm" style="text-decoration:none;">Download for Windows PC (.exe)</a>
+                    <a href="/api/download/hub.zip?os=mac" class="btn btn-sm" style="text-decoration:none;">Download for Mac (.zip)</a>
+                    <a href="/download" class="btn btn-sm btn-warm" style="text-decoration:none;">iOS &amp; Android Download Page</a>
+                  </div>
+                  <ul class="step-list">
+                    <li><span class="step-num">1</span><span><strong>Windows PC:</strong> Download and double-click <strong>SolaceSleepSetup.exe</strong> above. It automatically uninstalls any previous version, runs silently in the background (zero black box), and puts a <strong>Solace Sleep</strong> icon on your Desktop.</span></li>
+                    <li><span class="step-num">2</span><span><strong>Mac:</strong> Unzip and open <code>Start_Solace_Hub.command</code>.</span></li>
+                    <li><span class="step-num">3</span><span><strong>iOS / Android:</strong> Open <a href="/download" style="color:var(--lavender);">/download</a> to scan the QR code and tap <strong>Share -&gt; Add to Home Screen</strong> for a full-screen app icon.</span></li>
+                  </ul>
+                </div>
               </div>
             </div>
           </div>
@@ -1197,7 +1207,7 @@
               </div>
               <ul class="step-list" style="margin-bottom:14px;">
                 <li><span class="step-num">1</span><span>Plug the puck into USB power (do <em>not</em> add it to the BroadLink phone app). Make sure its blue light blinks in bursts of 4 flashes with a pause (if blinking nonstop, hold the reset pin for 5 sec until it switches to 4-blink bursts).</span></li>
-                <li><span class="step-num">2</span><span>Connect your Surface Pro / Mac Wi-Fi to <strong>BroadLinkProv</strong>, enter your home 2.4 GHz Wi-Fi below, and tap <strong>Connect Puck to Wi-Fi</strong>.</span></li>
+                <li><span class="step-num">2</span><span>Connect your Windows PC / Mac Wi-Fi to <strong>BroadLinkProv</strong>, enter your home 2.4 GHz Wi-Fi below, and tap <strong>Connect Puck to Wi-Fi</strong>.</span></li>
               </ul>
               <div class="field-row">
                 <div class="field-stack">
