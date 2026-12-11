@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solace-sleep-v3';
+const CACHE_NAME = 'solace-sleep-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -7,11 +7,13 @@ const STATIC_ASSETS = [
   '/css/styles.css',
   '/js/app.js',
   '/js/api.js',
+  '/js/adaptive-coach.js',
   '/js/audio-engine.js',
   '/js/ble-armband.js',
   '/js/sleep-engine.js',
   '/js/simulator.js',
   '/js/charts.js',
+  '/audio/solace-bedtime-calm.m4a',
   '/icons/icon.svg',
   '/icons/apple-touch-icon.png',
   '/icons/icon-192.png',
