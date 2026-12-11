@@ -73,6 +73,11 @@ export class SolaceAudioEngine {
     this.activeBurstNodes = new Set();
     this.previewTimer = null;
 
+    this.dawnNodes = [];
+    this.dawnGain = null;
+    this.dawnChirpTimer = null;
+    this.dawnRunning = false;
+
     // Speaker vs Headphones + Studio Masters + Custom Logic Pro Audio Track
     this.outputDevice = 'bose_speaker'; // 'bose_speaker' | 'headphones'
     this.customTrackBuffer = null;
@@ -1191,9 +1196,125 @@ export class SolaceAudioEngine {
     }
   }
 
+  // ---- STAGE 3: GRADUAL DAWN RAIN & MELODIC SONGBIRDS (6:00 AM -> 6:20 AM) ----
+  async startDawnChorus({ durationMin = 20, startVolPct = 6, maxVolPct = 48, preview = false } = {}) {
+    await this.ensureContext();
+    this.stopDawnChorus(0.2);
+
+    const now = this.ctx.currentTime;
+    const rampSec = preview ? 8 : Math.max(30, Number(durationMin || 20) * 60);
+    const startLin = Math.max(0.0005, this._percentToLinear(startVolPct) * 0.45);
+    const endLin = Math.max(startLin * 2, this._percentToLinear(maxVolPct) * 0.55);
+
+    const dawnGain = this.ctx.createGain();
+    dawnGain.gain.setValueAtTime(0.0001, now);
+    dawnGain.gain.exponentialRampToValueAtTime(startLin, now + 1.5);
+    dawnGain.gain.exponentialRampToValueAtTime(endLin, now + rampSec);
+    dawnGain.connect(this.masterIn);
+    this.dawnGain = dawnGain;
+    this.dawnRunning = true;
+
+    const rainSrc = this.ctx.createBufferSource();
+    rainSrc.buffer = this.pinkBuffer;
+    rainSrc.loop = true;
+
+    const rainHpf = this.ctx.createBiquadFilter();
+    rainHpf.type = 'highpass';
+    rainHpf.frequency.value = 320;
+
+    const rainLpf = this.ctx.createBiquadFilter();
+    rainLpf.type = 'lowpass';
+    rainLpf.frequency.setValueAtTime(2400, now);
+    rainLpf.frequency.linearRampToValueAtTime(3800, now + rampSec);
+
+    const rainGain = this.ctx.createGain();
+    rainGain.gain.value = 0.38;
+
+    rainSrc.connect(rainHpf);
+    rainHpf.connect(rainLpf);
+    rainLpf.connect(rainGain);
+    rainGain.connect(dawnGain);
+    rainSrc.start(now);
+
+    const birdLpf = this.ctx.createBiquadFilter();
+    birdLpf.type = 'lowpass';
+    birdLpf.frequency.value = 4500;
+    const birdBus = this.ctx.createGain();
+    birdBus.gain.value = 0.65;
+    birdLpf.connect(birdBus);
+    birdBus.connect(dawnGain);
+
+    this.dawnNodes = [rainSrc, rainHpf, rainLpf, rainGain, birdLpf, birdBus];
+    const startedMs = performance.now();
+
+    const playChirp = () => {
+      if (!this.dawnRunning || !this.ctx || !this.dawnGain) return;
+      const t = this.ctx.currentTime;
+      const baseHz = 2200 + Math.random() * 1400;
+      const notes = 2 + Math.floor(Math.random() * 3);
+
+      for (let i = 0; i < notes; i++) {
+        const nt = t + i * (0.11 + Math.random() * 0.05);
+        const dur = 0.075 + Math.random() * 0.06;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        const f0 = baseHz * (1 + (Math.random() - 0.5) * 0.12);
+        const f1 = f0 * (1.12 + Math.random() * 0.18);
+        osc.frequency.setValueAtTime(f0, nt);
+        osc.frequency.exponentialRampToValueAtTime(Math.min(4400, f1), nt + dur * 0.7);
+
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, nt);
+        g.gain.linearRampToValueAtTime(0.16, nt + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.0001, nt + dur);
+
+        osc.connect(g);
+        g.connect(birdLpf);
+        osc.start(nt);
+        osc.stop(nt + dur + 0.03);
+      }
+
+      const frac = Math.min(1, (performance.now() - startedMs) / (rampSec * 1000));
+      const waitMs = preview
+        ? 1200 + Math.random() * 1000
+        : Math.round((7800 - frac * 4800) + (Math.random() - 0.5) * 1400);
+      this.dawnChirpTimer = setTimeout(playChirp, Math.max(900, waitMs));
+    };
+
+    this.dawnChirpTimer = setTimeout(playChirp, preview ? 450 : 2500);
+  }
+
+  stopDawnChorus(fadeSec = 1.2) {
+    this.dawnRunning = false;
+    if (this.dawnChirpTimer) {
+      clearTimeout(this.dawnChirpTimer);
+      this.dawnChirpTimer = null;
+    }
+    const nodes = this.dawnNodes;
+    const gain = this.dawnGain;
+    this.dawnNodes = [];
+    this.dawnGain = null;
+    if (gain && this.ctx) {
+      const now = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, Math.max(0.05, fadeSec / 4));
+      } catch {}
+    }
+    if (nodes.length) {
+      setTimeout(() => {
+        nodes.forEach((n) => {
+          try { if (typeof n.stop === 'function') n.stop(); } catch {}
+          try { n.disconnect(); } catch {}
+        });
+      }, Math.round(fadeSec * 1000) + 120);
+    }
+  }
+
   stopAll() {
     this.stopPreview();
     this.stopOnsetSound(0.3);
+    this.stopDawnChorus(0.3);
     this.emergencySilenceBursts();
     this.stopKeepAlive();
   }
