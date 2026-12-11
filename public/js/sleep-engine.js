@@ -92,7 +92,7 @@ export class OvernightSleepEngine {
 
     // Room automation one-shot flags
     this.didSunsetStart = false;
-    this.activeSunsetDurationMin = 45;
+    this.activeSunsetDurationMin = 150;
     this.didSunsetHoldLog = false;
     this.didSleepAcCool = false;
     this.didBedPadNight = false;
@@ -163,7 +163,7 @@ export class OvernightSleepEngine {
     // 1. Evening Light Wind-Down calibrated to hit barely-visible 1% zero-blue ~630nm red BY 10:30 PM (bedtime)
     if (this.settings.lightEnabled) {
       this.didSunsetStart = true;
-      let sunsetDur = this.settings.sunsetDurationMin || 45;
+      let sunsetDur = this.settings.sunsetDurationMin || 150;
 
       if (!this.simulatedMode && this.settings.sunsetFinishByBedtime !== false) {
         const now = new Date();
@@ -173,13 +173,17 @@ export class OvernightSleepEngine {
         if (minsUntilBed > 720) minsUntilBed -= 1440;
         if (minsUntilBed < -720) minsUntilBed += 1440;
 
-        if (minsUntilBed >= 2 && minsUntilBed <= 120) {
+        if (minsUntilBed >= 2 && minsUntilBed <= 240) {
+          const fullDur = Math.max(sunsetDur, minsUntilBed);
+          const initProg = Math.min(0.96, Math.max(0, (fullDur - minsUntilBed) / Math.max(1, fullDur)));
           sunsetDur = minsUntilBed;
           this.activeSunsetDurationMin = sunsetDur;
           this._roomAction('sunset_start', {
-            durationMin: sunsetDur,
-            startWarmthK: this.settings.sunsetStartWarmthK || 2400,
+            durationMin: fullDur,
+            startWarmthK: this.settings.sunsetStartWarmthK || 2600,
             endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
+            startBriPct: 45,
+            initialProgress: initProg,
           });
           this._logEvent(
             `Dimming bedside light slowly over ${sunsetDur} min so it reaches barely-visible 1% zero-blue sleep red right at ${this._formatClock(bedMin)}.`
@@ -195,7 +199,7 @@ export class OvernightSleepEngine {
           this.activeSunsetDurationMin = sunsetDur;
           this._roomAction('sunset_start', {
             durationMin: sunsetDur,
-            startWarmthK: this.settings.sunsetStartWarmthK || 2400,
+            startWarmthK: this.settings.sunsetStartWarmthK || 2600,
             endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
           });
         }
@@ -203,7 +207,7 @@ export class OvernightSleepEngine {
         this.activeSunsetDurationMin = sunsetDur;
         this._roomAction('sunset_start', {
           durationMin: sunsetDur,
-          startWarmthK: this.settings.sunsetStartWarmthK || 2400,
+          startWarmthK: this.settings.sunsetStartWarmthK || 2600,
           endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
         });
       }
@@ -515,13 +519,13 @@ export class OvernightSleepEngine {
       this.sunriseElapsedSec = this.simElapsedSec;
       this._setPhase(
         PHASES.SUNRISE_WAKE,
-        `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${this.settings.sunriseMaxPct || 100}% crisp sunlight by wake time).`
+        `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${Math.min(70, this.settings.sunriseMaxPct || 70)}% max daylight by wake time).`
       );
       if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
         this._roomAction('sunrise_start', {
           durationMin: sunriseDur,
           startPct: this.settings.sunriseStartPct || 1,
-          maxPct: this.settings.sunriseMaxPct || 100,
+          maxPct: Math.min(70, this.settings.sunriseMaxPct || 70),
           endWarmthK: this.settings.sunriseEndWarmthK || 6500,
         });
       }
