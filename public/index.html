@@ -458,10 +458,31 @@
               <div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Falling-Asleep Volume</span>
+                    <span class="control-label">Current Sleep Audio Volume</span>
                     <span class="control-val" id="valOnsetVol">24%</span>
                   </div>
-                  <input type="range" id="rngOnsetVol" min="5" max="80" value="24" />
+                  <input type="range" id="rngOnsetVol" min="5" max="85" value="24" />
+                </div>
+                <div class="control-row">
+                  <div>
+                    <div class="control-label">Auto-Swell Volume Over Time Until Asleep</div>
+                    <div class="control-help">Starts quiet at the start of your schedule and slowly swells until your armband confirms sleep.</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkOnsetRamp" checked /><span class="switch-track"></span></label>
+                </div>
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Starting Music Volume (Start of Schedule)</span>
+                    <span class="control-val" id="valOnsetStartVol">12%</span>
+                  </div>
+                  <input type="range" id="rngOnsetStartVol" min="5" max="50" step="1" value="12" />
+                </div>
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Peak Music Volume (Until Armband Confirms Sleep)</span>
+                    <span class="control-val" id="valOnsetPeakVol">75%</span>
+                  </div>
+                  <input type="range" id="rngOnsetPeakVol" min="25" max="85" step="1" value="75" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
@@ -632,10 +653,24 @@
 
                 <div class="slider-group" style="margin-top:10px;">
                   <div class="slider-head">
-                    <span class="control-label">Natural Sunset Dim-Down Length (8:00 PM to 10:30 PM = 150 min)</span>
-                    <span class="control-val" id="valSunsetMin">150 min</span>
+                    <span class="control-label">Red-Light Sunset Length (8:30 PM -&gt; 10:00 PM Full Red -&gt; 10:30 PM 1% Red)</span>
+                    <span class="control-val" id="valSunsetMin">120 min</span>
                   </div>
-                  <input type="range" id="rngSunsetMin" min="15" max="180" step="5" value="150" />
+                  <input type="range" id="rngSunsetMin" min="15" max="180" step="5" value="120" />
+                </div>
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Starting Bulb Brightness (Dims Over Time to 1%)</span>
+                    <span class="control-val" id="valSunsetStartBri">45%</span>
+                  </div>
+                  <input type="range" id="rngSunsetStartBri" min="10" max="70" step="5" value="45" />
+                </div>
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Starting Bulb Redness / Warmth (Shifts to Full Red)</span>
+                    <span class="control-val" id="valSunsetWarmth">1800K Deep Red-Amber</span>
+                  </div>
+                  <input type="range" id="rngSunsetWarmth" min="1500" max="3000" step="100" value="1800" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -979,6 +1014,10 @@
                   <div class="control-help">As soon as you wake up and move around (or take off your armband), wakes TV briefly, resets picture back to Normal, and shuts it right back off.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkRokuTvMorningRestore" checked /><span class="switch-track"></span></label>
+              </div>
+
+              <div style="margin-top:12px;background:rgba(255,180,84,0.10);border:1px solid rgba(255,180,84,0.32);border-radius:12px;padding:10px 12px;font-size:0.82rem;color:var(--text-dim);">
+                <strong>Quick 10-Second Roku TV Setup:</strong> On your TV, open <strong>Settings -&gt; System -&gt; Advanced system settings -&gt; Control by mobile apps -&gt; Network access -&gt; Permissive</strong> (and check <strong>Power -&gt; Fast TV start</strong>). Start playing a show or video before clicking <strong>Test Night Mode</strong> (Roku hides Picture Settings on the Home menu).
               </div>
 
               <details style="margin-top:12px;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:12px;padding:10px 12px;">
