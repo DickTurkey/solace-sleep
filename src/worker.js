@@ -43,15 +43,15 @@ export const DEFAULT_SETTINGS = {
 
   // LIFX Bedroom Lighting (Pre-10:30 PM Zero-Blue Wind-Down -> 1% Red @ 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 45,
-  sunsetStartWarmthK: 2400,
+  sunsetDurationMin: 150,
+  sunsetStartWarmthK: 2600,
   sunsetEndZeroBlueRed: true,
   sunsetFinishByBedtime: true,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
   sunriseDurationMin: 45,
   sunriseStartPct: 1,
-  sunriseMaxPct: 100,
+  sunriseMaxPct: 70,
   sunriseEndWarmthK: 6500,
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost — Room ALREADY Warm BY Wake-Up Time!)
@@ -784,6 +784,29 @@ export default {
             },
           })
         );
+      }
+
+      // Native Windows PC Installer (.exe) — streamed privately behind owner login!
+      if (pathname === '/api/download/windows-exe' && request.method === 'GET') {
+        const authedUser = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
+        if (!authedUser) {
+          return json({ error: 'Owner sign-in required to download the Windows installer.' }, 401);
+        }
+        const releaseUrl = 'https://github.com/DickTurkey/solace-sleep/releases/latest/download/SolaceSleepSetup.exe';
+        const upstream = await fetch(releaseUrl, {
+          redirect: 'follow',
+          headers: { 'user-agent': 'SolaceSleep-Worker/2.0' },
+        });
+        if (!upstream.ok || !upstream.body) {
+          return json({ error: 'Windows installer is still building — please refresh in 1 minute.' }, 503);
+        }
+        const headers = new Headers();
+        headers.set('content-type', 'application/octet-stream');
+        headers.set('content-disposition', 'attachment; filename="SolaceSleepSetup.exe"');
+        headers.set('cache-control', 'private, no-store');
+        const len = upstream.headers.get('content-length');
+        if (len) headers.set('content-length', len);
+        return withStealthHeaders(new Response(upstream.body, { status: 200, headers }));
       }
 
       // One-Click Pre-Paired Bedroom Hub Download (Strictly Private to Owner!)
