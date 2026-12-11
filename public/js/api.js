@@ -13,12 +13,12 @@ export const DEFAULT_SETTINGS = {
 
   // Falling Asleep Audio (Stage 1 - NCBI 60->48 BPM & 0.10 Hz 4s:6s vagal calm, auto-fades OFF when asleep)
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
+  onsetSoundMode: 'pink_masking', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
   onsetVolumePct: 24,
-  onsetRampEnabled: true,
+  onsetRampEnabled: false,
   onsetStartVolumePct: 12,
   onsetPeakVolumePct: 75,
-  micDbGuardEnabled: true,
+  micDbGuardEnabled: false,
   micMaxOnsetDb: 50,
   micMaxDeepDb: 45,
   micCalibrationOffsetDb: 5,
