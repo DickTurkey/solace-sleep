@@ -417,12 +417,27 @@ class SolaceApp {
 
   _handleBiometricReading(reading) {
     const meta = PHASE_META[this.sleepEngine.phase] || PHASE_META.IDLE;
-    $('valStage').textContent = meta.shortStage || 'Standby';
-    if (reading.br !== null && reading.br !== undefined) {
+    if (this.sleepEngine.running) {
+      $('valStage').textContent = meta.shortStage || 'Standby';
+    } else {
+      $('valStage').textContent = reading.present ? 'Live Signal OK' : 'Locking Pulse...';
+    }
+    if (reading.present === false) {
+      $('valBr').textContent = '--';
+    } else if (reading.br !== null && reading.br !== undefined) {
       $('valBr').textContent = reading.br.toFixed(1);
     }
-    $('valSteadiness').textContent = Math.round(this.sleepEngine.currentSteadiness || 88);
-    const waveVal = typeof reading.wave === 'number' ? reading.wave : Math.sin(Date.now() / 1200) * 0.4;
+    const liveSteadiness = this.sleepEngine.running
+      ? Math.round(this.sleepEngine.currentSteadiness || 88)
+      : reading.present
+        ? Math.max(45, Math.min(99, Math.round(96 - (reading.movement ?? 0) * 1.5)))
+        : 0;
+    $('valSteadiness').textContent = liveSteadiness > 0 ? liveSteadiness : '--';
+    const waveVal = reading.present === false
+      ? 0
+      : typeof reading.wave === 'number'
+        ? reading.wave
+        : Math.sin(Date.now() / 1200) * 0.4;
     this.waveChart.push(waveVal, meta.color);
 
     // Adaptive breathing-ocean pacing gently stays ~10% slower than live breathing rate
