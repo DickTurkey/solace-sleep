@@ -1,30 +1,27 @@
 /**
- * api.js — Cloud Account Sync (Cloudflare Worker + D1) + Local Bedroom Hub Bridge.
+ * api.js - Cloud Account Sync (Cloudflare Worker + D1) + Local Bedroom Hub Bridge.
  *
- * Works seamlessly in two modes:
- * 1. Signed-in Cloud Account: syncs settings, remote codes, sleep logs, and live
- *    Bedroom Hub commands across iPhone, Android, Mac, and Windows PC.
- * 2. Guest / Offline Mode: stores everything safely in localStorage so Devin can
- *    try the entire app immediately without even creating an account first.
+ * Strictly enforces ZERO heart-rate storage across browser localStorage and Cloud Sync.
  */
 
 export const DEFAULT_SETTINGS = {
   bedtime: '22:30',
-  wakeWindowStart: '06:15',
+  wakeWindowStart: '06:30',
   wakeWindowEnd: '06:45',
   smartLightSleepWake: true,
+  autoDailySunAndHeat: true,
 
-  // Falling Asleep Audio (Stage 1)
+  // Falling Asleep Audio (Stage 1 - NCBI 60->48 BPM & 0.10 Hz 4s:6s vagal calm, auto-fades OFF when asleep)
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
-  onsetVolumePct: 40,
+  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
+  onsetVolumePct: 24,
   onsetBreathInSec: 4.0,
   onsetBreathOutSec: 6.0,
   onsetAdaptivePace: true,
   onsetFadeOutSec: 45,
   onsetFallbackTimerMin: 35,
 
-  // Deep Sleep Pink Noise Bursts (Stage 3 — Ngo et al. 2013 Neuron / 2015 J Neurosci PMC4412888)
+  // Deep Sleep Pink Noise Bursts (Stage 2 - Ngo et al. 2013 Neuron / 2015 J Neurosci PMC4412888)
   deepPinkEnabled: true,
   burstMode: 'fixed', // 'fixed' | 'breath'
   fixedRateHz: 0.93, // Exact 1.075 s 2-click ISI + 2.5 s refractory rest (Ngo 2015)
@@ -33,27 +30,28 @@ export const DEFAULT_SETTINGS = {
   keepAliveLevel: 6,
   btLatencyMs: 200,
   stableMinutesRequired: 8,
-  activeWindowHours: 3.5, // Exact first 210 min (3.5h) SWS window — zero second-half REM overlap!
+  activeWindowHours: 3.5, // Exact first 210 min (3.5h) SWS window - zero second-half REM overlap
   maxBreathRate: 15.5,
   hrJumpStopBpm: 8,
   movementCutoffPct: 18,
   cooldownSec: 25,
 
-  // Bedside LIFX Lighting (Zero-Blue Sunset & Exponential Sunrise — Brown 2022; Hilditch 2022)
+  // Bedside LIFX Lighting (Pre-10:30 PM Wind-Down -> 1% ~630nm Red BY 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 25,
-  sunsetStartWarmthK: 2600,
+  sunsetDurationMin: 45,
+  sunsetStartWarmthK: 2400,
   sunsetEndZeroBlueRed: true,
+  sunsetFinishByBedtime: true,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
-  sunriseDurationMin: 30,
+  sunriseDurationMin: 45,
   sunriseStartPct: 1,
-  sunriseMaxPct: 85,
-  sunriseEndWarmthK: 6000, // Blue-enriched morning daylight cuts sleep inertia (Hilditch 2022)
+  sunriseMaxPct: 100,
+  sunriseEndWarmthK: 6500, // Full-blast blue-enriched morning daylight at wake time
 
-  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost — Campanella 2024; Moyen 2024)
+  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Room ALREADY Warm BY Wake-Up Time)
   heatEnabled: true,
-  heatLeadTimeMin: 30,
+  heatLeadTimeMin: 40,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
   heatAutoOffAfterWakeMin: 30,
   heatAcBoostShutoffMin: 15,
@@ -87,7 +85,7 @@ export const DEFAULT_SETTINGS = {
   downstairsHeatLeadTimeMin: 30,
   downstairsHeatAutoOffAfterWakeMin: 60,
 
-  // Bedtime Roku TV (No-Blue Picture Mode, Auto-Off on Sleep & Morning Restore)
+  // Bedtime Roku TV (No-Blue Picture Mode, Auto-Off on Sleep & Awake-and-Moving Morning Restore)
   rokuTvEnabled: true,
   rokuTvIp: '',
   rokuTvNightModeAtBedtime: true,
@@ -98,14 +96,25 @@ export const DEFAULT_SETTINGS = {
   rokuTvNormalMacro: 'Info,Down,Select,Down,Left,Back',
   rokuTvStepDelayMs: 600,
 
-  // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (Bluetooth Bose Speaker)
+  // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (5-Min Post-Wake Delay on Bose Speaker)
   pandoraEnabled: true,
   pandoraStationUrl: '',
   pandoraTriggerOnMoving: true,
   pandoraTriggerOnBandOff: true,
+  pandoraDelayAfterWakeMin: 5,
   pcSpeakerVolumePct: 55,
 
-  // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler — default 7:20 AM!)
+  // Smart Self-Learning Adaptive Sleep Optimizer (Zero Heart-Rate Storage - Outcome Learning Only)
+  autoAdaptEnabled: true,
+  adaptiveLearner: {
+    nightsAnalyzed: 0,
+    soundScores: {},
+    hzScores: {},
+    historyNotes: [],
+    lastUndoSnapshot: null,
+  },
+
+  // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler - default 7:20 AM)
   masterAllOffEnabled: true,
   masterAllOffTime: '07:20',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
@@ -120,12 +129,12 @@ export const DEFAULT_SETTINGS = {
     music: true,
   },
 
-  // Individual 24/7 Device Schedules (PC Hub runs these by local clock!)
+  // Individual 24/7 Device Schedules (PC Hub runs these by local clock)
   deviceSchedules: {
     light: { enabled: false, onTime: '22:30', offTime: '07:20', days: 'all' },
-    heat: { enabled: false, onTime: '05:45', offTime: '07:20', days: 'all' },
+    heat: { enabled: false, onTime: '05:50', offTime: '07:20', days: 'all' },
     ac: { enabled: false, onTime: '23:00', offTime: '07:20', days: 'all' },
-    downstairs: { enabled: true, onTime: '05:45', offTime: '07:20', days: 'all' },
+    downstairs: { enabled: true, onTime: '05:50', offTime: '07:20', days: 'all' },
     catPad: { enabled: true, onTime: '22:30', offTime: '07:20', days: 'all' },
     bedPad: { enabled: false, onTime: '22:10', offTime: '07:20', days: 'all' },
     tv: { enabled: false, onTime: '22:30', offTime: '07:20', days: 'all' },
@@ -144,6 +153,33 @@ const LS_SETTINGS = 'solace_settings_v2';
 const LS_SESSIONS = 'solace_sessions_v2';
 const LS_IR_CODES = 'solace_ir_codes_v2';
 
+export function sanitizeSessionRecord(session) {
+  if (!session || typeof session !== 'object') return session;
+  const cleanSummary = { ...(session.summary || {}) };
+  delete cleanSummary.lowestHr;
+  delete cleanSummary.hr;
+  delete cleanSummary.hrBaseline;
+  delete cleanSummary.rmssd;
+  delete cleanSummary.avgCalmnessMs;
+  delete cleanSummary.heartRate;
+
+  const cleanTimeline = Array.isArray(session.timeline)
+    ? session.timeline.map((pt) => {
+        const c = { ...(pt || {}) };
+        delete c.hr;
+        delete c.rmssd;
+        delete c.heartRate;
+        return c;
+      })
+    : [];
+
+  return {
+    ...session,
+    summary: cleanSummary,
+    timeline: cleanTimeline,
+  };
+}
+
 export function mergeWithDefaults(raw = {}) {
   const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
   merged.masterAllOffTargets = {
@@ -155,6 +191,14 @@ export function mergeWithDefaults(raw = {}) {
     sched[k] = { ...def, ...((raw && raw.deviceSchedules && raw.deviceSchedules[k]) || {}) };
   }
   merged.deviceSchedules = sched;
+  const rawLearn = (raw && raw.adaptiveLearner) || {};
+  merged.adaptiveLearner = {
+    nightsAnalyzed: Number(rawLearn.nightsAnalyzed) || 0,
+    soundScores: { ...(rawLearn.soundScores || {}) },
+    hzScores: { ...(rawLearn.hzScores || {}) },
+    historyNotes: Array.isArray(rawLearn.historyNotes) ? [...rawLearn.historyNotes] : [],
+    lastUndoSnapshot: rawLearn.lastUndoSnapshot ? { ...rawLearn.lastUndoSnapshot } : null,
+  };
   return merged;
 }
 
@@ -235,7 +279,6 @@ export class SolaceApi {
         console.warn('Cloud settings sync skipped:', e.message);
       }
     }
-    // Also push straight to local Bedroom Hub if reachable
     this._pushSettingsToLocalHub(merged).catch(() => {});
     return merged;
   }
@@ -262,7 +305,6 @@ export class SolaceApi {
       body: JSON.stringify({ email, password, displayName }),
     });
     this.user = data.user;
-    // Push any local settings customized before signup
     const local = this.loadLocalSettings();
     await this.saveSettings(local);
     return { user: this.user, settings: local };
@@ -292,10 +334,13 @@ export class SolaceApi {
     return data.hubToken;
   }
 
-  // ---- SLEEP SESSIONS ----
+  // ---- SLEEP SESSIONS (ZERO HEART-RATE RECORDED) ----
   loadLocalSessions() {
     try {
-      return JSON.parse(localStorage.getItem(LS_SESSIONS) || '[]');
+      const parsed = JSON.parse(localStorage.getItem(LS_SESSIONS) || '[]');
+      const cleaned = Array.isArray(parsed) ? parsed.map(sanitizeSessionRecord) : [];
+      localStorage.setItem(LS_SESSIONS, JSON.stringify(cleaned));
+      return cleaned;
     } catch {
       return [];
     }
@@ -305,7 +350,7 @@ export class SolaceApi {
     if (this.cloudAvailable && this.user) {
       try {
         const data = await this._fetchJson('/api/sessions');
-        const list = data.sessions || [];
+        const list = (data.sessions || []).map(sanitizeSessionRecord);
         localStorage.setItem(LS_SESSIONS, JSON.stringify(list));
         return list;
       } catch {}
@@ -314,14 +359,15 @@ export class SolaceApi {
   }
 
   async saveSession(session) {
-    const list = this.loadLocalSessions().filter((s) => s.id !== session.id);
-    list.unshift(session);
+    const cleanSession = sanitizeSessionRecord(session);
+    const list = this.loadLocalSessions().filter((s) => s.id !== cleanSession.id);
+    list.unshift(cleanSession);
     localStorage.setItem(LS_SESSIONS, JSON.stringify(list.slice(0, 30)));
     if (this.cloudAvailable && this.user) {
       try {
         await this._fetchJson('/api/sessions', {
           method: 'POST',
-          body: JSON.stringify(session),
+          body: JSON.stringify(cleanSession),
         });
       } catch (e) {
         console.warn('Cloud session save skipped:', e.message);
@@ -424,7 +470,6 @@ export class SolaceApi {
   }
 
   async sendHubCommand(commandType, payload = {}, localHubUrl = '') {
-    // 1. Try direct zero-latency local Bedroom Hub first (when on Surface Pro / Mac)
     if (this.localHubReachable && localHubUrl) {
       try {
         const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/command`, {
@@ -437,7 +482,6 @@ export class SolaceApi {
       } catch {}
     }
 
-    // 2. Fallback to Cloud Command Queue (works from iPhone / Android / anywhere!)
     if (this.cloudAvailable && this.user) {
       const data = await this._fetchJson('/api/hub/command', {
         method: 'POST',
