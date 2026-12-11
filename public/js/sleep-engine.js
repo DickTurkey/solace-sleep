@@ -66,6 +66,9 @@ export class OvernightSleepEngine {
 
     // Strictly ephemeral in-RAM real-time triggers (NEVER saved or exported)
     this.hrBaseline = null;
+    this.awakeHrBaseline = null;
+    this._awakeHrSamples = [];
+    this.deepDropCalmSec = 0;
     this.lowestHr = null;
     this.rmssdBaseline = null;
     this.tonicHrAvg = null;
@@ -657,6 +660,13 @@ export class OvernightSleepEngine {
 
     // 1. Ephemeral in-RAM autonomic state tracking (never stored or displayed as BPM)
     if (typeof reading.hr === 'number' && !Number.isNaN(reading.hr)) {
+      if (reading.hr > 30 && !this.asleepConfirmed && (this.simElapsedSec < 90 || this._awakeHrSamples.length < 20)) {
+        this._awakeHrSamples.push(reading.hr);
+        if (this._awakeHrSamples.length >= 6) {
+          const sorted = [...this._awakeHrSamples].sort((a, b) => a - b);
+          this.awakeHrBaseline = sorted[Math.floor(sorted.length / 2)];
+        }
+      }
       if (this.hrBaseline === null) this.hrBaseline = reading.hr;
       if (this.lowestHr === null || reading.hr < this.lowestHr) this.lowestHr = reading.hr;
       if (reading.movement < this.settings.movementCutoffPct && Math.abs(reading.hr - this.hrBaseline) < this.settings.hrJumpStopBpm) {
@@ -696,40 +706,60 @@ export class OvernightSleepEngine {
     }
 
     // 2. Sleep-onset detection (Stage 1 -> Stage 2)
-    const pulseSettled = reading.hr !== null && this.hrBaseline !== null && reading.hr <= this.hrBaseline + 2;
-    const isStill = reading.present !== false && (reading.movement ?? 0) < this.settings.movementCutoffPct;
+    //    Requires either a real sleep-onset pulse drop (>= 6% / 4+ BPM below awake resting baseline)
+    //    sustained while motionless, or prolonged complete stillness (prevents false shutoff while awake watching TV).
+    const reqDropBpm = this.awakeHrBaseline !== null ? Math.max(4, Math.round(this.awakeHrBaseline * 0.06)) : 4;
+    const hasSleepHrDrop =
+      reading.hr !== null && this.awakeHrBaseline !== null && reading.hr <= this.awakeHrBaseline - reqDropBpm;
+    const pulseSettled = reading.hr !== null && this.hrBaseline !== null && reading.hr <= this.hrBaseline + 1;
+    const isStill = reading.present !== false && (reading.movement ?? 0) < Math.min(12, this.settings.movementCutoffPct);
     const brSlow = reading.br === null || reading.br <= this.settings.maxBreathRate + 1.5;
 
     if (!this.asleepConfirmed) {
-      if (isStill && pulseSettled && brSlow && steadiness >= 68) {
-        this.calmForAsleepSec += dtSec;
+      if (isStill && hasSleepHrDrop && brSlow && steadiness >= 70) {
+        this.deepDropCalmSec += dtSec;
       } else {
-        this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - dtSec * 0.5);
+        this.deepDropCalmSec = Math.max(0, this.deepDropCalmSec - dtSec * 1.5);
       }
 
-      const onsetNeedSec = this.simulatedMode ? 180 : 300; // 5 calm minutes confirms sleep onset
-      const tvAutoOffSec = this.simulatedMode ? 110 : 180; // 3 calm minutes -> drifting off -> turn Roku TV off
+      if (isStill && pulseSettled && brSlow && steadiness >= 72) {
+        this.calmForAsleepSec += dtSec;
+      } else {
+        this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - dtSec * 2.0);
+      }
+
       const inPreBedWindow =
         !this.simulatedMode &&
         this.scheduleStartPos?.stage === 'winddown' &&
         this.computeSchedulePosition(this.settings).stage === 'winddown';
-      const fallbackTriggered = !inPreBedWindow && elapsedMin >= this.settings.onsetFallbackTimerMin;
+      const hasLiveArmband = this.hrBaseline !== null;
+      const fallbackTriggered =
+        !inPreBedWindow &&
+        elapsedMin >= this.settings.onsetFallbackTimerMin &&
+        (!hasLiveArmband || this.calmForAsleepSec >= 420);
+
+      const tvReady = this.simulatedMode
+        ? this.calmForAsleepSec >= 110
+        : this.deepDropCalmSec >= 420 || this.calmForAsleepSec >= 960;
+      const sleepReady = this.simulatedMode
+        ? this.calmForAsleepSec >= 180
+        : this.deepDropCalmSec >= 540 || this.calmForAsleepSec >= 1080;
 
       if (
         !this.didTvSleepOff &&
         this.settings.rokuTvEnabled &&
         this.settings.rokuTvAutoOffOnSleep &&
-        this.calmForAsleepSec >= tvAutoOffSec
+        tvReady
       ) {
         this.didTvSleepOff = true;
         this._roomAction('tv_power_off', {
           ip: this.settings.rokuTvIp || '',
           usedNightMode: this.didTvNightMode,
         });
-        this._logEvent('Armband shows you drifting into sleep: automatically turning your Roku TV off.');
+        this._logEvent('Armband shows genuine sleep-onset pulse drop and stillness: automatically turning your Roku TV off.');
       }
 
-      if (this.calmForAsleepSec >= onsetNeedSec || fallbackTriggered) {
+      if (sleepReady || fallbackTriggered) {
         this.asleepConfirmed = true;
         this.asleepAtElapsedSec = this.simElapsedSec;
         this._transitionToAsleep(
