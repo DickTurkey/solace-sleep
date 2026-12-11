@@ -11,7 +11,7 @@
 
 import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js';
 import { AdaptiveSleepCoach } from './adaptive-coach.js';
-import { SolaceAudioEngine } from './audio-engine.js';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js';
 import { BleArmbandManager } from './ble-armband.js';
 import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js';
 import { OvernightSimulator } from './simulator.js';
@@ -64,6 +64,12 @@ class SolaceApp {
   constructor() {
     this.api = new SolaceApi();
     this.audio = new SolaceAudioEngine();
+    this._dbOverSinceMs = 0;
+    this._lastDbNudgeMs = 0;
+    this.dbMonitor = new RoomDecibelMonitor({
+      onReading: (r) => this._handleRoomDbReading(r),
+      onStatus: (st) => this._handleRoomDbStatus(st),
+    });
     this.settings = mergeWithDefaults({});
     this.sessions = [];
     this.learnedCodes = new Map();
@@ -369,6 +375,10 @@ class SolaceApp {
       this.simulator.start(spd);
       this._toast(`Fast Sleep Preview started (${spd}x speed): listen to the wind-down and audio.`);
     } else {
+      if (this.settings.micDbGuardEnabled !== false) {
+        this.dbMonitor.setCalibrationOffset(this.settings.micCalibrationOffsetDb ?? 0);
+        this.dbMonitor.start(false);
+      }
       this._requestWakeLock();
       this._toast('Sleep Sanctuary active. Goodnight.');
     }
@@ -376,6 +386,9 @@ class SolaceApp {
 
   _stopSleepSession() {
     this.simulator.stop();
+    if (!this.dbMonitor.manualTest) {
+      this.dbMonitor.stop();
+    }
     this.audio.stopAll();
     this._releaseWakeLock();
     const record = this.sleepEngine.stop(true);
@@ -716,6 +729,103 @@ class SolaceApp {
     this._bindRange('rngStableMin', 'valStableMin', 'stableMinutesRequired', (v) => `${v} min`);
     this._bindRange('rngHrJump', 'valHrJump', 'hrJumpStopBpm', (v) => `Level ${v}`);
     this._bindRange('rngCooldown', 'valCooldown', 'cooldownSec', (v) => `${v} s`);
+
+    // Live Room Decibel Safety Guard (Built-In PC Mic Only)
+    $('btnToggleMicMeter').addEventListener('click', async () => {
+      if (this.dbMonitor.running) {
+        this.dbMonitor.stop();
+        return;
+      }
+      this.dbMonitor.setCalibrationOffset(this.settings.micCalibrationOffsetDb ?? 0);
+      await this.dbMonitor.start(true);
+    });
+    this._bindSwitch('chkMicDbGuard', 'micDbGuardEnabled');
+    this._bindRange('rngMicMaxOnsetDb', 'valMicMaxOnsetDb', 'micMaxOnsetDb', (v) => `${v} dB`);
+    this._bindRange('rngMicMaxDeepDb', 'valMicMaxDeepDb', 'micMaxDeepDb', (v) => `${v} dB`);
+    this._bindRange('rngMicCalOffset', 'valMicCalOffset', 'micCalibrationOffsetDb', (v) => {
+      const n = Number(v) || 0;
+      return `${n > 0 ? '+' : ''}${n} dB`;
+    }, (v) => this.dbMonitor.setCalibrationOffset(v));
+  }
+
+  _handleRoomDbStatus(st) {
+    const btn = $('btnToggleMicMeter');
+    const badge = $('badgeLiveRoomDb');
+    const src = $('txtMicSource');
+    if (st.running) {
+      btn.textContent = 'Stop Mic Meter';
+      badge.className = 'badge teal';
+      badge.textContent = 'Listening Live';
+      src.textContent = `Mic: ${st.micLabel || 'Built-In PC Microphone'} (zero audio saved)`;
+    } else {
+      btn.textContent = 'Test Mic Meter';
+      badge.className = st.error ? 'badge warm' : 'badge';
+      badge.textContent = st.error ? 'Mic Off' : 'Mic Standby';
+      src.textContent = st.error || 'Uses built-in PC microphone only (zero recording)';
+      $('valLiveRoomDb').textContent = '-- dB';
+      $('valTonightRoomDb').textContent = '-- dB';
+      $('barLiveRoomDb').style.width = '0%';
+      this._dbOverSinceMs = 0;
+    }
+  }
+
+  _handleRoomDbReading(r) {
+    $('valLiveRoomDb').textContent = `${r.db} dB`;
+    $('valTonightRoomDb').textContent = `${r.db} dB`;
+    const pct = Math.max(0, Math.min(100, Math.round(((r.db - 25) / 50) * 100)));
+    $('barLiveRoomDb').style.width = `${pct}%`;
+
+    const badge = $('badgeLiveRoomDb');
+    const guardActive = this.sleepEngine.running && !this.sleepEngine.simulatedMode && this.settings.micDbGuardEnabled !== false;
+    if (!guardActive) {
+      const maxShow = Number(this.settings.micMaxOnsetDb ?? 50);
+      if (r.db > maxShow) {
+        badge.className = 'badge warm';
+        badge.textContent = `Above ${maxShow} dB`;
+      } else {
+        badge.className = 'badge teal';
+        badge.textContent = 'Safe Room Level';
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (!this.sleepEngine.asleepConfirmed) {
+      const cap = Number(this.settings.micMaxOnsetDb ?? 50);
+      if (r.db > cap) {
+        if (!this._dbOverSinceMs) this._dbOverSinceMs = nowMs;
+        badge.className = 'badge warm';
+        badge.textContent = `Limiting (${r.db} dB > ${cap} dB)`;
+        this.sleepEngine.setDbCeilingHold(true);
+        if (nowMs - this._dbOverSinceMs >= 2500 && nowMs - this._lastDbNudgeMs >= 4000) {
+          this._lastDbNudgeMs = nowMs;
+          this.sleepEngine.nudgeOnsetVolumeDown(3);
+        }
+      } else {
+        badge.className = 'badge teal';
+        badge.textContent = `Safe (< ${cap} dB)`;
+        if (r.db <= cap - 4) {
+          this._dbOverSinceMs = 0;
+          this.sleepEngine.setDbCeilingHold(false);
+        }
+      }
+    } else {
+      const cap = Number(this.settings.micMaxDeepDb ?? 45);
+      if (r.rawDb > cap) {
+        badge.className = 'badge warm';
+        badge.textContent = `Trimming Deep Noise (${r.rawDb} dB > ${cap} dB)`;
+        if (nowMs - this._lastDbNudgeMs >= 8000) {
+          this._lastDbNudgeMs = nowMs;
+          this.settings.burstVolumePct = Math.max(4, (this.settings.burstVolumePct || 18) - 2);
+          this.audio.setBurstVolume(this.settings.burstVolumePct);
+          $('rngBurstVol').value = this.settings.burstVolumePct;
+          $('valBurstVol').textContent = `${this.settings.burstVolumePct}%`;
+        }
+      } else {
+        badge.className = 'badge teal';
+        badge.textContent = `Safe Deep Sleep (< ${cap} dB)`;
+      }
+    }
   }
 
   async _toggleOnsetPreview(shouldPlay) {
@@ -1582,6 +1692,13 @@ class SolaceApp {
     setRange('rngOnsetVol', 'valOnsetVol', s.onsetVolumePct, (v) => `${v}%`);
     setRange('rngOnsetStartVol', 'valOnsetStartVol', s.onsetStartVolumePct ?? 12, (v) => `${v}%`);
     setRange('rngOnsetPeakVol', 'valOnsetPeakVol', s.onsetPeakVolumePct ?? 75, (v) => `${v}%`);
+    setRange('rngMicMaxOnsetDb', 'valMicMaxOnsetDb', s.micMaxOnsetDb ?? 50, (v) => `${v} dB`);
+    setRange('rngMicMaxDeepDb', 'valMicMaxDeepDb', s.micMaxDeepDb ?? 45, (v) => `${v} dB`);
+    setRange('rngMicCalOffset', 'valMicCalOffset', s.micCalibrationOffsetDb ?? 0, (v) => {
+      const n = Number(v) || 0;
+      return `${n > 0 ? '+' : ''}${n} dB`;
+    });
+    this.dbMonitor.setCalibrationOffset(s.micCalibrationOffsetDb ?? 0);
     setRange('rngBreathIn', 'valBreathIn', s.onsetBreathInSec, (v) => `${Number(v).toFixed(1)} s`);
     setRange('rngBreathOut', 'valBreathOut', s.onsetBreathOutSec, (v) => `${Number(v).toFixed(1)} s`);
     setRange('rngFadeOut', 'valFadeOut', s.onsetFadeOutSec, (v) => `${v} s`);
@@ -1619,6 +1736,7 @@ class SolaceApp {
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
     $('chkOnsetRamp').checked = s.onsetRampEnabled !== false;
+    $('chkMicDbGuard').checked = s.micDbGuardEnabled !== false;
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
     $('chkDeepPink').checked = !!s.deepPinkEnabled;
     $('chkLightEnabled').checked = !!s.lightEnabled;
