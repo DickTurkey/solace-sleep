@@ -134,6 +134,7 @@
                 <button class="btn" id="btnRunPreview">Fast Sleep Preview</button>
                 <button class="btn" id="btnConnectArmbandHero">Connect Armband</button>
                 <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
+                <button class="btn" type="button" id="btnCalmRescueHero">Calm Me Down Now</button>
               </div>
               <div class="muted-note" style="margin-top:8px;">
                 <strong>Private Sleep Switch Only:</strong> Zero heart-rate numbers are ever saved, recorded, or shown, and zero abnormal or health alerts ever run. &bull; <strong>Room Sound:</strong> <span id="valTonightRoomDb">-- dB</span>
@@ -580,6 +581,31 @@
             </div>
           </div>
 
+          <!-- Nightmare & Sudden Pulse-Spike Calm Rescue Mode -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Nightmare &amp; Sudden Pulse-Spike Calm Rescue</h2>
+                <p class="card-desc">If your armband detects a sudden pulse spike during sleep (such as a nightmare or startle), Solace stays pitch-dark and plays science-backed calming audio until your body settles down, with zero heart-rate saved or medical alerts.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="chkCalmRescueEnabled" checked /><span class="switch-track"></span></label>
+            </div>
+            <div class="control-row" style="padding-top:0;">
+              <div>
+                <div class="control-label">How It Calms You Down (NCBI Iso-Principle + Baroreflex)</div>
+                <div class="control-help">Starts with a gentle heartbeat pulse at 62 BPM and slows smoothly down to 48 BPM alongside exact 4-second in / 6-second out warm grounding tones (0.10 Hz resonance), then fades silently once settled.</div>
+              </div>
+              <button class="btn btn-sm" type="button" id="btnTestCalmRescue">Test Calm Rescue</button>
+            </div>
+            <div class="slider-group">
+              <div class="slider-head">
+                <span class="control-label">Calm Rescue Comfort Volume (also obeys mic ceiling)</span>
+                <span class="control-val" id="valCalmRescueVol">38%</span>
+              </div>
+              <input type="range" id="rngCalmRescueVol" min="15" max="65" step="1" value="38" />
+            </div>
+          </div>
+
           <!-- Stage 3: Deep Sleep Pink Noise Bursts -->
           <div class="card">
             <div class="card-header">
@@ -814,9 +840,9 @@
             <div class="slider-group">
               <div class="slider-head">
                 <span class="control-label">Start Heating BEFORE Wake Time (so room is warm when you wake)</span>
-                <span class="control-val" id="valHeatLead">40 min early</span>
+                <span class="control-val" id="valHeatLead">25 min early</span>
               </div>
-              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="40" />
+              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="25" />
             </div>
 
             <div style="margin:14px 0 8px;font-size:0.88rem;font-weight:600;">Choose Your Morning Heat Source</div>
