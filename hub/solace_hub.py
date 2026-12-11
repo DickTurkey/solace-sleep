@@ -48,7 +48,19 @@ except ImportError:
     KasaDiscover = None
     KasaSmartPlug = None
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    _app_data = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    BASE_DIR = Path(_app_data) / "SolaceSleep"
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+    if sys.stdout is None or sys.stderr is None:
+        _log_fh = open(BASE_DIR / "hub.log", "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _log_fh
+        if sys.stderr is None:
+            sys.stderr = _log_fh
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+
 CONFIG_FILE = BASE_DIR / "hub_config.json"
 IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
 PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
@@ -175,46 +187,63 @@ class LifxLanController:
             self._active_ramp_task.cancel()
         self._active_ramp_task = None
 
-    def start_sunset(self, duration_min: float = 45, start_warmth_k: int = 2400, end_zero_blue_red: bool = True):
+    def _sunset_hsbk(self, t: float, start_warmth_k: int, end_zero_blue_red: bool, start_bri: float = 45.0):
+        t = max(0.0, min(1.0, float(t)))
+        if end_zero_blue_red:
+            if t < 0.40:
+                u = t / 0.40
+                hue = 32.0 - 10.0 * u
+                sat = 32.0 + 30.0 * u
+                bri = start_bri - (start_bri - 26.0) * u
+                kel = int(start_warmth_k - (start_warmth_k - 2000) * u)
+            elif t < 0.75:
+                u = (t - 0.40) / 0.35
+                hue = 22.0 - 14.0 * u
+                sat = 62.0 + 34.0 * u
+                bri = 26.0 - 18.0 * (u ** 1.2)
+                kel = int(2000 - 500 * u)
+            else:
+                u = (t - 0.75) / 0.25
+                hue = max(0.0, 8.0 * (1.0 - u))
+                sat = 96.0 + 4.0 * u
+                bri = max(1.0, 1.0 + 7.0 * ((1.0 - u) ** 1.8))
+                kel = 1500
+        else:
+            hue = 30.0
+            sat = 36.0
+            bri = max(1.0, 1.0 + (start_bri - 1.0) * ((1.0 - t) ** 1.6))
+            kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
+        return hue, sat, bri, kel
+
+    def start_sunset(
+        self,
+        duration_min: float = 150,
+        start_warmth_k: int = 2600,
+        end_zero_blue_red: bool = True,
+        start_bri_pct: float = 45.0,
+        initial_progress: float = 0.0,
+    ):
         self.cancel_ramp()
 
         async def _runner():
-            total_sec = max(15.0, float(duration_min) * 60.0)
-            steps = max(12, int(total_sec / 10))
+            p0 = max(0.0, min(0.99, float(initial_progress)))
+            rem_min = max(0.5, float(duration_min) * (1.0 - p0))
+            total_sec = max(15.0, rem_min * 60.0)
+            steps = max(12, int(total_sec / 15))
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
-            # Start at soft 24% warm candle amber (2400K, <8 melanopic EDI lux per Brown 2022 PMC8929548)
-            self.set_hsbk(26, 42, 24, start_warmth_k, duration_ms=1800)
+            h0, s0, b0, k0 = self._sunset_hsbk(p0, start_warmth_k, end_zero_blue_red, start_bri_pct)
+            self.set_hsbk(h0, s0, b0, k0, duration_ms=1800)
             self.set_power(True, duration_ms=1800)
             await asyncio.sleep(1.9)
 
             for i in range(1, steps + 1):
-                t = i / steps
-                # Smooth perceptual wind-down landing at barely-visible 1.0% pure ~630nm zero-blue red RIGHT at bedtime (10:30 PM)
-                if end_zero_blue_red:
-                    if t < 0.45:
-                        u = t / 0.45
-                        hue = 26 - 16 * u
-                        sat = 42 + 58 * u
-                        bri = 24 - 13 * u
-                        kel = int(start_warmth_k - (start_warmth_k - 1500) * u)
-                    else:
-                        u = (t - 0.45) / 0.55
-                        hue = max(0.0, 10.0 * (1.0 - u))
-                        sat = 100.0
-                        bri = max(1.0, 1.0 + 10.0 * ((1.0 - u) ** 1.8))
-                        kel = 1500
-                else:
-                    hue = 26
-                    sat = 42
-                    bri = max(1.0, 1.0 + 23.0 * ((1.0 - t) ** 1.8))
-                    kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
-
+                t = p0 + (1.0 - p0) * (i / steps)
+                hue, sat, bri, kel = self._sunset_hsbk(t, start_warmth_k, end_zero_blue_red, start_bri_pct)
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
                 await asyncio.sleep(step_sec)
 
-            # Hold quietly at barely-visible 1.0% pure ~630nm zero-blue red until armband confirms sleep -> 0% off
             self.set_hsbk(0, 100, 1.0, 1500, duration_ms=1500)
 
         self._active_ramp_task = asyncio.create_task(_runner())
@@ -804,8 +833,9 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
 """ + "\n".join(action_lines) + "\n" + r'Write-Output ("VOL=" + [math]::Round([AudioCtrl]::GetVol() * 100) + ";MUTE=" + [AudioCtrl]::GetMute())'
         try:
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
                 capture_output=True, text=True, timeout=6,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             out = (proc.stdout or "").strip()
             m_v = re.search(r"VOL=(\d+)", out)
@@ -992,25 +1022,41 @@ class HubClockScheduler:
         if len(self._fired_keys) > 200:
             self._fired_keys = {k for k in self._fired_keys if k.startswith(today)}
 
-        # 0. Automatic Daily Circadian Timeline (Pre-10:30 PM Wind-Down, Pre-Wake Room Warmth & Slow 100% Dawn Sunrise!)
+        # 0. Automatic Daily Circadian Timeline (8:00 PM Mid-Dim Natural Sunset -> 1% Red at 10:30 PM; Pre-Wake Heat & 100% Dawn Sunrise!)
         if s.get("autoDailySunAndHeat", True):
             bedtime = str(s.get("bedtime", "22:30")).strip()
-            sunset_dur = int(s.get("sunsetDurationMin", 45))
+            sunset_dur = int(s.get("sunsetDurationMin", 150))
             winddown_start = (
                 self._shift_hhmm(bedtime, -sunset_dur)
                 if s.get("sunsetFinishByBedtime", True)
                 else bedtime
             )
-            if s.get("lightEnabled", True) and winddown_start == hhmm:
+            now_min = now.hour * 60 + now.minute
+            try:
+                bh, bm = [int(x) for x in bedtime.split(":")]
+                bed_min = bh * 60 + bm
+            except Exception:
+                bed_min = 22 * 60 + 30
+            start_min = (bed_min - sunset_dur) % 1440 if s.get("sunsetFinishByBedtime", True) else bed_min
+            in_evening_window = (
+                (start_min <= now_min < bed_min)
+                if start_min < bed_min
+                else (now_min >= start_min or now_min < bed_min)
+            )
+            if s.get("lightEnabled", True) and (winddown_start == hhmm or in_evening_window):
                 fk = f"{today}:auto_winddown:{winddown_start}"
                 if fk not in self._fired_keys:
                     self._fired_keys.add(fk)
-                    self.last_action = f"Evening light wind-down started at {self._fmt_12h(hhmm)} (1% barely-visible red by {self._fmt_12h(bedtime)})"
+                    elapsed_sunset = (now_min - start_min) % 1440
+                    init_prog = min(0.96, max(0.0, elapsed_sunset / max(1, sunset_dur))) if in_evening_window else 0.0
+                    self.last_action = f"Evening natural sunset started at {self._fmt_12h(hhmm)} (mid-dim -> lowest 1% sleep red by {self._fmt_12h(bedtime)})"
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("sunset_start", {
                         "durationMin": sunset_dur,
-                        "startWarmthK": s.get("sunsetStartWarmthK", 2400),
+                        "startWarmthK": s.get("sunsetStartWarmthK", 2600),
                         "endZeroBlueRed": s.get("sunsetEndZeroBlueRed", True),
+                        "startBriPct": 45.0,
+                        "initialProgress": init_prog,
                     })
                     if s.get("rokuTvEnabled", True) and s.get("rokuTvNightModeAtBedtime", True):
                         await self.hub.execute_command("tv_night_mode_on", {
@@ -1310,7 +1356,7 @@ class SolaceBedroomHub:
     def _load_config(self) -> Dict[str, Any]:
         cfg = {
             "port": int(os.environ.get("SOLACE_HUB_PORT", "8765")),
-            "cloud_url": os.environ.get("SOLACE_CLOUD_URL", "").rstrip("/"),
+            "cloud_url": os.environ.get("SOLACE_CLOUD_URL", "https://solacesleep.us").rstrip("/"),
             "hub_token": os.environ.get("SOLACE_HUB_TOKEN", ""),
         }
         if CONFIG_FILE.exists():
@@ -1371,9 +1417,11 @@ class SolaceBedroomHub:
 
         if command_type == "sunset_start":
             self.lifx.start_sunset(
-                duration_min=payload.get("durationMin", 25),
+                duration_min=payload.get("durationMin", 150),
                 start_warmth_k=payload.get("startWarmthK", 2600),
                 end_zero_blue_red=payload.get("endZeroBlueRed", True),
+                start_bri_pct=payload.get("startBriPct", 45.0),
+                initial_progress=payload.get("initialProgress", 0.0),
             )
             return {"ok": True}
 
