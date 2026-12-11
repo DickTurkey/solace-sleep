@@ -8,7 +8,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Solace" />
-  <title>Solace — Personal Sleep Sanctuary</title>
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
+  <title>Solace | Private Sleep Sanctuary</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
@@ -72,7 +73,7 @@
       <header class="top-bar">
         <div class="greeting-wrap">
           <h1 id="greetingTitle">Good evening</h1>
-          <p id="greetingSubtitle">Your bedroom light, sound, cooling, and morning warmth — working in quiet harmony.</p>
+          <p id="greetingSubtitle">Your bedroom light, sound, cooling, and morning warmth working together in quiet harmony.</p>
         </div>
         <div class="top-pills">
           <div class="status-pill" id="pillArmband">
@@ -106,16 +107,16 @@
             <div class="hero-right">
               <div class="vitals-row">
                 <div class="vital-tile">
-                  <div class="vital-label">Heart Rate</div>
-                  <div class="vital-val"><span id="valHr">--</span><span class="vital-unit">bpm</span></div>
+                  <div class="vital-label">Sleep Stage</div>
+                  <div class="vital-val"><span id="valStage" style="font-size:1.05rem;">Standby</span></div>
                 </div>
                 <div class="vital-tile">
                   <div class="vital-label">Breathing</div>
                   <div class="vital-val"><span id="valBr">--</span><span class="vital-unit">/min</span></div>
                 </div>
                 <div class="vital-tile">
-                  <div class="vital-label">Calmness</div>
-                  <div class="vital-val"><span id="valRmssd">--</span><span class="vital-unit">score</span></div>
+                  <div class="vital-label">Steadiness</div>
+                  <div class="vital-val"><span id="valSteadiness">--</span><span class="vital-unit">%</span></div>
                 </div>
                 <div class="vital-tile">
                   <div class="vital-label">Deep Sleep</div>
@@ -123,7 +124,7 @@
                 </div>
               </div>
 
-              <div class="wave-wrap" title="Live breathing and calmness rhythm">
+              <div class="wave-wrap" title="Live breathing and sleep stillness wave">
                 <canvas id="waveCanvas"></canvas>
               </div>
 
@@ -133,6 +134,9 @@
                 <button class="btn" id="btnRunPreview">Fast Sleep Preview</button>
                 <button class="btn" id="btnConnectArmbandHero">Connect Armband</button>
                 <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
+              </div>
+              <div class="muted-note" style="margin-top:8px;">
+                <strong>Private Sleep Switch Only:</strong> Zero heart-rate numbers are ever saved, recorded, or shown, and zero abnormal or health alerts ever run.
               </div>
 
               <!-- Active Fast-Forward Preview Bar -->
@@ -159,16 +163,16 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Tonight's Sleep Timeline</h2>
-                <p class="card-desc">Adjust your bedtime and wake window anytime — every step recalculates automatically.</p>
+                <p class="card-desc">Adjust your bedtime and wake window anytime. Every step recalculates automatically.</p>
               </div>
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex-shrink:0;">
                 <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Bedtime</span>
+                  <span style="font-size:0.72rem;color:var(--text-soft);">Bedtime (1% Red)</span>
                   <input type="time" id="inpBedtime" value="22:30" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Wake Start</span>
-                  <input type="time" id="inpWakeStart" value="06:15" />
+                  <span style="font-size:0.72rem;color:var(--text-soft);">Wake Time (100% Sun)</span>
+                  <input type="time" id="inpWakeStart" value="06:30" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
                   <span style="font-size:0.72rem;color:var(--text-soft);">Latest Wake</span>
@@ -177,6 +181,34 @@
               </div>
             </div>
             <div class="timeline-strip" id="timelineStrip"></div>
+          </div>
+
+          <!-- Smart Self-Learning Adaptive Sleep Coach -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Smart Self-Learning Sleep Optimizer</h2>
+                <p class="card-desc">Automatically learns what helps you fall asleep fastest and stay in unbroken deep sleep, gently adjusting volume, bedtime sound, slow-wave pulse rhythm, sunrise length, and pre-wake warmth across nights (with zero heart-rate data stored).</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span class="badge teal" id="badgeAdaptiveNights">0 nights learned</span>
+                <label class="switch"><input type="checkbox" id="chkAutoAdaptEnabled" checked /><span class="switch-track"></span></label>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:0.83rem;color:var(--text-soft);font-weight:600;">Morning 1-Tap Check-In:</span>
+                <button class="btn btn-sm" type="button" id="btnFeelGroggy">Woke Up Groggy</button>
+                <button class="btn btn-sm" type="button" id="btnFeelGood">Slept Good</button>
+                <button class="btn btn-sm btn-primary" type="button" id="btnFeelGreat">Slept Amazing</button>
+              </div>
+              <button class="btn btn-sm" type="button" id="btnUndoAdapt" style="display:none;">Undo Last Auto-Adjustment</button>
+            </div>
+
+            <div class="muted-note" id="adaptiveCoachNotes">
+              Smart Sleep Optimizer is armed for tonight. After each real night (or morning check-in above), Solace refines your audio, light, and morning warmth automatically and lets you undo any change in 1 tap.
+            </div>
           </div>
 
           <!-- Mobile Cloud Remote: PC Music, Pandora & Bose Speaker Volume -->
@@ -320,7 +352,7 @@
                   <span class="choice-card-title">Bluetooth Bose Speaker</span>
                   <span class="badge teal">No Ear Pressure</span>
                 </div>
-                <div class="choice-card-desc">Uses open-air harmonic pulsing and room-tuned pink noise bursts — ideal for side sleepers. Keep your Bose speaker plugged in overnight.</div>
+                <div class="choice-card-desc">Uses open-air harmonic pulsing and room-tuned pink noise bursts, ideal for side sleepers. Keep your Bose speaker plugged in overnight.</div>
               </button>
               <button class="choice-card" data-output="headphones">
                 <div class="choice-card-top">
@@ -346,72 +378,80 @@
               <button class="choice-card selected" data-onset="studio_hypnotic_master">
                 <div class="choice-card-top">
                   <span class="choice-card-title">24-Min Studio Hypnotic Suite</span>
-                  <span class="badge gold">Studio Master</span>
+                  <span class="badge gold">Live Studio</span>
                 </div>
-                <div class="choice-card-desc">Full studio-mastered composition: dark concert-hall pads, sinking cello sighs, 60→50 BPM felt piano, 4s-in / 6s-out breathing pink surf &amp; 180 Hz relaxation glide — separate masters for Bose Speaker &amp; Headphones!</div>
+                <div class="choice-card-desc">Decelerating 60 to 48 BPM soft felt piano, dark concert-hall open D add9 chords, sinking cello sighs, 0.10 Hz (4s in / 6s out) breathing surf, and 250 Hz twilight glide.</div>
+              </button>
+              <button class="choice-card" data-onset="studio_file_master">
+                <div class="choice-card-top">
+                  <span class="choice-card-title">Recorded Studio Calm Track (.m4a)</span>
+                  <span class="badge gold">Downloadable File</span>
+                </div>
+                <div class="choice-card-desc">Pre-recorded 48 kHz studio concert-hall master built to peer-reviewed anxiety-reduction specs. Loops seamlessly and fades 100% off once you fall asleep.</div>
               </button>
               <button class="choice-card" data-onset="hypnotic_drift">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Live Adaptive Breath-Drift</span>
                   <span class="badge teal">Live Synth</span>
                 </div>
-                <div class="choice-card-desc">Warm drifting open chords (zero repeating chorus so your mind lets go) + live armband-paced 4s-in / 6s-out breathing waves + gentle 180 Hz relaxation shimmer.</div>
+                <div class="choice-card-desc">Warm drifting open chords with zero repeating chorus so your mind lets go, paired with live armband-paced 4s-in / 6s-out breathing waves.</div>
               </button>
               <button class="choice-card" data-onset="cat_purr">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">Cat Purr Rumble (25–50 Hz)</span>
+                  <span class="choice-card-title">Cat Purr Rumble (25 to 50 Hz)</span>
                   <span class="badge gold">Headphones Comfort</span>
                 </div>
-                <div class="choice-card-desc">Cozy low-frequency sleeping cat purr tuned for Bose headphones (25.5 Hz feline fundamental per Herbst 2023 + 40 Hz warm rumble + 51/76/102 Hz chest harmonics &amp; inhale/exhale sway) — auto-fades silent once asleep!</div>
+                <div class="choice-card-desc">Cozy low-frequency sleeping cat purr tuned for Bose headphones (25.5 Hz feline fundamental + 40 Hz warm rumble + chest harmonics). Auto-fades silent once asleep.</div>
               </button>
               <button class="choice-card" data-onset="breathing_ocean">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Breathing-Paced Ocean</span>
                   <span class="badge">Vagal Calm</span>
                 </div>
-                <div class="choice-card-desc">Pure warm ocean swells timed to slow 4-second inhales and 6-second exhales (6 breaths/min) — naturally triggers your body's calming reflex.</div>
+                <div class="choice-card-desc">Pure warm ocean swells timed to slow 4-second inhales and 6-second exhales (6 breaths/min) to trigger your body's natural calming reflex.</div>
               </button>
               <button class="choice-card" data-onset="stereo_sleep_tones">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Twilight Sleep Tones + Rain</span>
                   <span class="badge">Adaptive</span>
                 </div>
-                <div class="choice-card-desc">Soft warm rainfall layered over gentle twilight tones that glide smoothly down into deep-sleep rhythms over 20 minutes.</div>
+                <div class="choice-card-desc">Soft warm rainfall layered over gentle 250 Hz twilight tones that glide smoothly from 6 Hz down to 3 Hz over 20 minutes.</div>
               </button>
               <button class="choice-card" data-onset="pink_masking">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Warm Pink Masking</span>
                   <span class="badge">Steady</span>
                 </div>
-                <div class="choice-card-desc">Balanced soft pink warmth that smooths over sudden house or street noises while your brain unwinds.</div>
+                <div class="choice-card-desc">Balanced soft pink warmth that smooths over sudden house or street noises while your mind unwinds.</div>
               </button>
               <button class="choice-card" data-onset="brown_masking">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Deep Brown Rumble</span>
                   <span class="badge">Cozy</span>
                 </div>
-                <div class="choice-card-desc">Low, deep rain-on-a-roof warmth with almost zero high-pitched hiss — soothing for racing thoughts.</div>
+                <div class="choice-card-desc">Low, deep rain-on-a-roof warmth with almost zero high-pitched hiss, soothing for racing thoughts.</div>
               </button>
               <button class="choice-card" data-onset="custom_track">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Custom Logic Pro Track</span>
                   <span class="badge gold">Studio Import</span>
                 </div>
-                <div class="choice-card-desc" id="customTrackDesc">Drop in your own Logic Pro relaxation track — Solace plays it smoothly and fades it off automatically once you fall asleep.</div>
+                <div class="choice-card-desc" id="customTrackDesc">Drop in your own Logic Pro relaxation track. Solace plays it smoothly and fades it off automatically once you fall asleep.</div>
               </button>
               <button class="choice-card" data-onset="off">
                 <div class="choice-card-top">
                   <span class="choice-card-title">Quiet Wind-Down</span>
                   <span class="badge">Silent</span>
                 </div>
-                <div class="choice-card-desc">No falling-asleep sound — use sunset lighting only until deep-sleep pink noise begins later.</div>
+                <div class="choice-card-desc">No falling-asleep sound. Uses evening red-light wind-down only until deep-sleep pink noise begins later.</div>
               </button>
             </div>
 
             <div style="margin-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;" id="customTrackRow">
+              <a href="/audio/solace-bedtime-calm.m4a" download="Solace-Bedtime-Calm-Studio-Master.m4a" class="btn btn-sm btn-primary" style="text-decoration:none;">Download Studio Bedtime Audio (.m4a)</a>
               <input type="file" id="inpCustomTrack" accept="audio/*" style="display:none;" />
-              <button class="btn btn-sm" id="btnChooseCustomTrack">Load Audio File from Logic Pro / Mac / Phone</button>
-              <span class="muted-note" id="customTrackStatus">No custom file loaded yet (optional — built-in Hypnotic Breath-Drift works immediately).</span>
+              <button class="btn btn-sm" id="btnChooseCustomTrack">Load Custom Audio File</button>
+              <span class="muted-note" id="customTrackStatus">Studio Bedtime Calm (.m4a) is built in and ready to stream or download anytime.</span>
             </div>
 
             <div class="grid-2" style="margin-top:18px;">
@@ -464,7 +504,7 @@
             </div>
 
             <div class="science-note">
-              <strong>Why this works:</strong> Research shows continuous all-night noise can actually fragment dream sleep later in the night — so Solace uses calming sound <em>only</em> to help you fall asleep, then fades it completely off the moment your heart rate and breathing drop into sleep.
+              <strong>Why this works:</strong> Research shows continuous all-night noise can fragment dream sleep later in the night. Solace plays anxiety-reducing slow harmonic audio <em>only</em> while you unwind, then fades it 100% silent over 45 seconds once you fall asleep.
             </div>
           </div>
 
@@ -473,7 +513,7 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Stage 2: Deep-Sleep Pink Noise Pulses</h2>
-                <p class="card-desc">Ultra-soft 50-millisecond pink-noise pulses tuned to your brain's slow deep-sleep rhythm — only active during deep sleep, with instant safety shutoff.</p>
+                <p class="card-desc">Ultra-soft 50-millisecond pink-noise pulses tuned to your brain's slow deep-sleep rhythm. Active strictly during early deep sleep with instant safety shutoff.</p>
               </div>
               <div style="display:flex;align-items:center;gap:10px;">
                 <button class="btn btn-sm" id="btnTestBursts">Test Pink Pulses</button>
@@ -487,7 +527,7 @@
                   <span class="choice-card-title">Paired Slow-Wave Rhythm</span>
                   <span class="badge teal">Ngo 2015 Lab Spec</span>
                 </div>
-                <div class="choice-card-desc">Plays two 50 ms whisper-soft pink bursts 1.075 seconds apart (5 ms smooth ramps) followed by a mandatory 2.5-second brain rest — strictly during the first 3.5 hours of low-heart-rate deep sleep so morning REM stays 100% untouched.</div>
+                <div class="choice-card-desc">Plays two 50 ms whisper-soft pink bursts 1.075 seconds apart (5 ms smooth ramps) followed by a mandatory 2.5-second brain rest, strictly during the first 3.5 hours of settled deep sleep so morning REM stays 100% untouched.</div>
               </button>
               <button class="choice-card" data-burst="breath">
                 <div class="choice-card-top">
@@ -502,10 +542,17 @@
               <div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Deep-Sleep Pulse Volume (aim for 30–50 dB whisper)</span>
+                    <span class="control-label">Deep-Sleep Pulse Volume (35 to 45 dB whisper)</span>
                     <span class="control-val" id="valBurstVol">18%</span>
                   </div>
                   <input type="range" id="rngBurstVol" min="4" max="50" value="18" />
+                </div>
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Slow-Wave Pulse Rhythm (0.85 to 1.00 Hz)</span>
+                    <span class="control-val" id="valFixedRateHz">0.93 Hz</span>
+                  </div>
+                  <input type="range" id="rngFixedRateHz" min="0.75" max="1.10" step="0.01" value="0.93" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
@@ -516,7 +563,7 @@
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Bose Headphone Keep-Awake Hum (inaudible)</span>
+                    <span class="control-label">Speaker / Headphone Keep-Awake Hum (inaudible)</span>
                     <span class="control-val" id="valKeepAlive">Level 6</span>
                   </div>
                   <input type="range" id="rngKeepAlive" min="1" max="15" value="6" />
@@ -525,15 +572,15 @@
               <div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Calm Minutes Required Before Starting</span>
+                    <span class="control-label">Steady Sleep Minutes Before Starting</span>
                     <span class="control-val" id="valStableMin">8 min</span>
                   </div>
                   <input type="range" id="rngStableMin" min="3" max="20" value="8" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Instant Pause If Heart Rate Jumps By</span>
-                    <span class="control-val" id="valHrJump">+8 bpm</span>
+                    <span class="control-label">Instant Stir Shutoff Sensitivity</span>
+                    <span class="control-val" id="valHrJump">Level 8</span>
                   </div>
                   <input type="range" id="rngHrJump" min="4" max="16" value="8" />
                 </div>
@@ -548,7 +595,7 @@
             </div>
 
             <div class="science-note">
-              <strong>Why short paired bursts instead of all-night noise:</strong> Penn Medicine's February 2026 sleep-lab study found continuous all-night pink noise actually reduces REM dream sleep by ~19 minutes — whereas brief 50-millisecond paired pink bursts strictly during early deep sleep strengthen slow-wave recovery while staying completely silent for morning dream sleep.
+              <strong>Why short paired bursts instead of all-night noise:</strong> Penn Medicine's February 2026 sleep-lab study found continuous all-night pink noise reduces REM dream sleep by ~19 minutes, whereas brief 50-millisecond paired pink bursts strictly during early deep sleep boost slow-wave recovery while leaving morning dream sleep completely untouched.
             </div>
           </div>
         </div>
@@ -564,7 +611,7 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Bedside Sunset &amp; Sunrise Lighting (LIFX Color)</h2>
-                <p class="card-desc">True zero-blue sunset at night to protect melatonin, followed by a natural sunrise starting at a 1% ember glow when light sleep arrives.</p>
+                <p class="card-desc">Slowly dims down in sleep-encouraging zero-blue red until barely visible (1%) by 10:30 PM and shuts 100% off once you fall asleep. In the morning, ultra-slowly mimics real dawn up to 100% full-blast daylight right at wake-up time.</p>
               </div>
               <label class="switch"><input type="checkbox" id="chkLightEnabled" checked /><span class="switch-track"></span></label>
             </div>
@@ -572,35 +619,42 @@
             <div class="grid-2">
               <div>
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:0.92rem;">Evening Zero-Blue Sunset</strong>
+                  <strong style="font-size:0.92rem;">Evening Zero-Blue Wind-Down (1% by 10:30 PM)</strong>
                   <button class="btn btn-sm" data-quick="sunset_start">Test Sunset</button>
                 </div>
                 <div class="spectrum-bar spectrum-sunset"></div>
                 <div class="spectrum-labels">
-                  <span>Warm Candle</span>
-                  <span>Deep Ember</span>
-                  <span>Zero-Blue Red</span>
-                  <span>Off on Sleep</span>
+                  <span>2400K Candle</span>
+                  <span>1500K Ember</span>
+                  <span>1% ~630nm Red</span>
+                  <span>0% Off Asleep</span>
                 </div>
 
                 <div class="slider-group" style="margin-top:10px;">
                   <div class="slider-head">
-                    <span class="control-label">Sunset Dim-Down Length</span>
-                    <span class="control-val" id="valSunsetMin">25 min</span>
+                    <span class="control-label">Pre-Bedtime Wind-Down Length</span>
+                    <span class="control-val" id="valSunsetMin">45 min</span>
                   </div>
-                  <input type="range" id="rngSunsetMin" min="5" max="60" step="5" value="25" />
+                  <input type="range" id="rngSunsetMin" min="15" max="75" step="5" value="45" />
                 </div>
                 <div class="control-row">
                   <div>
-                    <div class="control-label">Finish in Pure Zero-Blue Deep Red</div>
-                    <div class="control-help">Zero melatonin suppression right next to your pillow.</div>
+                    <div class="control-label">Hit Barely-Visible 1% Red BY Bedtime (10:30 PM)</div>
+                    <div class="control-help">Starts dimming automatically ahead of 10:30 PM so the bulb is barely visible by bedtime.</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkSunsetByBedtime" checked /><span class="switch-track"></span></label>
+                </div>
+                <div class="control-row">
+                  <div>
+                    <div class="control-label">Finish in Pure Zero-Blue ~630 nm Red</div>
+                    <div class="control-help">Zero melatonin suppression while encouraging natural sleep onset.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkZeroBlue" checked /><span class="switch-track"></span></label>
                 </div>
                 <div class="control-row">
                   <div>
-                    <div class="control-label">Turn Lamp Off When Asleep</div>
-                    <div class="control-help">Shuts off cleanly once your armband confirms sleep.</div>
+                    <div class="control-label">Turn Lamp 100% Off Once Asleep</div>
+                    <div class="control-help">Shuts completely off the moment your armband confirms sleep.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkSunsetAutoOff" checked /><span class="switch-track"></span></label>
                 </div>
@@ -608,30 +662,30 @@
 
               <div>
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:0.92rem;">Morning Natural Dawn Sunrise</strong>
+                  <strong style="font-size:0.92rem;">Morning Ultra-Slow Dawn Sunrise (100% at Wake)</strong>
                   <button class="btn btn-sm btn-warm" data-quick="sunrise_start">Test Sunrise</button>
                 </div>
                 <div class="spectrum-bar spectrum-sunrise"></div>
                 <div class="spectrum-labels">
                   <span>1% Deep Red</span>
-                  <span>Warm Orange</span>
+                  <span>Dawn Orange</span>
                   <span>Golden Sun</span>
-                  <span>Crisp Daylight</span>
+                  <span>100% 6500K Sun</span>
                 </div>
 
                 <div class="slider-group" style="margin-top:10px;">
                   <div class="slider-head">
-                    <span class="control-label">Sunrise Ramp Length</span>
-                    <span class="control-val" id="valSunriseMin">30 min</span>
+                    <span class="control-label">Ultra-Slow Dawn Ramp (before wake time)</span>
+                    <span class="control-val" id="valSunriseMin">45 min</span>
                   </div>
-                  <input type="range" id="rngSunriseMin" min="10" max="60" step="5" value="30" />
+                  <input type="range" id="rngSunriseMin" min="15" max="60" step="5" value="45" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Peak Morning Brightness (next to bed)</span>
-                    <span class="control-val" id="valSunriseMax">85%</span>
+                    <span class="control-label">Full-Blast Brightness at Wake Time</span>
+                    <span class="control-val" id="valSunriseMax">100%</span>
                   </div>
-                  <input type="range" id="rngSunriseMax" min="25" max="100" step="5" value="85" />
+                  <input type="range" id="rngSunriseMax" min="25" max="100" step="5" value="100" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -656,17 +710,17 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Pre-Wake Room Heating (Fireplace &amp; Wall AC)</h2>
-                <p class="card-desc">Starts warming your room early before sunrise so your fireplace has plenty of time to take the chill off — or pairs with your Wall AC heat for a fast boost.</p>
+                <p class="card-desc">Starts warming your room early before wake time so your fireplace has plenty of time to make the room cozy, or pairs with your Wall AC heat for a fast boost.</p>
               </div>
               <label class="switch"><input type="checkbox" id="chkHeatEnabled" checked /><span class="switch-track"></span></label>
             </div>
 
             <div class="slider-group">
               <div class="slider-head">
-                <span class="control-label">Start Heating BEFORE Wake Cycle Begins</span>
-                <span class="control-val" id="valHeatLead">30 min early</span>
+                <span class="control-label">Start Heating BEFORE Wake Time (so room is warm when you wake)</span>
+                <span class="control-val" id="valHeatLead">40 min early</span>
               </div>
-              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="30" />
+              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="40" />
             </div>
 
             <div style="margin:14px 0 8px;font-size:0.88rem;font-weight:600;">Choose Your Morning Heat Source</div>
@@ -721,8 +775,8 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Automatic Cold Rescue &amp; Overheating Guard</h2>
-                  <p class="card-desc">Separates cold from overheating using real sleep-lab physiology: protects cool early deep sleep (first 3.25 hrs), blocks heat if rising resting HR shows overheating, and automatically pulses Fireplace Heat for 12 min when late-night cool resting HR + clustered stirring or sharp REM flips signal chilliness.</p>
+                  <h2 class="card-title">Cold-Sleep Comfort &amp; Overheating Guard</h2>
+                  <p class="card-desc">Keeps your bedroom crisp and cold for sleep onset and the first 3 hours of deep sleep, blocks heat automatically if you are already warm, and pulses Fireplace Heat gently for 10 minutes (then turns it right back off) only when cool late-night restlessness threatens dream sleep.</p>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkAcEnabled" checked /><span class="switch-track"></span></label>
               </div>
@@ -740,7 +794,7 @@
               <div class="control-row">
                 <div>
                   <div class="control-label">Auto-Set Wall AC When Asleep</div>
-                  <div class="control-help">Optional — automatically kicks on your Wall AC night mode once asleep.</div>
+                  <div class="control-help">Optional: automatically kicks on your Wall AC night mode once asleep.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkAcCoolOnSleep" checked /><span class="switch-track"></span></label>
               </div>
@@ -754,7 +808,7 @@
               <div class="control-row">
                 <div>
                   <div class="control-label">Automatic Cold Rescue</div>
-                  <div class="control-help">Automatically warms your room up the instant your armband catches cold-stress signs — works in both Winter and Summer.</div>
+                  <div class="control-help">Automatically warms your room up the instant your armband catches cold-restlessness signs, in both Winter and Summer.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkColdGuard" checked /><span class="switch-track"></span></label>
               </div>
@@ -777,8 +831,8 @@
               </div>
               <div class="control-row">
                 <div>
-                  <div class="control-label">Armband Cold-Stress Auto-Warmup</div>
-                  <div class="control-help">When your armband spots cold restlessness or heart-rate stress, automatically kicks heat up for 12 minutes (then shuts off so you don't overheat).</div>
+                  <div class="control-label">Cold-Sleep Restlessness Auto-Warmup</div>
+                  <div class="control-help">When late-night cold restlessness appears, pulses Fireplace Heat gently for 10 minutes and turns it back off so you stay cool without waking up shivering.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkColdGuardRestless" checked /><span class="switch-track"></span></label>
               </div>
@@ -789,7 +843,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Water-Cooled Bed Pad</h2>
-                  <p class="card-desc">Built in and ready for whenever you add a closed-loop water mattress pad (like HydroSnooze) — flip on and learn its remote buttons in 10 seconds.</p>
+                  <p class="card-desc">Built in and ready for whenever you add a closed-loop water mattress pad (like HydroSnooze). Flip on and learn its remote buttons in 10 seconds.</p>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkBedPadEnabled" /><span class="switch-track"></span></label>
               </div>
@@ -921,8 +975,8 @@
               </div>
               <div class="control-row">
                 <div>
-                  <div class="control-label">Morning Picture Restore When Armband Comes Off</div>
-                  <div class="control-help">Wakes TV briefly, switches picture back to Normal, and turns the TV right back off.</div>
+                  <div class="control-label">Morning Color Reset Once Awake &amp; Moving</div>
+                  <div class="control-help">As soon as you wake up and move around (or take off your armband), wakes TV briefly, resets picture back to Normal, and shuts it right back off.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkRokuTvMorningRestore" checked /><span class="switch-track"></span></label>
               </div>
@@ -957,28 +1011,36 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Morning Pandora Music (Bose Speaker)</h2>
-                  <p class="card-desc">Once your armband detects you are awake and moving around, Solace silences sleep audio and automatically starts your favorite Pandora station straight through your Bluetooth Bose speaker.</p>
+                  <p class="card-desc">Once you wake up, remove your armband, and start moving around, Solace waits 5 minutes and then automatically starts your Pandora playlist on your Bluetooth Bose speaker.</p>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkPandoraEnabled" checked /><span class="switch-track"></span></label>
               </div>
 
               <div class="field-stack" style="margin-top:4px;">
-                <label for="inpPandoraUrl">Your Pandora Station Web Link</label>
+                <label for="inpPandoraUrl">Your Pandora Station or Playlist Web Link</label>
                 <input type="url" id="inpPandoraUrl" placeholder="https://www.pandora.com/station/play/..." />
-                <div class="control-help">Open Pandora on your bedside computer, pick your favorite morning station, copy the link from the address bar, and paste it here (leave blank to open your default Pandora home page).</div>
+                <div class="control-help">Open Pandora on your bedside computer, pick your morning station or playlist, copy the link from the address bar, and paste it here (leave blank for your default Pandora station).</div>
               </div>
 
-              <div class="control-row" style="margin-top:10px;">
+              <div class="slider-group" style="margin-top:10px;">
+                <div class="slider-head">
+                  <span class="control-label">Delay After Waking &amp; Removing Armband</span>
+                  <span class="control-val" id="valPandoraDelay">5 min</span>
+                </div>
+                <input type="range" id="rngPandoraDelay" min="0" max="15" step="1" value="5" />
+              </div>
+
+              <div class="control-row" style="margin-top:6px;">
                 <div>
-                  <div class="control-label">Start Pandora When Up &amp; Moving</div>
-                  <div class="control-help">Fires automatically once morning movement or rising heart rate confirms you're awake.</div>
+                  <div class="control-label">Start Countdown When Up &amp; Moving</div>
+                  <div class="control-help">Arms automatically once morning movement confirms you are up for the day.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkPandoraOnMoving" checked /><span class="switch-track"></span></label>
               </div>
               <div class="control-row">
                 <div>
-                  <div class="control-label">Also Start When Armband Comes Off</div>
-                  <div class="control-help">Starts your station right when you take the armband off in the morning.</div>
+                  <div class="control-label">Start Countdown When Armband Comes Off</div>
+                  <div class="control-help">Starts the 5-minute countdown right when you take the armband off in the morning.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkPandoraOnBandOff" checked /><span class="switch-track"></span></label>
               </div>
@@ -1070,8 +1132,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Bedroom Hub — Zero Third-Party Phone Apps</h2>
-                <p class="card-desc">Run the lightweight Solace Bedroom Hub once on your bedside Surface Pro (or Mac). It talks straight to your armband, LIFX bulb, and wireless remote puck — and syncs live to your iPhone &amp; Android.</p>
+                <h2 class="card-title">Bedroom Hub (Zero Third-Party Phone Apps)</h2>
+                <p class="card-desc">Run the lightweight Solace Bedroom Hub once on your bedside Surface Pro (or Mac). It talks straight to your armband, LIFX bulb, and wireless remote puck, and syncs live to your iPhone &amp; Android.</p>
               </div>
               <span class="badge" id="hubViewBadge">Checking...</span>
             </div>
@@ -1159,7 +1221,7 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Pair Your Fireplace &amp; Wall AC (One-Time 20-Second Setup)</h2>
-                <p class="card-desc">You never manage temperature manually — Solace reads your armband and runs heat/cooling automatically. Just tap these 4 buttons once (like pairing a universal TV remote) so the puck knows your exact brand's signal.</p>
+                <p class="card-desc">You never manage temperature manually. Solace reads your armband and runs heat and cooling automatically. Just tap these 4 buttons once (like pairing a universal TV remote) so the puck knows your exact brand's signal.</p>
               </div>
               <span class="badge teal" id="learnedCountBadge">0 / 4 essential paired</span>
             </div>
@@ -1173,7 +1235,7 @@
                 <summary style="cursor:pointer;font-weight:600;font-size:0.88rem;color:var(--text-dim);">Optional Extra Wall AC &amp; Future Water Bed Pad Buttons</summary>
                 <div class="stack" style="gap:16px;margin-top:14px;">
                   <div>
-                    <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--sunset);">Downstairs AC (2nd BestCon Puck — Morning Coffee Pre-Heat)</strong>
+                    <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--sunset);">Downstairs AC (2nd BestCon Puck: Morning Coffee Pre-Heat)</strong>
                     <div class="remote-grid" id="remoteGridDownstairs"></div>
                   </div>
                   <div>
@@ -1218,12 +1280,12 @@
             </div>
           </div>
 
-          <!-- Coospo Heart Rate Armband Card -->
+          <!-- Coospo Sleep-Switch Armband Card -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Coospo HW807 Soft Armband</h2>
-                <p class="card-desc">Worn comfortably on your upper forearm or wrist. Streams live heart rate, calmness score, and natural breathing rhythm.</p>
+                <h2 class="card-title">Coospo HW807 Soft Sleep-Switch Armband</h2>
+                <p class="card-desc">Worn comfortably on your upper forearm. Acts strictly as a live sleep-optimization trigger with zero heart-rate storage and zero health alerts.</p>
               </div>
               <div style="display:flex;gap:8px;">
                 <button class="btn btn-primary btn-sm" id="btnConnectArmbandSetup">Connect Direct Bluetooth</button>
@@ -1231,7 +1293,7 @@
               </div>
             </div>
             <div class="muted-note" id="armbandSetupNote">
-              When your Bedroom Hub is running on your Surface Pro or Mac, it automatically links to your Coospo armband the moment you turn it on — no tapping needed at bedtime. You can also connect directly from Chrome/Edge on PC, Mac, or Android with the button above.
+              When your Bedroom Hub is running on your Surface Pro or Mac, it links to your Coospo armband automatically the moment you turn it on. Live pulse stays strictly in temporary memory to control your lights, audio, temperature, TV, and Pandora, and is never saved anywhere.
             </div>
           </div>
         </div>
@@ -1267,8 +1329,8 @@
                   <div class="vital-val" id="repDeep">--</div>
                 </div>
                 <div class="vital-tile">
-                  <div class="vital-label">Lowest HR</div>
-                  <div class="vital-val" id="repLowHr">--</div>
+                  <div class="vital-label">Fell Asleep In</div>
+                  <div class="vital-val" id="repFallAsleep">--</div>
                 </div>
                 <div class="vital-tile">
                   <div class="vital-label">Pink Bursts</div>
@@ -1343,7 +1405,7 @@
               </div>
             </div>
             <div class="session-list" id="sessionList">
-              <div class="muted-note">No saved nights yet — run a night or Fast Sleep Preview and your morning report will appear here automatically.</div>
+              <div class="muted-note">No saved nights yet. Run a night or Fast Sleep Preview and your morning report will appear here automatically.</div>
             </div>
           </div>
         </div>
