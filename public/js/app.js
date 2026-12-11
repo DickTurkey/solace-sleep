@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211c';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211c';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211c';
-import { BleArmbandManager } from './ble-armband.js?v=20261211c';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211c';
-import { OvernightSimulator } from './simulator.js?v=20261211c';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211c';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211d';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211d';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211d';
+import { BleArmbandManager } from './ble-armband.js?v=20261211d';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211d';
+import { OvernightSimulator } from './simulator.js?v=20261211d';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211d';
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -363,10 +363,7 @@ class SolaceApp {
     this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
 
     const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
-    const startVolPct =
-      this.settings.onsetRampEnabled !== false
-        ? (pos ? pos.initialVolPct : (this.settings.onsetStartVolumePct ?? 12))
-        : this.settings.onsetVolumePct;
+    const startVolPct = this.settings.onsetVolumePct;
 
     await this.audio.startKeepAlive();
     if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && (!pos || pos.stage !== 'sunrise')) {
@@ -395,7 +392,7 @@ class SolaceApp {
       this.simulator.start(spd);
       this._toast(`Fast Sleep Preview started (${spd}x speed): listen to the wind-down and audio.`);
     } else {
-      if (this.settings.micDbGuardEnabled !== false) {
+      if (this.settings.micDbGuardEnabled === true) {
         this.dbMonitor.setCalibrationOffset(this.settings.micCalibrationOffsetDb ?? 0);
         this.dbMonitor.start(false);
       }
@@ -700,7 +697,7 @@ class SolaceApp {
     });
 
     // Stage 1 soundscape choice
-    $('onsetModeGrid').addEventListener('click', (e) => {
+    $('onsetModeGrid').addEventListener('click', async (e) => {
       const card = e.target.closest('[data-onset]');
       if (!card) return;
       this.settings.onsetSoundMode = card.dataset.onset;
@@ -708,6 +705,20 @@ class SolaceApp {
       this._scheduleSave();
       if (this.onsetPreviewPlaying) {
         this._toggleOnsetPreview(this.settings.onsetSoundMode !== 'off');
+      }
+      if (this.sleepEngine.running && !this.sleepEngine.asleepConfirmed) {
+        if (this.settings.onsetSoundMode === 'off') {
+          this.audio.stopOnsetSound(0.6);
+        } else if (this.settings.onsetSoundMode !== 'custom_track' || this.audio.customTrackBuffer) {
+          await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
+            breathInSec: this.settings.onsetBreathInSec,
+            breathOutSec: this.settings.onsetBreathOutSec,
+            volumePct: this.sleepEngine.currentOnsetVolPct ?? this.settings.onsetVolumePct,
+            outputDevice: this.settings.audioOutputDevice,
+          });
+        }
+        this.sleepEngine.updateSettings(this.settings);
+        this._toast(`Switched live sleep sound to ${card.querySelector('.choice-card-title')?.textContent || this.settings.onsetSoundMode}.`);
       }
       if (this.settings.onsetSoundMode === 'custom_track' && !this.audio.customTrackBuffer) {
         $('inpCustomTrack').click();
@@ -756,7 +767,7 @@ class SolaceApp {
     // Audio Sliders & Switches
     this._bindRange('rngOnsetVol', 'valOnsetVol', 'onsetVolumePct', (v) => `${v}%`, (v) => {
       if (this.sleepEngine.running) {
-        this.sleepEngine.setManualOnsetVolumeOverride();
+        this.sleepEngine.setManualOnsetVolumeOverride(v);
       }
       this.audio.setOnsetVolume(v);
     });
@@ -1524,8 +1535,24 @@ class SolaceApp {
       if (info.settingsUpdatedAt && info.settingsUpdatedAt !== this.api.lastSettingsUpdatedAt) {
         const updated = await this.api.pullRemoteSettingsIfChanged(info.settingsUpdatedAt);
         if (updated) {
+          const prevMode = this.settings.onsetSoundMode;
           this.settings = mergeWithDefaults(updated);
           this.sleepEngine.updateSettings(this.settings);
+          if (!this.settings.micDbGuardEnabled && this.dbMonitor.running && !this.dbMonitor.manualTest) {
+            this.dbMonitor.stop();
+          }
+          if (this.sleepEngine.running && !this.sleepEngine.asleepConfirmed && prevMode !== this.settings.onsetSoundMode) {
+            if (this.settings.onsetSoundMode === 'off') {
+              this.audio.stopOnsetSound(0.6);
+            } else if (this.settings.onsetSoundMode !== 'custom_track' || this.audio.customTrackBuffer) {
+              await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
+                breathInSec: this.settings.onsetBreathInSec,
+                breathOutSec: this.settings.onsetBreathOutSec,
+                volumePct: this.sleepEngine.currentOnsetVolPct ?? this.settings.onsetVolumePct,
+                outputDevice: this.settings.audioOutputDevice,
+              });
+            }
+          }
           if (!this.sleepEngine.running || this.sleepEngine.asleepConfirmed || this.sleepEngine.onsetRampManualOverride || this.settings.onsetRampEnabled === false) {
             this.audio.setOnsetVolume(this.settings.onsetVolumePct);
           }
@@ -1890,8 +1917,8 @@ class SolaceApp {
 
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
-    $('chkOnsetRamp').checked = s.onsetRampEnabled !== false;
-    $('chkMicDbGuard').checked = s.micDbGuardEnabled !== false;
+    $('chkOnsetRamp').checked = !!s.onsetRampEnabled;
+    $('chkMicDbGuard').checked = !!s.micDbGuardEnabled;
     $('chkCalmRescueEnabled').checked = s.calmRescueEnabled !== false;
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
     $('chkDeepPink').checked = !!s.deepPinkEnabled;
