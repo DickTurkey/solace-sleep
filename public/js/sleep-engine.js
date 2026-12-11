@@ -512,6 +512,10 @@ export class OvernightSleepEngine {
       });
       this._logEvent('Following your evening light timeline: if your Roku TV is on, switching picture mode to warm no-blue light.');
     }
+    if (!this.simulatedMode && this.settings.acEnabled && this.settings.acDisplayLightOff) {
+      this._roomAction('ac_quiet_arm', { displayOff: true });
+      this._logEvent('Tapped Carrier AC LED button once to turn off display and silence AC beeps for the night.');
+    }
   }
 
   _formatClock(totalMin) {
@@ -1012,12 +1016,7 @@ export class OvernightSleepEngine {
         this.coldRescueOffAtSec = null;
         this._roomAction('cold_rescue_heat_off', { reason: 'Warm sleep comfort shutoff' });
       }
-      if (this.settings.acEnabled && this.settings.acSeasonMode === 'summer_cool') {
-        this._roomAction('ac_sleep_cool', { displayOff: this.settings.acDisplayLightOff });
-        this._logEvent('Warm sleep microclimate detected: keeping heat blocked and maintaining cool air.');
-      } else {
-        this._logEvent('Warm sleep microclimate detected: keeping heat off so you stay comfortably cool.');
-      }
+      this._logEvent('Warm sleep microclimate detected: keeping heat off so you stay comfortably cool (zero AC IR beep).');
     }
 
     const coolTonicGate =
@@ -1053,6 +1052,7 @@ export class OvernightSleepEngine {
         this.didColdGuard = true;
         this._roomAction(this.settings.acColdGuardAction === 'turn_off' ? 'ac_off' : 'ac_step_up', {
           reason: 'Late-night cold restlessness detected',
+          displayOff: this.settings.acDisplayLightOff !== false,
         });
         this._logEvent('Cool late-night restlessness detected: nudging Wall AC slightly warmer to protect dream sleep.');
       } else {
@@ -1074,6 +1074,7 @@ export class OvernightSleepEngine {
       this.didColdGuard = true;
       this._roomAction(this.settings.acColdGuardAction === 'turn_off' ? 'ac_off' : 'ac_step_up', {
         reason: 'Second-half dream-sleep cold protection',
+        displayOff: this.settings.acDisplayLightOff !== false,
       });
       this._logEvent(
         this.settings.acColdGuardAction === 'turn_off'
@@ -1091,8 +1092,8 @@ export class OvernightSleepEngine {
     const safetyBreak = stirSpike || moving || irregular || outOfRange;
 
     if (this.asleepConfirmed && !this.didSunrise) {
-      // 6b. Nightmare / Sudden Pulse-Spike Calm Rescue (sustained spike -> slow 62->48 BPM + 0.10 Hz wave)
-      if (this.settings.calmRescueEnabled !== false) {
+      // 6b. Nightmare / Sudden Pulse-Spike Calm Rescue (strictly opt-in only)
+      if (this.settings.calmRescueEnabled === true) {
         const spikeDelta = reading.hr !== null && this.hrBaseline !== null ? reading.hr - this.hrBaseline : 0;
         const isBigSpike = reading.present !== false && spikeDelta >= (this.settings.calmRescueSpikeThreshold ?? 14);
         if (!this.calmRescueActive) {
@@ -1146,7 +1147,7 @@ export class OvernightSleepEngine {
           this._setPhase(PHASES.PAUSED_STIR, `Pink noise silenced immediately (${reason}).`);
         } else {
           this.deepSleepTotalSec += dtSec;
-          if (this.settings.deepPinkEnabled) this._maybeScheduleBurst(now, reading);
+          if (this.settings.deepPinkEnabled === true) this._maybeScheduleBurst(now, reading);
         }
       } else if (this.phase === PHASES.PAUSED_STIR || this.phase === PHASES.ASLEEP_LIGHT) {
         this.lightSleepTotalSec += dtSec;
@@ -1165,7 +1166,11 @@ export class OvernightSleepEngine {
             ? Math.min(90, this.settings.stableMinutesRequired * 60)
             : this.settings.stableMinutesRequired * 60;
           if (this.deepStableSec >= reqSec) {
-            this._setPhase(PHASES.DEEP_SLEEP, 'Steady deep sleep locked in: playing whisper-soft paired 50 ms pink-noise pulses.');
+            if (this.settings.deepPinkEnabled === true) {
+              this._setPhase(PHASES.DEEP_SLEEP, 'Steady deep sleep locked in: playing whisper-soft paired 50 ms pink-noise pulses.');
+            } else {
+              this._setPhase(PHASES.DEEP_SLEEP, 'Steady deep sleep locked in: keeping bedroom 100% pitch-dark and silent.');
+            }
           }
         } else {
           this.deepStableSec = Math.max(0, this.deepStableSec - dtSec * 0.4);
