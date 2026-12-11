@@ -130,7 +130,7 @@ export class BleArmbandManager {
     }
     this.lastHr = hr;
 
-    const present = hr > 28 && (!contactSupported || contactDetected);
+    const present = hr > 30;
     const rmssd = this._computeRmssd();
     const rsa = this._estimateBreathingFromRR(hr, present, now);
 
@@ -245,7 +245,7 @@ export class BleArmbandManager {
     if (br === null) {
       if (this._lastEstimatedBr !== null) {
         br = this._lastEstimatedBr;
-      } else if (this.hrBuffer.length >= 4) {
+      } else if (this.hrBuffer.length >= 2) {
         br = Number(Math.max(8.5, Math.min(20.0, hr / 4.8)).toFixed(1));
       }
     }
