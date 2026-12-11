@@ -496,7 +496,7 @@ class SolaceApp {
       payload = {
         durationMin: this.settings.sunriseDurationMin,
         startPct: this.settings.sunriseStartPct,
-        maxPct: this.settings.sunriseMaxPct,
+        maxPct: Math.min(70, this.settings.sunriseMaxPct || 70),
         endWarmthK: this.settings.sunriseEndWarmthK,
       };
     } else if (action === 'preheat_start') {
@@ -1510,7 +1510,7 @@ class SolaceApp {
 
     setRange('rngSunsetMin', 'valSunsetMin', s.sunsetDurationMin, (v) => `${v} min`);
     setRange('rngSunriseMin', 'valSunriseMin', s.sunriseDurationMin, (v) => `${v} min`);
-    setRange('rngSunriseMax', 'valSunriseMax', s.sunriseMaxPct, (v) => `${v}%`);
+    setRange('rngSunriseMax', 'valSunriseMax', Math.min(70, s.sunriseMaxPct || 70), (v) => `${v}%`);
     setRange('rngHeatLead', 'valHeatLead', s.heatLeadTimeMin, (v) => `${v} min early`);
     setRange('rngAcBoostOff', 'valAcBoostOff', s.heatAcBoostShutoffMin, (v) => `${v} min`);
     setRange('rngHeatAutoOff', 'valHeatAutoOff', s.heatAutoOffAfterWakeMin, (v) => `${v} min after`);
@@ -1628,7 +1628,7 @@ class SolaceApp {
   _renderNightTimeline(activePhase = null) {
     const s = this.settings;
     const bedMin = this._parseHM(s.bedtime, '22:30');
-    const sunsetStartMin = (bedMin - (s.sunsetDurationMin || 45) + 1440) % 1440;
+    const sunsetStartMin = (bedMin - (s.sunsetDurationMin || 150) + 1440) % 1440;
     const wakeMin = this._parseHM(s.wakeWindowStart, '06:30');
     const heatMin = (wakeMin - (s.heatLeadTimeMin || 40) + 1440) % 1440;
     const sunriseStartMin = (wakeMin - (s.sunriseDurationMin || 45) + 1440) % 1440;
@@ -1662,12 +1662,12 @@ class SolaceApp {
       {
         time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
         name: 'Slow Dawn & Warm Room',
-        note: `${s.sunriseDurationMin}m dawn to ${s.sunriseMaxPct || 100}% + ${s.heatLeadTimeMin}m pre-heat`,
+        note: `${s.sunriseDurationMin}m dawn to ${Math.min(70, s.sunriseMaxPct || 70)}% max + ${s.heatLeadTimeMin}m pre-heat`,
         active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
         time: `${this._fmtHM(wakeMin)} (+${pandoraDelay}m)`,
-        name: '100% Sun, TV Reset & Pandora',
+        name: '70% Max Sun, TV Reset & Pandora',
         note: s.pandoraEnabled
           ? `Full daylight, TV Normal reset, Pandora +${pandoraDelay}m after wake`
           : 'Full 6500K daylight + TV Normal reset',
