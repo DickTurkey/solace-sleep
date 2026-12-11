@@ -11,14 +11,15 @@
 export const DEFAULT_SETTINGS = {
   // Schedule & Wake Window
   bedtime: '22:30',
-  wakeWindowStart: '06:15',
+  wakeWindowStart: '06:30',
   wakeWindowEnd: '06:45',
   smartLightSleepWake: true,
+  autoDailySunAndHeat: true,
 
-  // Falling Asleep Audio (Stage 1 — auto-fades OFF when asleep)
+  // Falling Asleep Audio (Stage 1 — NCBI 60->48 BPM & 0.10 Hz 4s:6s vagal anxiety reduction, auto-fades OFF when asleep)
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
-  onsetVolumePct: 40,
+  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
+  onsetVolumePct: 24,
   onsetBreathInSec: 4.0,
   onsetBreathOutSec: 6.0,
   onsetAdaptivePace: true,
@@ -40,21 +41,22 @@ export const DEFAULT_SETTINGS = {
   movementCutoffPct: 18,
   cooldownSec: 25,
 
-  // LIFX Bedroom Lighting (Zero-Blue Sunset & Dynamic Sunrise)
+  // LIFX Bedroom Lighting (Pre-10:30 PM Zero-Blue Wind-Down -> 1% Red @ 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 25,
-  sunsetStartWarmthK: 2600,
+  sunsetDurationMin: 45,
+  sunsetStartWarmthK: 2400,
   sunsetEndZeroBlueRed: true,
+  sunsetFinishByBedtime: true,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
-  sunriseDurationMin: 30,
+  sunriseDurationMin: 45,
   sunriseStartPct: 1,
-  sunriseMaxPct: 85,
-  sunriseEndWarmthK: 6000,
+  sunriseMaxPct: 100,
+  sunriseEndWarmthK: 6500,
 
-  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost!)
+  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost — Room ALREADY Warm BY Wake-Up Time!)
   heatEnabled: true,
-  heatLeadTimeMin: 30,
+  heatLeadTimeMin: 40,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
   heatAutoOffAfterWakeMin: 30,
   heatAcBoostShutoffMin: 15,
@@ -99,12 +101,23 @@ export const DEFAULT_SETTINGS = {
   rokuTvNormalMacro: 'Info,Down,Select,Down,Left,Back',
   rokuTvStepDelayMs: 600,
 
-  // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (Bluetooth Bose Speaker)
+  // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (5-Min Post-Wake Delay on Bose Speaker!)
   pandoraEnabled: true,
   pandoraStationUrl: '',
   pandoraTriggerOnMoving: true,
   pandoraTriggerOnBandOff: true,
+  pandoraDelayAfterWakeMin: 5,
   pcSpeakerVolumePct: 55,
+
+  // Smart Self-Learning Adaptive Sleep Optimizer (Zero Heart-Rate Storage — Outcome Learning Only!)
+  autoAdaptEnabled: true,
+  adaptiveLearner: {
+    nightsAnalyzed: 0,
+    soundScores: {},
+    hzScores: {},
+    historyNotes: [],
+    lastUndoSnapshot: null,
+  },
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler — default 7:20 AM!)
   masterAllOffEnabled: true,
@@ -142,15 +155,162 @@ export const DEFAULT_SETTINGS = {
 };
 
 const SESSION_COOKIE = 'solace_session';
-const SESSION_DAYS = 30;
+const SESSION_DAYS = 90;
+const STEALTH_ROBOTS_TAG = 'noindex, nofollow, noarchive, nosnippet, noimageindex, notranslate';
+
+function withStealthHeaders(resp) {
+  const headers = new Headers(resp.headers);
+  headers.set('x-robots-tag', STEALTH_ROBOTS_TAG);
+  headers.set('referrer-policy', 'no-referrer');
+  return new Response(resp.body, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers,
+  });
+}
 
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
+      'cache-control': 'private, no-store',
+      'x-robots-tag': STEALTH_ROBOTS_TAG,
+      'referrer-policy': 'no-referrer',
       ...extraHeaders,
+    },
+  });
+}
+
+function stripBiometricsFromSummary(raw) {
+  const s = { ...(raw || {}) };
+  delete s.lowestHr;
+  delete s.hr;
+  delete s.hrBaseline;
+  delete s.rmssd;
+  delete s.avgCalmnessMs;
+  delete s.heartRate;
+  return s;
+}
+
+function stripBiometricsFromTimeline(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(-600).map((pt) => {
+    const clean = { ...(pt || {}) };
+    delete clean.hr;
+    delete clean.rmssd;
+    delete clean.heartRate;
+    return clean;
+  });
+}
+
+function stripBiometricsFromHubStatus(raw) {
+  const st = { ...(raw || {}) };
+  delete st.hr;
+  delete st.rmssd;
+  delete st.heartRate;
+  return st;
+}
+
+function renderPrivateGateHtml(ownerExists) {
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
+  <meta name="theme-color" content="#060913" />
+  <title>Private Access</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 0%, #111833 0%, #060913 68%);
+      color: #eef1ff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 20px;
+    }
+    .vault {
+      width: 100%; max-width: 380px; background: rgba(15, 21, 40, 0.88);
+      border: 1px solid rgba(157, 141, 241, 0.24); border-radius: 22px;
+      padding: 30px 26px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(18px);
+    }
+    .lock {
+      width: 44px; height: 44px; border-radius: 14px; margin: 0 auto 14px;
+      background: rgba(157, 141, 241, 0.16); border: 1px solid rgba(157, 141, 241, 0.32);
+      display: flex; align-items: center; justify-content: center; color: #c7bcff;
+    }
+    h1 { font-size: 1.2rem; font-weight: 600; text-align: center; margin: 0 0 6px; }
+    p { font-size: 0.84rem; color: #9aa4c7; text-align: center; margin: 0 0 20px; line-height: 1.45; }
+    label { display: block; font-size: 0.78rem; color: #b5bee0; margin: 12px 0 5px; }
+    input {
+      width: 100%; padding: 11px 13px; border-radius: 11px; border: 1px solid rgba(255,255,255,0.13);
+      background: rgba(6, 9, 19, 0.75); color: #fff; font-size: 0.94rem; outline: none;
+    }
+    input:focus { border-color: #9d8df1; }
+    button {
+      width: 100%; margin-top: 18px; padding: 12px; border-radius: 12px; border: none;
+      background: linear-gradient(135deg, #9d8df1, #64c4b8); color: #070b18;
+      font-weight: 700; font-size: 0.94rem; cursor: pointer;
+    }
+    .err { color: #ffb4b4; font-size: 0.81rem; margin-top: 11px; text-align: center; display: none; }
+  </style>
+</head>
+<body>
+  <main class="vault">
+    <div class="lock">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    </div>
+    <h1>${ownerExists ? 'Private Access' : 'Initialize Private Owner Access'}</h1>
+    <p>${ownerExists ? 'Owner authentication required.' : 'Create your single-owner login once. Public access and search indexing are permanently disabled.'}</p>
+    <form id="f">
+      ${ownerExists ? '' : '<label for="n">Owner Name</label><input id="n" type="text" placeholder="Devin" autocomplete="name" />'}
+      <label for="e">Email</label>
+      <input id="e" type="email" autocomplete="email" required />
+      <label for="p">Password</label>
+      <input id="p" type="password" autocomplete="current-password" required />
+      <div class="err" id="err"></div>
+      <button type="submit" id="b">${ownerExists ? 'Unlock' : 'Lock to My Account'}</button>
+    </form>
+  </main>
+  <script>
+    const ownerExists = ${ownerExists ? 'true' : 'false'};
+    document.getElementById('f').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = document.getElementById('err');
+      const btn = document.getElementById('b');
+      err.style.display = 'none';
+      btn.disabled = true;
+      try {
+        const res = await fetch(ownerExists ? '/api/auth/login' : '/api/auth/signup', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            email: document.getElementById('e').value.trim(),
+            password: document.getElementById('p').value,
+            displayName: document.getElementById('n')?.value?.trim() || 'Owner',
+          }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(d.error || 'Access denied');
+        location.reload();
+      } catch (e) {
+        err.textContent = e.message || 'Access denied';
+        err.style.display = 'block';
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'private, no-store',
+      'x-robots-tag': STEALTH_ROBOTS_TAG,
+      'referrer-policy': 'no-referrer',
     },
   });
 }
@@ -375,18 +535,222 @@ export function buildZipArchive(entries) {
   return out;
 }
 
+function generateQrSvg(text) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  const specs = [
+    null,
+    { v: 1, size: 21, dataCap: 19, ecLen: 7, align: [] },
+    { v: 2, size: 25, dataCap: 34, ecLen: 10, align: [6, 18] },
+    { v: 3, size: 29, dataCap: 55, ecLen: 15, align: [6, 22] },
+    { v: 4, size: 33, dataCap: 80, ecLen: 20, align: [6, 26] },
+    { v: 5, size: 37, dataCap: 108, ecLen: 26, align: [6, 30] },
+  ];
+  const spec = specs.find((s) => s && bytes.length + 2 <= s.dataCap) || specs[5];
+  const { size, dataCap, ecLen, align } = spec;
+
+  // Build Byte-mode data stream
+  const bits = [];
+  const pushBits = (val, len) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+  };
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, 8);
+  for (const b of bytes) pushBits(b, 8);
+  const maxBits = dataCap * 8;
+  for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let byte = 0;
+    for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+    data.push(byte);
+  }
+  let padToggle = 0;
+  while (data.length < dataCap) {
+    data.push(padToggle % 2 === 0 ? 0xec : 0x11);
+    padToggle++;
+  }
+
+  // GF(256) Reed-Solomon Error Correction (1 single block for V1-V5 Level L)
+  const exp = new Uint8Array(512);
+  const log = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    exp[i] = x;
+    log[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : exp[log[a] + log[b]]);
+
+  let gen = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) {
+      next[j] ^= gen[j];
+      next[j + 1] ^= gfMul(gen[j], exp[i]);
+    }
+    gen = next;
+  }
+  const rem = new Array(ecLen).fill(0);
+  for (const b of data) {
+    const factor = b ^ rem[0];
+    rem.shift();
+    rem.push(0);
+    for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+  }
+  const codewords = data.concat(rem);
+
+  // Matrix construction
+  const mat = Array.from({ length: size }, () => new Array(size).fill(0));
+  const used = Array.from({ length: size }, () => new Array(size).fill(false));
+  const setCell = (r, c, val) => {
+    if (r >= 0 && r < size && c >= 0 && c < size) {
+      mat[r][c] = val ? 1 : 0;
+      used[r][c] = true;
+    }
+  };
+
+  const drawFinder = (r0, c0) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        const onBorder = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+        const inCore = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+        setCell(r0 + dr, c0 + dc, inOuter && (onBorder || inCore));
+      }
+    }
+  };
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+
+  for (let i = 8; i < size - 8; i++) {
+    setCell(6, i, i % 2 === 0);
+    setCell(i, 6, i % 2 === 0);
+  }
+
+  for (const ar of align) {
+    for (const ac of align) {
+      if ((ar === 6 && ac === 6) || (ar === 6 && ac === size - 7) || (ar === size - 7 && ac === 6)) continue;
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+          setCell(ar + dr, ac + dc, dark);
+        }
+      }
+    }
+  }
+
+  // Dark module & reserve format cells
+  setCell(size - 8, 8, true);
+  for (let i = 0; i < 9; i++) {
+    if (!used[8][i]) used[8][i] = true;
+    if (!used[i][8]) used[i][8] = true;
+  }
+  for (let i = 0; i < 8; i++) {
+    used[8][size - 1 - i] = true;
+    if (i < 7) used[size - 1 - i][8] = true;
+  }
+
+  // Zig-zag bit placement with Mask 0 ((r + c) % 2 === 0)
+  let bitIdx = 0;
+  const totalBits = codewords.length * 8;
+  let upward = true;
+  for (let col = size - 1; col >= 1; col -= 2) {
+    if (col === 6) col--;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? size - 1 - step : step;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = col - dc;
+        if (used[r][c]) continue;
+        let bit = 0;
+        if (bitIdx < totalBits) {
+          bit = (codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
+          bitIdx++;
+        }
+        if ((r + c) % 2 === 0) bit ^= 1;
+        mat[r][c] = bit;
+      }
+    }
+    upward = !upward;
+  }
+
+  // Format bits for Level L (01) + Mask 0 (000)
+  const fmtData = (0b01 << 3) | 0b000;
+  let bch = fmtData << 10;
+  for (let i = 14; i >= 10; i--) {
+    if ((bch >> i) & 1) bch ^= 0x537 << (i - 10);
+  }
+  const fmt = ((fmtData << 10) | bch) ^ 0x5412;
+  const fBit = (i) => (fmt >> i) & 1;
+
+  const tlCols = [0, 1, 2, 3, 4, 5, 7, 8];
+  for (let i = 0; i < 8; i++) mat[8][tlCols[i]] = fBit(14 - i);
+  const tlRows = [7, 5, 4, 3, 2, 1, 0];
+  for (let i = 0; i < 7; i++) mat[tlRows[i]][8] = fBit(6 - i);
+  for (let i = 0; i < 7; i++) mat[size - 1 - i][8] = fBit(14 - i);
+  for (let i = 0; i < 8; i++) mat[8][size - 8 + i] = fBit(7 - i);
+
+  let path = '';
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (mat[r][c]) path += `M${c + 1},${r + 1}h1v1h-1z`;
+    }
+  }
+  const vb = size + 2;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 ${vb + 2} ${vb + 2}" shape-rendering="crispEdges"><rect x="-1" y="-1" width="${vb + 2}" height="${vb + 2}" rx="2.2" fill="#ffffff"/><path fill="#070b18" d="${path}"/></svg>`;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
 
-    // Non-API requests go straight to static PWA assets
+    // 1. Universal Search-Engine & Crawler Disallow
+    if (pathname === '/robots.txt') {
+      return new Response('User-agent: *\nDisallow: /\n', {
+        status: 200,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'public, max-age=86400',
+          'x-robots-tag': STEALTH_ROBOTS_TAG,
+        },
+      });
+    }
+
+    // 2. Private Single-Owner Vault Gate on ALL Web Pages & Static Assets
     if (!pathname.startsWith('/api/')) {
-      return env.ASSETS.fetch(request);
+      // Allow neutral crescent-moon app icons so iOS Add-to-Home-Screen renders the icon cleanly
+      if (pathname.startsWith('/icons/')) {
+        const iconResp = await env.ASSETS.fetch(request);
+        return withStealthHeaders(iconResp);
+      }
+      const authed = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
+      if (!authed) {
+        if (/\.(js|css|json|png|svg|ico|m4a|mp3|wav|zip)$/i.test(pathname)) {
+          return new Response('Private access required', {
+            status: 401,
+            headers: { 'cache-control': 'private, no-store', 'x-robots-tag': STEALTH_ROBOTS_TAG },
+          });
+        }
+        let ownerExists = false;
+        if (env.DB) {
+          try {
+            const row = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first();
+            ownerExists = Number(row?.cnt || 0) >= 1;
+          } catch {}
+        }
+        return renderPrivateGateHtml(ownerExists);
+      }
+      const assetResp = await env.ASSETS.fetch(request);
+      return withStealthHeaders(assetResp);
     }
 
     try {
-      // Health check
+      // Health check (minimal non-identifying status)
       if (pathname === '/api/health' && request.method === 'GET') {
         let dbReady = false;
         if (env.DB) {
@@ -397,12 +761,36 @@ export default {
             dbReady = false;
           }
         }
-        return json({ ok: true, app: 'Solace Sleep', dbReady, serverTime: new Date().toISOString() });
+        return json({ ok: true, privateVault: true, zeroHrStorage: true, dbReady, serverTime: new Date().toISOString() });
       }
 
-      // One-Click Pre-Paired Bedroom Hub Download (Windows Surface Pro & Mac)
+      // Dynamic Private Domain-Aware QR Code for iPhone / Android Camera Scan
+      if (pathname === '/api/qr.svg' && request.method === 'GET') {
+        const authedUser = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
+        if (!authedUser) {
+          return new Response('Private access required', {
+            status: 401,
+            headers: { 'cache-control': 'private, no-store', 'x-robots-tag': STEALTH_ROBOTS_TAG },
+          });
+        }
+        const svg = generateQrSvg(url.origin);
+        return withStealthHeaders(
+          new Response(svg, {
+            status: 200,
+            headers: {
+              'content-type': 'image/svg+xml; charset=utf-8',
+              'cache-control': 'private, no-store',
+            },
+          })
+        );
+      }
+
+      // One-Click Pre-Paired Bedroom Hub Download (Strictly Private to Owner!)
       if (pathname === '/api/download/hub.zip' && request.method === 'GET') {
         const authedUser = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
+        if (!authedUser) {
+          return json({ error: 'Owner sign-in required to download your private Bedroom Hub.' }, 401);
+        }
         const distFiles = [
           { file: 'Install_Windows.bat', crlf: true, executable: false },
           { file: 'Start_Solace_Hub.bat', crlf: true, executable: false },
@@ -441,14 +829,16 @@ export default {
         });
 
         const zipBytes = buildZipArchive(zipEntries);
-        return new Response(zipBytes, {
-          status: 200,
-          headers: {
-            'content-type': 'application/zip',
-            'content-disposition': 'attachment; filename="Solace-Bedroom-Hub.zip"',
-            'cache-control': 'no-store',
-          },
-        });
+        return withStealthHeaders(
+          new Response(zipBytes, {
+            status: 200,
+            headers: {
+              'content-type': 'application/zip',
+              'content-disposition': 'attachment; filename="Solace-Bedroom-Hub.zip"',
+              'cache-control': 'private, no-store',
+            },
+          })
+        );
       }
 
       if (!env.DB) {
@@ -475,6 +865,12 @@ export default {
       }
 
       if (pathname === '/api/auth/signup' && request.method === 'POST') {
+        // Single-Owner Private Lock: once the 1 owner account exists, block all public signups forever!
+        const ownerCountRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first();
+        if (Number(ownerCountRow?.cnt || 0) >= 1) {
+          return json({ error: 'Private system: owner account is already registered. Please sign in.' }, 403);
+        }
+
         const body = await readJsonBody(request);
         const email = String(body?.email || '').trim().toLowerCase();
         const password = String(body?.password || '');
@@ -665,7 +1061,7 @@ export default {
         return json({ ok: true });
       }
 
-      // ---- SLEEP SESSIONS & MORNING REPORTS ----
+      // ---- SLEEP SESSIONS & MORNING REPORTS (STRICT ZERO HEART-RATE STORAGE!) ----
       if (pathname === '/api/sessions' && request.method === 'GET') {
         const { results } = await env.DB.prepare(
           'SELECT id, started_at, ended_at, summary_json, timeline_json, created_at FROM sleep_sessions WHERE user_id = ? ORDER BY started_at DESC LIMIT 30'
@@ -676,8 +1072,8 @@ export default {
           id: r.id,
           startedAt: r.started_at,
           endedAt: r.ended_at,
-          summary: JSON.parse(r.summary_json || '{}'),
-          timeline: JSON.parse(r.timeline_json || '[]'),
+          summary: stripBiometricsFromSummary(JSON.parse(r.summary_json || '{}')),
+          timeline: stripBiometricsFromTimeline(JSON.parse(r.timeline_json || '[]')),
           createdAt: r.created_at,
         }));
         return json({ sessions });
@@ -688,8 +1084,8 @@ export default {
         const id = String(body?.id || 'slp_' + randomHex(10)).slice(0, 64);
         const startedAt = String(body?.startedAt || new Date().toISOString());
         const endedAt = body?.endedAt ? String(body.endedAt) : new Date().toISOString();
-        const summaryJson = JSON.stringify(body?.summary || {});
-        const timelineJson = JSON.stringify((body?.timeline || []).slice(-600));
+        const summaryJson = JSON.stringify(stripBiometricsFromSummary(body?.summary || {}));
+        const timelineJson = JSON.stringify(stripBiometricsFromTimeline(body?.timeline || []));
         await env.DB.prepare(
           `INSERT INTO sleep_sessions (id, user_id, started_at, ended_at, summary_json, timeline_json)
            VALUES (?, ?, ?, ?, ?, ?)
@@ -726,7 +1122,7 @@ export default {
         let online = false;
         let status = null;
         if (statusRow) {
-          status = JSON.parse(statusRow.status_json || '{}');
+          status = stripBiometricsFromHubStatus(JSON.parse(statusRow.status_json || '{}'));
           const lastMs = Date.parse(statusRow.last_seen_at + 'Z');
           online = !Number.isNaN(lastMs) && Date.now() - lastMs < 45000;
         }
@@ -748,7 +1144,7 @@ export default {
 
       if (pathname === '/api/hub/heartbeat' && request.method === 'POST') {
         const body = await readJsonBody(request);
-        const statusJson = JSON.stringify(body?.status || {});
+        const statusJson = JSON.stringify(stripBiometricsFromHubStatus(body?.status || {}));
         await env.DB.prepare(
           `INSERT INTO hub_status (user_id, status_json, last_seen_at)
            VALUES (?, ?, datetime('now'))
