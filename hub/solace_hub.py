@@ -51,11 +51,27 @@ except ImportError:
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "hub_config.json"
 IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
+PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
+
+
+def _get_local_lan_ip() -> Optional[str]:
+    """Detect active Wi-Fi/LAN IPv4 so Windows Surface Pro broadcasts on real Wi-Fi instead of virtual adapters."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.1.1", 80))
+        ip = s.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    finally:
+        s.close()
+    return None
 
 
 # =============================================================================
@@ -87,12 +103,16 @@ class LifxLanController:
 
     def discover_sync(self, timeout: float = 2.0) -> List[Dict[str, Any]]:
         found: Dict[str, Dict[str, Any]] = {}
+        lan_ip = _get_local_lan_ip() or ""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.settimeout(0.35)
         try:
-            sock.bind(("", 0))
+            try:
+                sock.bind((lan_ip, 0))
+            except Exception:
+                sock.bind(("", 0))
             pkt = self._build_packet(2, b"", tagged=True)  # GetService (2)
             sock.sendto(pkt, ("255.255.255.255", LIFX_PORT))
             deadline = time.time() + timeout
@@ -271,9 +291,18 @@ class BestConPuckController:
         if broadlink is None:
             return None
         try:
-            devices = broadlink.discover(timeout=timeout)
+            lan_ip = _get_local_lan_ip()
+            try:
+                devices = (
+                    broadlink.discover(timeout=timeout, local_ip_address=lan_ip)
+                    if lan_ip
+                    else broadlink.discover(timeout=timeout)
+                )
+            except TypeError:
+                devices = broadlink.discover(timeout=timeout)
+
             found_ips: List[str] = []
-            for d in devices:
+            for d in devices or []:
                 if hasattr(d, "enter_learning") and hasattr(d, "send_data"):
                     try:
                         d.auth()
@@ -281,8 +310,30 @@ class BestConPuckController:
                         continue
                     ip = d.host[0]
                     self.pucks[ip] = d
-                    found_ips.append(ip)
+                    if ip not in found_ips:
+                        found_ips.append(ip)
+
+            # Fallback: try fast direct unicast hello() on previously cached puck IPs
+            if not found_ips and PUCK_IPS_FILE.exists() and hasattr(broadlink, "hello"):
+                try:
+                    cached = json.loads(PUCK_IPS_FILE.read_text("utf-8"))
+                    for cip in cached if isinstance(cached, list) else []:
+                        try:
+                            d = broadlink.hello(cip, timeout=2)
+                            if d and hasattr(d, "send_data"):
+                                d.auth()
+                                self.pucks[cip] = d
+                                found_ips.append(cip)
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
+
             if found_ips:
+                try:
+                    PUCK_IPS_FILE.write_text(json.dumps(found_ips), "utf-8")
+                except Exception:
+                    pass
                 if not self.ip or self.ip not in self.pucks:
                     self.ip = found_ips[0]
                     self.device = self.pucks[self.ip]
@@ -1107,8 +1158,19 @@ class CoospoArmbandMonitor:
             return
         while True:
             try:
-                devices = await BleakScanner.discover(timeout=5.0, service_uuids=[HR_SERVICE_UUID])
-                target = devices[0] if devices else None
+                target = None
+                try:
+                    adv_map = await BleakScanner.discover(timeout=5.0, return_adv=True)
+                    for dev, adv in adv_map.values():
+                        uuids = [str(u).lower() for u in (getattr(adv, "service_uuids", None) or [])]
+                        nm = ((dev.name or "") + " " + (getattr(adv, "local_name", None) or "")).lower()
+                        if HR_SERVICE_UUID in uuids or any(k in nm for k in ("coospo", "hw807", "hw706", "hw9")):
+                            target = dev
+                            break
+                except TypeError:
+                    devices = await BleakScanner.discover(timeout=5.0, service_uuids=[HR_SERVICE_UUID])
+                    target = devices[0] if devices else None
+
                 if not target:
                     await asyncio.sleep(6.0)
                     continue
@@ -1147,6 +1209,7 @@ class SolaceBedroomHub:
         self.scheduler = HubClockScheduler(self)
         self._ui_event_seq: int = 0
         self.last_ui_event: Optional[Dict[str, Any]] = None
+        self._cloud_sync_task: Optional[asyncio.Task] = None
 
     def _load_cached_settings(self) -> Dict[str, Any]:
         if SETTINGS_CACHE_FILE.exists():
@@ -1198,6 +1261,7 @@ class SolaceBedroomHub:
     def get_status_dict(self) -> Dict[str, Any]:
         return {
             "ok": True,
+            "cloudPaired": bool(self.config.get("cloud_url") and self.config.get("hub_token")),
             "lifxCount": len(self.lifx.lights),
             "lifxLabels": [v["label"] for v in self.lifx.lights.values()],
             "puckConnected": self.puck.device is not None,
@@ -1526,18 +1590,37 @@ class SolaceBedroomHub:
         except Exception as exc:
             print(f"[Cloud] IR sync skipped: {exc}")
 
+    def pair_cloud(self, cloud_url: str, hub_token: str) -> Dict[str, Any]:
+        clean_url = str(cloud_url or "").strip().rstrip("/")
+        clean_tok = str(hub_token or "").strip()
+        if not clean_url.startswith(("http://", "https://")) or not clean_tok.startswith("solace_hub_"):
+            return {"ok": False, "message": "Invalid Cloud URL or Pairing Key."}
+        self.config["cloud_url"] = clean_url
+        self.config["hub_token"] = clean_tok
+        try:
+            CONFIG_FILE.write_text(
+                json.dumps({"port": int(self.config.get("port", 8765)), "cloud_url": clean_url, "hub_token": clean_tok}, indent=2),
+                "utf-8",
+            )
+        except Exception as exc:
+            print(f"[Cloud] Could not write hub_config.json: {exc}")
+        if self._cloud_sync_task is None or self._cloud_sync_task.done():
+            self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
+        print(f"[Cloud] Auto-paired to {clean_url}!")
+        return {"ok": True, "cloudPaired": True, "cloudUrl": clean_url}
+
     async def cloud_sync_loop(self):
         cloud_url = self.config.get("cloud_url")
         token = self.config.get("hub_token")
         if not cloud_url or not token:
-            print("[Cloud] Running in Local-Only mode (add cloud_url & hub_token in hub_config.json for remote iPhone/Android sync).")
+            print("[Cloud] Standing by in Local Mode — sign into Solace in your browser to auto-pair Cloud Sync!")
             return
 
         print(f"[Cloud] Syncing with {cloud_url} every 2 seconds for instant mobile remote control...")
-        headers = {"Authorization": f"Bearer {token}"}
 
         # Initial pull of any IR codes already saved in Cloudflare D1
         try:
+            headers = {"Authorization": f"Bearer {token}"}
             async with ClientSession() as sess:
                 async with sess.get(f"{cloud_url}/api/ir-codes", headers=headers, timeout=10) as r:
                     if r.status == 200:
@@ -1554,6 +1637,12 @@ class SolaceBedroomHub:
             pass
 
         while True:
+            cloud_url = self.config.get("cloud_url")
+            token = self.config.get("hub_token")
+            if not cloud_url or not token:
+                await asyncio.sleep(3.0)
+                continue
+            headers = {"Authorization": f"Bearer {token}"}
             try:
                 async with ClientSession() as sess:
                     async with sess.post(
@@ -1589,13 +1678,19 @@ class SolaceBedroomHub:
                 resp = await handler(request)
             resp.headers["Access-Control-Allow-Origin"] = "*"
             resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-            resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+            resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, Access-Control-Request-Private-Network"
+            resp.headers["Access-Control-Allow-Private-Network"] = "true"
             return resp
 
         app = web.Application(middlewares=[cors_middleware])
 
         async def handle_status(_req):
             return web.json_response(self.get_status_dict())
+
+        async def handle_pair(req):
+            body = await req.json()
+            res = self.pair_cloud(body.get("cloudUrl", ""), body.get("hubToken", ""))
+            return web.json_response(res)
 
         async def handle_settings(req):
             body = await req.json()
@@ -1611,6 +1706,7 @@ class SolaceBedroomHub:
             return web.json_response({"codes": list(self.puck.codes.values())})
 
         app.router.add_get("/status", handle_status)
+        app.router.add_post("/pair", handle_pair)
         app.router.add_post("/settings", handle_settings)
         app.router.add_post("/command", handle_command)
         app.router.add_get("/ir-codes", handle_ir_codes)
@@ -1634,14 +1730,20 @@ class SolaceBedroomHub:
         print(f"[Startup] LIFX bulbs: {len(lights)} | BestCon Pucks: {puck_str} | Kasa Plugs: {len(plugs)} | Roku TV: {roku_str} | PC Vol: {self.audio_ctrl.volume_pct}% | {self.scheduler.get_next_summary(self.settings)}")
 
         asyncio.create_task(self.armband.run_forever())
-        asyncio.create_task(self.cloud_sync_loop())
+        self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
         asyncio.create_task(self.scheduler.run_forever())
 
         runner = web.AppRunner(self.build_http_app())
         await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", int(self.config["port"]))
-        await site.start()
-        print(f"[Ready] Open Solace in your browser — Local Hub active at http://localhost:{self.config['port']}")
+        port = int(self.config["port"])
+        site_v4 = web.TCPSite(runner, "127.0.0.1", port)
+        await site_v4.start()
+        try:
+            site_v6 = web.TCPSite(runner, "::1", port)
+            await site_v6.start()
+        except Exception:
+            pass
+        print(f"[Ready] Open Solace in your browser — Local Hub active at http://localhost:{port}")
         while True:
             await asyncio.sleep(3600)
 
