@@ -81,6 +81,7 @@ class SolaceApp {
     this.lastProcessedUiEventSeq = 0;
     this.onsetPreviewPlaying = false;
     this.dawnPreviewPlaying = false;
+    this.rescuePreviewPlaying = false;
     this.authMode = 'login';
     this.wakeLock = null;
     this.deferredInstallPrompt = null;
@@ -204,6 +205,7 @@ class SolaceApp {
 
     $('btnConnectArmbandHero').addEventListener('click', () => this._connectDirectArmband());
     $('btnOledMode').addEventListener('click', () => this._enterOledMode());
+    $('btnCalmRescueHero').addEventListener('click', () => this._toggleManualCalmRescue());
 
     $('simSpeedSelect').addEventListener('change', (e) => {
       const spd = Number(e.target.value) || 60;
@@ -391,6 +393,9 @@ class SolaceApp {
       this.dbMonitor.stop();
     }
     this.audio.stopAll();
+    this.rescuePreviewPlaying = false;
+    if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Calm Me Down Now';
+    if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Test Calm Rescue';
     this._releaseWakeLock();
     const record = this.sleepEngine.stop(true);
 
@@ -473,6 +478,14 @@ class SolaceApp {
     }
     if (action === 'dawn_chorus_start') {
       this.audio.startDawnChorus({ ...payload, preview: this.sleepEngine.simulatedMode });
+      return;
+    }
+    if (action === 'calm_rescue_start') {
+      this.audio.startCalmRescue(payload);
+      return;
+    }
+    if (action === 'calm_rescue_stop') {
+      this.audio.stopCalmRescue(payload.fadeSec || 18);
       return;
     }
     if (action === 'wake_chime') {
@@ -751,6 +764,27 @@ class SolaceApp {
       const n = Number(v) || 0;
       return `${n > 0 ? '+' : ''}${n} dB`;
     }, (v) => this.dbMonitor.setCalibrationOffset(v));
+
+    // Nightmare & Sudden Pulse-Spike Calm Rescue
+    this._bindSwitch('chkCalmRescueEnabled', 'calmRescueEnabled');
+    this._bindRange('rngCalmRescueVol', 'valCalmRescueVol', 'calmRescueVolumePct', (v) => `${v}%`);
+    $('btnTestCalmRescue').addEventListener('click', () => this._toggleManualCalmRescue());
+  }
+
+  async _toggleManualCalmRescue() {
+    if (this.rescuePreviewPlaying) {
+      this.rescuePreviewPlaying = false;
+      this.audio.stopCalmRescue(1.0);
+      if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Calm Me Down Now';
+      if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Test Calm Rescue';
+      this._toast('Calm Rescue stopped.');
+      return;
+    }
+    this.rescuePreviewPlaying = true;
+    if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Stop Calm Rescue';
+    if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Stop Calm Rescue';
+    await this.audio.startCalmRescue({ volumePct: this.settings.calmRescueVolumePct ?? 38 });
+    this._toast('Calm Rescue active: slow 62 to 48 BPM heartbeat beat + 4s in / 6s out breathing wave.');
   }
 
   _handleRoomDbStatus(st) {
@@ -1722,6 +1756,7 @@ class SolaceApp {
       return `${n > 0 ? '+' : ''}${n} dB`;
     });
     this.dbMonitor.setCalibrationOffset(s.micCalibrationOffsetDb ?? 0);
+    setRange('rngCalmRescueVol', 'valCalmRescueVol', s.calmRescueVolumePct ?? 38, (v) => `${v}%`);
     setRange('rngBreathIn', 'valBreathIn', s.onsetBreathInSec, (v) => `${Number(v).toFixed(1)} s`);
     setRange('rngBreathOut', 'valBreathOut', s.onsetBreathOutSec, (v) => `${Number(v).toFixed(1)} s`);
     setRange('rngFadeOut', 'valFadeOut', s.onsetFadeOutSec, (v) => `${v} s`);
@@ -1760,6 +1795,7 @@ class SolaceApp {
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
     $('chkOnsetRamp').checked = s.onsetRampEnabled !== false;
     $('chkMicDbGuard').checked = s.micDbGuardEnabled !== false;
+    $('chkCalmRescueEnabled').checked = s.calmRescueEnabled !== false;
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
     $('chkDeepPink').checked = !!s.deepPinkEnabled;
     $('chkLightEnabled').checked = !!s.lightEnabled;
