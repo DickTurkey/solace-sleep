@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solace-sleep-v4';
+const CACHE_NAME = 'solace-sleep-v5';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -38,7 +38,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
 
   event.respondWith(
     fetch(event.request)
