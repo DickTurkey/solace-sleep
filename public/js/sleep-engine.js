@@ -341,7 +341,7 @@ export class OvernightSleepEngine {
     // 1. Evening Light Wind-Down calibrated to hit barely-visible 1% zero-blue ~630nm red BY 10:30 PM (bedtime)
     if (this.settings.lightEnabled) {
       this.didSunsetStart = true;
-      let sunsetDur = this.settings.sunsetDurationMin || 150;
+      let sunsetDur = this.settings.sunsetDurationMin || 120;
 
       if (!this.simulatedMode && this.settings.sunsetFinishByBedtime !== false) {
         const now = new Date();
@@ -358,9 +358,9 @@ export class OvernightSleepEngine {
           this.activeSunsetDurationMin = sunsetDur;
           this._roomAction('sunset_start', {
             durationMin: fullDur,
-            startWarmthK: this.settings.sunsetStartWarmthK || 2600,
+            startWarmthK: this.settings.sunsetStartWarmthK || 1800,
             endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
-            startBriPct: 45,
+            startBriPct: this.settings.sunsetStartBriPct || 45,
             initialProgress: initProg,
           });
           this._logEvent(
@@ -377,16 +377,18 @@ export class OvernightSleepEngine {
           this.activeSunsetDurationMin = sunsetDur;
           this._roomAction('sunset_start', {
             durationMin: sunsetDur,
-            startWarmthK: this.settings.sunsetStartWarmthK || 2600,
+            startWarmthK: this.settings.sunsetStartWarmthK || 1800,
             endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
+            startBriPct: this.settings.sunsetStartBriPct || 45,
           });
         }
       } else {
         this.activeSunsetDurationMin = sunsetDur;
         this._roomAction('sunset_start', {
           durationMin: sunsetDur,
-          startWarmthK: this.settings.sunsetStartWarmthK || 2600,
+          startWarmthK: this.settings.sunsetStartWarmthK || 1800,
           endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
+          startBriPct: this.settings.sunsetStartBriPct || 45,
         });
       }
     }
