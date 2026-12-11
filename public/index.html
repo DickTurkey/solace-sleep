@@ -136,7 +136,7 @@
                 <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
               </div>
               <div class="muted-note" style="margin-top:8px;">
-                <strong>Private Sleep Switch Only:</strong> Zero heart-rate numbers are ever saved, recorded, or shown, and zero abnormal or health alerts ever run.
+                <strong>Private Sleep Switch Only:</strong> Zero heart-rate numbers are ever saved, recorded, or shown, and zero abnormal or health alerts ever run. &bull; <strong>Room Sound:</strong> <span id="valTonightRoomDb">-- dB</span>
               </div>
 
               <!-- Active Fast-Forward Preview Bar -->
@@ -526,6 +526,57 @@
 
             <div class="science-note">
               <strong>Why this works:</strong> Research shows continuous all-night noise can fragment dream sleep later in the night. Solace plays anxiety-reducing slow harmonic audio <em>only</em> while you unwind, then fades it 100% silent over 45 seconds once you fall asleep.
+            </div>
+          </div>
+
+          <!-- Live Room Decibel Safety Guard (Built-In PC Mic) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Room Decibel Safety Guard (Built-In PC Mic)</h2>
+                <p class="card-desc">Measures live room decibels through your PC's built-in microphone so sleep audio never gets too loud. Zero audio is ever recorded or saved, and Bluetooth/Bose mics are automatically skipped.</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <button class="btn btn-sm" type="button" id="btnToggleMicMeter">Test Mic Meter</button>
+                <label class="switch"><input type="checkbox" id="chkMicDbGuard" checked /><span class="switch-track"></span></label>
+              </div>
+            </div>
+
+            <div style="background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:14px;padding:12px 16px;margin-bottom:16px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <span style="font-size:1.35rem;font-weight:700;" id="valLiveRoomDb">-- dB</span>
+                  <span style="font-size:0.82rem;color:var(--text-soft);margin-left:10px;" id="txtMicSource">Uses built-in PC microphone only (zero recording)</span>
+                </div>
+                <span class="badge" id="badgeLiveRoomDb">Mic Standby</span>
+              </div>
+              <div style="height:8px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+                <div id="barLiveRoomDb" style="height:100%;width:0%;background:linear-gradient(90deg,#2ecca7,#ffd166,#ff6b6b);transition:width 0.25s ease;"></div>
+              </div>
+            </div>
+
+            <div class="grid-3">
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Max Bedtime Music Loudness</span>
+                  <span class="control-val" id="valMicMaxOnsetDb">50 dB</span>
+                </div>
+                <input type="range" id="rngMicMaxOnsetDb" min="35" max="65" step="1" value="50" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Max Deep-Sleep Pulse Loudness (35 to 45 dB lab safe zone)</span>
+                  <span class="control-val" id="valMicMaxDeepDb">45 dB</span>
+                </div>
+                <input type="range" id="rngMicMaxDeepDb" min="35" max="55" step="1" value="45" />
+              </div>
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Mic Calibration Trim (optional)</span>
+                  <span class="control-val" id="valMicCalOffset">0 dB</span>
+                </div>
+                <input type="range" id="rngMicCalOffset" min="-15" max="15" step="1" value="0" />
+              </div>
             </div>
           </div>
 
