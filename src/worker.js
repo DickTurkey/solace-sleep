@@ -262,13 +262,13 @@ function renderPrivateGateHtml(ownerExists) {
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
     </div>
     <h1>${ownerExists ? 'Private Access' : 'Initialize Private Owner Access'}</h1>
-    <p>${ownerExists ? 'Owner authentication required.' : 'Create your single-owner login once. Public access and search indexing are permanently disabled.'}</p>
+    <p>${ownerExists ? 'Sign in with your username and PIN.' : 'Create your single-owner login once. Public access and search indexing are permanently disabled.'}</p>
     <form id="f">
       ${ownerExists ? '' : '<label for="n">Owner Name</label><input id="n" type="text" placeholder="Devin" autocomplete="name" />'}
-      <label for="e">Email</label>
-      <input id="e" type="email" autocomplete="email" required />
-      <label for="p">Password</label>
-      <input id="p" type="password" autocomplete="current-password" required />
+      <label for="e">${ownerExists ? 'Username' : 'Username or Email'}</label>
+      <input id="e" type="text" placeholder="Devin" autocomplete="username" autocapitalize="none" required />
+      <label for="p">PIN</label>
+      <input id="p" type="password" inputmode="numeric" placeholder="••••••" autocomplete="current-password" required />
       <div class="err" id="err"></div>
       <button type="submit" id="b">${ownerExists ? 'Unlock' : 'Lock to My Account'}</button>
     </form>
@@ -287,9 +287,10 @@ function renderPrivateGateHtml(ownerExists) {
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
+            username: document.getElementById('e').value.trim(),
             email: document.getElementById('e').value.trim(),
-            password: document.getElementById('p').value,
-            displayName: document.getElementById('n')?.value?.trim() || 'Owner',
+            password: document.getElementById('p').value.trim(),
+            displayName: document.getElementById('n')?.value?.trim() || document.getElementById('e').value.trim() || 'Devin',
           }),
         });
         const d = await res.json().catch(() => ({}));
@@ -920,26 +921,26 @@ export default {
 
       if (pathname === '/api/auth/login' && request.method === 'POST') {
         const body = await readJsonBody(request);
-        const email = String(body?.email || '').trim().toLowerCase();
-        const password = String(body?.password || '');
+        const ident = String(body?.username || body?.email || '').trim().toLowerCase();
+        const password = String(body?.password || body?.pin || '').trim();
 
-        if (!email || !password) {
-          return json({ error: 'Please enter both your email and password.' }, 400);
+        if (!ident || !password) {
+          return json({ error: 'Please enter both your username and PIN.' }, 400);
         }
 
         const user = await env.DB.prepare(
-          'SELECT id, email, display_name, password_hash, password_salt, hub_token FROM users WHERE email = ?'
+          'SELECT id, email, display_name, password_hash, password_salt, hub_token FROM users WHERE LOWER(email) = ? OR LOWER(display_name) = ?'
         )
-          .bind(email)
+          .bind(ident, ident)
           .first();
 
         if (!user) {
-          return json({ error: 'Incorrect email or password.' }, 401);
+          return json({ error: 'Incorrect username or PIN.' }, 401);
         }
 
         const candidateHash = await hashPassword(password, user.password_salt);
         if (!timingSafeEqual(candidateHash, user.password_hash)) {
-          return json({ error: 'Incorrect email or password.' }, 401);
+          return json({ error: 'Incorrect username or PIN.' }, 401);
         }
 
         const sessToken = randomHex(32);
