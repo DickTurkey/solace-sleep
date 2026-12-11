@@ -79,6 +79,7 @@ export class OvernightSleepEngine {
     this.asleepAtElapsedSec = null;
     this.onsetAudioFaded = false;
     this.onsetRampManualOverride = false;
+    this.onsetDbCeilingHold = false;
     this.currentOnsetVolPct = 12;
     this.scheduleStartPos = null;
     this.calmForAsleepSec = 0;
@@ -149,6 +150,20 @@ export class OvernightSleepEngine {
   setManualOnsetVolumeOverride() {
     this.onsetRampManualOverride = true;
     this.cancelOnsetRampTimer();
+  }
+
+  setDbCeilingHold(held) {
+    this.onsetDbCeilingHold = !!held;
+  }
+
+  nudgeOnsetVolumeDown(delta = 3) {
+    if (!this.running || this.asleepConfirmed) return;
+    const prev = this.currentOnsetVolPct ?? Number(this.settings?.onsetStartVolumePct ?? 20);
+    const next = Math.max(8, prev - Math.max(1, Number(delta) || 3));
+    if (next !== prev) {
+      this.currentOnsetVolPct = next;
+      this._roomAction('onset_volume_set', { volumePct: next, auto: true, reason: 'db_limit' });
+    }
   }
 
   computeSchedulePosition(settings = this.settings, nowDate = new Date()) {
@@ -259,6 +274,9 @@ export class OvernightSleepEngine {
       }
 
       targetPct = Math.max(5, Math.min(peakVol, targetPct));
+      if (this.onsetDbCeilingHold && targetPct > (this.currentOnsetVolPct ?? targetPct)) {
+        return;
+      }
       if (targetPct !== this.currentOnsetVolPct) {
         this.currentOnsetVolPct = targetPct;
         this._roomAction('onset_volume_set', { volumePct: targetPct, auto: true });
