@@ -53,6 +53,7 @@ export class OvernightSleepEngine {
     this.running = false;
     this.settings = null;
     this.pandoraRealTimer = null;
+    this.onsetRampTimer = null;
     this._resetState();
   }
 
@@ -77,6 +78,9 @@ export class OvernightSleepEngine {
     this.asleepConfirmed = false;
     this.asleepAtElapsedSec = null;
     this.onsetAudioFaded = false;
+    this.onsetRampManualOverride = false;
+    this.currentOnsetVolPct = 12;
+    this.scheduleStartPos = null;
     this.calmForAsleepSec = 0;
     this.deepStableSec = 0;
     this.cooldownSec = 0;
@@ -135,6 +139,133 @@ export class OvernightSleepEngine {
     }
   }
 
+  cancelOnsetRampTimer() {
+    if (this.onsetRampTimer) {
+      clearInterval(this.onsetRampTimer);
+      this.onsetRampTimer = null;
+    }
+  }
+
+  setManualOnsetVolumeOverride() {
+    this.onsetRampManualOverride = true;
+    this.cancelOnsetRampTimer();
+  }
+
+  computeSchedulePosition(settings = this.settings, nowDate = new Date()) {
+    const s = settings || {};
+    const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes() + nowDate.getSeconds() / 60;
+    const bedMin = this._parseClockMinutes(s.bedtime, '22:30');
+    const sunsetDur = Math.max(15, Number(s.sunsetDurationMin) || 150);
+    const wakeMin = this._parseClockMinutes(s.wakeWindowStart, '06:30');
+    const sunriseDur = Math.max(15, Number(s.sunriseDurationMin) || 45);
+    const startVol = Math.max(5, Math.min(75, Number(s.onsetStartVolumePct ?? 12)));
+    const peakVol = Math.max(startVol, Math.min(100, Number(s.onsetPeakVolumePct ?? 75)));
+
+    let minsUntilBed = bedMin - nowMin;
+    if (minsUntilBed > 720) minsUntilBed -= 1440;
+    if (minsUntilBed < -720) minsUntilBed += 1440;
+
+    let minsUntilWake = wakeMin - nowMin;
+    if (minsUntilWake > 720) minsUntilWake -= 1440;
+    if (minsUntilWake < -720) minsUntilWake += 1440;
+
+    if (minsUntilWake >= 0 && minsUntilWake <= sunriseDur) {
+      return {
+        stage: 'sunrise',
+        nowMin,
+        bedMin,
+        wakeMin,
+        remainingSunriseMin: Math.max(2, Math.round(minsUntilWake)),
+        progress: 1,
+        minsUntilBed: Math.round(minsUntilBed),
+        sunsetDur,
+        startVol,
+        peakVol,
+        initialVolPct: 0,
+      };
+    }
+
+    if (minsUntilBed > 1 && minsUntilBed <= sunsetDur) {
+      const progress = Math.min(0.98, Math.max(0, (sunsetDur - minsUntilBed) / sunsetDur));
+      const initialVolPct = Math.round(startVol + progress * (peakVol - startVol));
+      return {
+        stage: 'winddown',
+        nowMin,
+        bedMin,
+        wakeMin,
+        progress,
+        minsUntilBed: Math.round(minsUntilBed),
+        sunsetDur,
+        startVol,
+        peakVol,
+        initialVolPct,
+      };
+    }
+
+    if (minsUntilBed <= 1 && minsUntilBed >= -360) {
+      return {
+        stage: 'post_bedtime',
+        nowMin,
+        bedMin,
+        wakeMin,
+        progress: 1,
+        minsUntilBed: 0,
+        sunsetDur,
+        startVol,
+        peakVol,
+        initialVolPct: Math.max(15, startVol),
+      };
+    }
+
+    return {
+      stage: 'pre_winddown',
+      nowMin,
+      bedMin,
+      wakeMin,
+      progress: 0,
+      minsUntilBed: Math.round(minsUntilBed),
+      sunsetDur,
+      startVol,
+      peakVol,
+      initialVolPct: startVol,
+    };
+  }
+
+  _startOnsetVolumeRamp() {
+    this.cancelOnsetRampTimer();
+    if (this.simulatedMode || this.settings?.onsetRampEnabled === false) return;
+    if (!this.settings?.onsetSoundMode || this.settings.onsetSoundMode === 'off') return;
+
+    this.onsetRampTimer = setInterval(() => {
+      if (!this.running || this.asleepConfirmed || this.onsetRampManualOverride) {
+        this.cancelOnsetRampTimer();
+        return;
+      }
+      const posNow = this.scheduleStartPos;
+      if (!posNow) return;
+      const startVol = posNow.startVol ?? 12;
+      const peakVol = posNow.peakVol ?? 75;
+      let targetPct = peakVol;
+
+      if (posNow.stage === 'winddown') {
+        const live = this.computeSchedulePosition(this.settings);
+        const prog = live.stage === 'winddown' ? live.progress : 1;
+        targetPct = Math.round(startVol + Math.min(1, Math.max(0, prog)) * (peakVol - startVol));
+      } else {
+        const rampMin = posNow.stage === 'post_bedtime' ? 15 : 25;
+        const frac = Math.min(1, Math.max(0, (Date.now() - this.startedAtMs) / (rampMin * 60000)));
+        const initV = posNow.initialVolPct ?? 15;
+        targetPct = Math.round(initV + frac * (peakVol - initV));
+      }
+
+      targetPct = Math.max(5, Math.min(peakVol, targetPct));
+      if (targetPct !== this.currentOnsetVolPct) {
+        this.currentOnsetVolPct = targetPct;
+        this._roomAction('onset_volume_set', { volumePct: targetPct, auto: true });
+      }
+    }, 5000);
+  }
+
   updateSettings(settings) {
     this.settings = { ...settings };
   }
@@ -146,6 +277,7 @@ export class OvernightSleepEngine {
 
   start(settings, opts = {}) {
     this.cancelPendingPandoraTimer();
+    this.cancelOnsetRampTimer();
     this.settings = { ...settings };
     this._resetState();
     this.running = true;
@@ -155,10 +287,56 @@ export class OvernightSleepEngine {
     this.simulatedMode = !!opts.simulated;
     this.targetNightHours = opts.targetNightHours || this._computeNightDurationHours();
 
-    this._setPhase(
-      PHASES.FALLING_ASLEEP,
-      'Goodnight. Starting zero-blue evening wind-down and heart-calming bedtime audio.'
-    );
+    const pos = this.simulatedMode
+      ? {
+          stage: 'winddown',
+          nowMin: 20 * 60,
+          progress: 0,
+          minsUntilBed: this.settings.sunsetDurationMin || 150,
+          sunsetDur: this.settings.sunsetDurationMin || 150,
+          startVol: Number(this.settings.onsetStartVolumePct ?? 12),
+          peakVol: Number(this.settings.onsetPeakVolumePct ?? 75),
+          initialVolPct: Number(this.settings.onsetStartVolumePct ?? 12),
+        }
+      : this.computeSchedulePosition(this.settings);
+    this.scheduleStartPos = pos;
+    this.currentOnsetVolPct = pos.initialVolPct;
+
+    if (!this.simulatedMode && pos.stage === 'sunrise') {
+      this.didSunsetStart = true;
+      this.didSunrise = true;
+      this.asleepConfirmed = true;
+      this.sunriseElapsedSec = 0;
+      const maxPct = Math.min(70, this.settings.sunriseMaxPct || 70);
+      this._setPhase(
+        PHASES.SUNRISE_WAKE,
+        'Jumped straight to morning sunrise window (finishing right at wake time).'
+      );
+      if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
+        this._roomAction('sunrise_start', {
+          durationMin: pos.remainingSunriseMin,
+          startPct: this.settings.sunriseStartPct || 1,
+          maxPct,
+          endWarmthK: this.settings.sunriseEndWarmthK || 6500,
+        });
+      }
+      return;
+    }
+
+    let startMsg = 'Goodnight. Starting zero-blue evening wind-down and heart-calming bedtime audio.';
+    if (!this.simulatedMode && pos.stage === 'winddown') {
+      startMsg = `Jumped to ${this._formatClock(Math.round(pos.nowMin))} in your sleep schedule (${Math.round(pos.progress * 100)}% through evening wind-down, ${pos.minsUntilBed} min to bedtime). Calming music ramping smoothly from ${pos.initialVolPct}% toward ${pos.peakVol}% until your armband confirms sleep.`;
+    } else if (!this.simulatedMode && pos.stage === 'post_bedtime') {
+      startMsg = `Jumped to post-bedtime (${this._formatClock(Math.round(pos.nowMin))}): bedside light set directly to 1% zero-blue sleep red, calming music swelling softly from ${pos.initialVolPct}% to ${pos.peakVol}% until your armband confirms sleep.`;
+    } else if (!this.simulatedMode) {
+      startMsg = `Starting at beginning of your sleep schedule: light dimming naturally and calming music rising softly from ${pos.initialVolPct}% toward ${pos.peakVol}% until your armband confirms sleep.`;
+    }
+
+    this._setPhase(PHASES.FALLING_ASLEEP, startMsg);
+    if (!this.simulatedMode && this.settings.onsetRampEnabled !== false && this.settings.onsetSoundMode !== 'off') {
+      this._roomAction('onset_volume_set', { volumePct: pos.initialVolPct, auto: true });
+      this._startOnsetVolumeRamp();
+    }
 
     // 1. Evening Light Wind-Down calibrated to hit barely-visible 1% zero-blue ~630nm red BY 10:30 PM (bedtime)
     if (this.settings.lightEnabled) {
@@ -318,6 +496,7 @@ export class OvernightSleepEngine {
 
   stop(saveReport = true) {
     if (!this.running) return null;
+    this.cancelOnsetRampTimer();
     if (this.simulatedMode) {
       this.cancelPendingPandoraTimer();
     }
@@ -425,7 +604,11 @@ export class OvernightSleepEngine {
 
       const onsetNeedSec = this.simulatedMode ? 180 : 300; // 5 calm minutes confirms sleep onset
       const tvAutoOffSec = this.simulatedMode ? 110 : 180; // 3 calm minutes -> drifting off -> turn Roku TV off
-      const fallbackTriggered = elapsedMin >= this.settings.onsetFallbackTimerMin;
+      const inPreBedWindow =
+        !this.simulatedMode &&
+        this.scheduleStartPos?.stage === 'winddown' &&
+        this.computeSchedulePosition(this.settings).stage === 'winddown';
+      const fallbackTriggered = !inPreBedWindow && elapsedMin >= this.settings.onsetFallbackTimerMin;
 
       if (
         !this.didTvSleepOff &&
@@ -839,6 +1022,7 @@ export class OvernightSleepEngine {
   }
 
   _transitionToAsleep(reason) {
+    this.cancelOnsetRampTimer();
     this._setPhase(PHASES.ASLEEP_LIGHT, reason);
     if (!this.onsetAudioFaded) {
       this.onsetAudioFaded = true;
