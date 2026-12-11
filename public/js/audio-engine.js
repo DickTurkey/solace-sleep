@@ -154,12 +154,36 @@ export class SolaceAudioEngine {
 
       this.pinkBuffer = this._createPinkBuffer(6.0);
       this.brownBuffer = this._createBrownBuffer(6.0);
+      this.darkHallIr = this._createDarkHallIrBuffer(4.6);
     }
 
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  /** Rich dark 4.6-second stereo concert-hall impulse response damped above 1,350 Hz (zero harshness). */
+  _createDarkHallIrBuffer(decaySec = 4.6) {
+    const sr = this.ctx.sampleRate;
+    const len = Math.floor(sr * decaySec);
+    const pre = Math.floor(sr * 0.042);
+    const buf = this.ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const out = buf.getChannelData(ch);
+      let lp1 = 0;
+      let lp2 = 0;
+      for (let i = pre; i < len; i++) {
+        const t = (i - pre) / sr;
+        const bloom = Math.min(1.0, t / 0.09);
+        const env = Math.exp(-t * (5.8 / decaySec)) * bloom;
+        const w = (Math.random() * 2 - 1) * env;
+        lp1 += 0.14 * (w - lp1);
+        lp2 += 0.14 * (lp1 - lp2);
+        out[i] = lp2 * 0.42;
+      }
+    }
+    return buf;
   }
 
   /** True Paul Kellet 1/f pink noise (-3 dB/octave), stereo decorrelated. */
@@ -291,44 +315,16 @@ export class SolaceAudioEngine {
     this.onsetGain.gain.setValueAtTime(0.0001, now);
     this.onsetGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, targetGain), now + 2.8);
 
-    if (mode === 'studio_hypnotic_master') {
-      // Plays the 24-minute studio-mastered Logic Pro Hypnotic Sleep Suite tailored to Bose Speaker vs Headphones!
-      const srcUrl =
-        this.outputDevice === 'headphones'
-          ? '/audio/solace-hypnotic-headphones.m4a'
-          : '/audio/solace-hypnotic-bose-speaker.m4a';
-      try {
-        if (!this.studioAudioEl) {
-          this.studioAudioEl = document.createElement('audio');
-          this.studioAudioEl.playsInline = true;
-          this.studioAudioEl.preload = 'auto';
-        }
-        clearInterval(this.studioFadeTimer);
-        this.studioAudioEl.src = srcUrl;
-        this.studioAudioEl.currentTime = 0;
-        const targetVol = Math.max(0.05, Math.min(1.0, this.onsetVolumePct / 100));
-        this.studioAudioEl.volume = 0.01;
-        await this.studioAudioEl.play();
-        // Smooth 3s fade-in
-        let step = 0;
-        const totalSteps = 30;
-        this.studioFadeTimer = setInterval(() => {
-          step++;
-          if (!this.studioAudioEl || this.onsetModeRunning !== 'studio_hypnotic_master') {
-            clearInterval(this.studioFadeTimer);
-            return;
-          }
-          this.studioAudioEl.volume = Math.min(targetVol, (step / totalSteps) * targetVol);
-          if (step >= totalSteps) clearInterval(this.studioFadeTimer);
-        }, 100);
-        return;
-      } catch {
-        // Offline / unsupported fallback seamlessly uses live real-time synthesizer!
-        return this.startOnsetSound('hypnotic_drift', opts);
-      }
-    } else if (mode === 'hypnotic_drift') {
-      // Peer-reviewed 30-min hypnotic induction (zero sudden transients; Koelsch 2015, Tan 2012,
-      // Graff 2019 Weightless RCT, Bernardi 2009, Haas 1986, Tsai 2015, Magnon 2021, Cordi 2014, Lee 2019):
+    if (mode === 'studio_hypnotic_master' || mode === 'hypnotic_drift') {
+      // Peer-reviewed Studio Hypnotic Suite & Live Adaptive Breath-Drift:
+      //  - Open D add9 / Bm7 non-repeating Markov chord beds (zero C# leading tone, zero chorus; Tan 2012, Graff 2019)
+      //  - Dark 4.6s concert-hall convolution reverb + sinking cello string sighs + 60 -> 50 BPM warm felt piano
+      //    (active in 'studio_hypnotic_master' mode; Cordi 2014, Graff 2019)
+      //  - 0.14 -> 0.10 Hz live armband-paced 4s-in / 6s-out breathing pink surf (Haas 1986, Lehrer 2014, Magnon 2021)
+      //  - Exact -30 dB 250 Hz entrainment layer (6 -> 3 Hz): monaural on Bose Speaker, dichotic binaural on Headphones!
+      const isStudioMaster = mode === 'studio_hypnotic_master';
+      const activeMode = mode;
+
       // 1) Progressive darkness low-pass filter: 2200 Hz -> 450 Hz over 28 minutes
       const darknessLpf = this.ctx.createBiquadFilter();
       darknessLpf.type = 'lowpass';
@@ -339,12 +335,28 @@ export class SolaceAudioEngine {
       darknessLpf.frequency.exponentialRampToValueAtTime(450, now + 1680);
       darknessLpf.connect(this.onsetGain);
 
+      const created = [darknessLpf];
+
+      // Dark Concert-Hall Reverb Bus (used by Studio Master felt piano, cello sighs & velvet pads)
+      let hallConvolver = null;
+      let hallWet = null;
+      if (isStudioMaster && this.darkHallIr) {
+        hallConvolver = this.ctx.createConvolver();
+        hallConvolver.buffer = this.darkHallIr;
+        hallWet = this.ctx.createGain();
+        hallWet.gain.value = 0.48;
+        hallConvolver.connect(hallWet);
+        hallWet.connect(darknessLpf);
+        created.push(hallConvolver, hallWet);
+      }
+
       // 2) Bus 1: Non-repeating Markov warm open D add9 / Bm7 harmonic pad (zero C# tension, zero chorus)
       const padMaster = this.ctx.createGain();
-      padMaster.gain.value = 0.42;
+      padMaster.gain.value = isStudioMaster ? 0.36 : 0.42;
       padMaster.connect(darknessLpf);
+      if (hallConvolver) padMaster.connect(hallConvolver);
+      created.push(padMaster);
 
-      const created = [darknessLpf, padMaster];
       const voiceOscs = [];
       let chordIdx = 0;
       const startChord = MARKOV_CHORDS_HZ[0];
@@ -353,12 +365,11 @@ export class SolaceAudioEngine {
         const osc = this.ctx.createOscillator();
         osc.type = idx < 2 ? 'sine' : 'triangle';
         osc.frequency.setValueAtTime(freq, now);
-        osc.detune.value = (idx % 2 === 0 ? 1 : -1) * (4 + idx * 1.1); // Subtle warm analog drift
+        osc.detune.value = (idx % 2 === 0 ? 1 : -1) * (4 + idx * 1.1);
 
         const g = this.ctx.createGain();
         g.gain.value = idx === 0 ? 0.34 : 0.17;
 
-        // Asynchronous ultra-slow shimmer so conscious mind stops predicting loops
         const lfo = this.ctx.createOscillator();
         lfo.type = 'sine';
         lfo.frequency.value = 0.031 + idx * 0.017;
@@ -375,9 +386,110 @@ export class SolaceAudioEngine {
         created.push(osc, g, lfo, lfoGain);
       });
 
-      // Stochastic non-repeating chord glide every 14–20 seconds (3.5s soft cross-glide, zero sharp attacks!)
+      // Helper: Studio Master Sinking Cello Bow Sigh (warm descending fifth/second on chord shifts)
+      const triggerCelloSigh = (rootHz) => {
+        if (!isStudioMaster || !this.ctx || this.onsetModeRunning !== activeMode) return;
+        const t0 = this.ctx.currentTime;
+        const cello = this.ctx.createOscillator();
+        const sub = this.ctx.createOscillator();
+        cello.type = 'sawtooth';
+        sub.type = 'sine';
+        const startHz = rootHz * 2.0; // Warm D3/B2/G2 cello register
+        const endHz = startHz * 0.889; // Gentle sinking whole-step sigh ("sinking deeper" cue; Cordi 2014)
+        cello.frequency.setValueAtTime(startHz, t0);
+        cello.frequency.exponentialRampToValueAtTime(endHz, t0 + 6.5);
+        sub.frequency.setValueAtTime(startHz * 0.5, t0);
+        sub.frequency.exponentialRampToValueAtTime(endHz * 0.5, t0 + 6.5);
+
+        const bodyLpf = this.ctx.createBiquadFilter();
+        bodyLpf.type = 'lowpass';
+        bodyLpf.frequency.setValueAtTime(540, t0);
+        bodyLpf.frequency.exponentialRampToValueAtTime(260, t0 + 6.8);
+        bodyLpf.Q.value = 0.8;
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t0);
+        env.gain.exponentialRampToValueAtTime(0.11, t0 + 2.1);
+        env.gain.exponentialRampToValueAtTime(0.0001, t0 + 7.4);
+
+        cello.connect(bodyLpf);
+        sub.connect(bodyLpf);
+        bodyLpf.connect(env);
+        env.connect(darknessLpf);
+        if (hallConvolver) env.connect(hallConvolver);
+
+        cello.start(t0);
+        sub.start(t0);
+        cello.stop(t0 + 7.6);
+        sub.stop(t0 + 7.6);
+      };
+
+      // Helper: Studio Master Decelerating 60 -> 50 BPM Soft Felt Piano Note (Graff 2019 Weightless tempo glide)
+      const FELT_NOTES_HZ = [293.66, 329.63, 369.99, 440.0, 246.94, 220.0, 196.0, 164.81]; // Open D6/9 pentatonic
+      const scheduleNextFeltPiano = () => {
+        if (!isStudioMaster || !this.ctx || this.onsetModeRunning !== activeMode) return;
+        const elapsedMin = (performance.now() - this.onsetStartedAt) / 60000;
+        // Decelerate smoothly from 60 BPM (1.0s/beat) -> 50 BPM (1.2s/beat) over 18 min; thin out spacing as sleeper drifts off
+        const bpm = Math.max(50, 60 - (elapsedMin / 18) * 10);
+        const beatMs = (60 / bpm) * 1000;
+        const beatsUntilNext = elapsedMin > 16 ? 8 : elapsedMin > 9 ? 6 : 4;
+
+        this.pianoTimer = setTimeout(() => {
+          if (!this.ctx || this.onsetModeRunning !== activeMode) return;
+          // Fade piano completely silent after min 21 so final sleep transition is pure dark surf
+          if (elapsedMin < 21) {
+            const t0 = this.ctx.currentTime;
+            const hz = FELT_NOTES_HZ[Math.floor(Math.random() * FELT_NOTES_HZ.length)];
+            const fadeFactor = Math.max(0.18, 1 - elapsedMin / 24);
+
+            const fundamental = this.ctx.createOscillator();
+            const overtone = this.ctx.createOscillator();
+            fundamental.type = 'sine';
+            overtone.type = 'triangle';
+            fundamental.frequency.setValueAtTime(hz, t0);
+            overtone.frequency.setValueAtTime(hz * 2.0, t0);
+
+            const feltLpf = this.ctx.createBiquadFilter();
+            feltLpf.type = 'lowpass';
+            feltLpf.frequency.setValueAtTime(920, t0);
+            feltLpf.frequency.exponentialRampToValueAtTime(280, t0 + 2.6);
+
+            const gFund = this.ctx.createGain();
+            gFund.gain.value = 0.85;
+            const gOver = this.ctx.createGain();
+            gOver.gain.setValueAtTime(0.16, t0);
+            gOver.gain.exponentialRampToValueAtTime(0.001, t0 + 0.45);
+
+            const noteEnv = this.ctx.createGain();
+            noteEnv.gain.setValueAtTime(0.0001, t0);
+            noteEnv.gain.exponentialRampToValueAtTime(0.15 * fadeFactor, t0 + 0.045); // Soft wool-felt hammer attack
+            noteEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 4.2);
+
+            fundamental.connect(gFund);
+            overtone.connect(gOver);
+            gFund.connect(feltLpf);
+            gOver.connect(feltLpf);
+            feltLpf.connect(noteEnv);
+            noteEnv.connect(darknessLpf);
+            if (hallConvolver) noteEnv.connect(hallConvolver);
+
+            fundamental.start(t0);
+            overtone.start(t0);
+            fundamental.stop(t0 + 4.4);
+            overtone.stop(t0 + 4.4);
+          }
+          scheduleNextFeltPiano();
+        }, Math.round(beatMs * beatsUntilNext));
+      };
+
+      if (isStudioMaster) {
+        triggerCelloSigh(startChord[0]);
+        scheduleNextFeltPiano();
+      }
+
+      // Stochastic non-repeating chord glide every 16 seconds (3.5s soft cross-glide, zero sharp attacks!)
       this.chordTimer = setInterval(() => {
-        if (this.onsetModeRunning !== 'hypnotic_drift' || !this.ctx) return;
+        if (this.onsetModeRunning !== activeMode || !this.ctx) return;
         let nextIdx = chordIdx;
         while (nextIdx === chordIdx) {
           nextIdx = Math.floor(Math.random() * MARKOV_CHORDS_HZ.length);
@@ -388,6 +500,9 @@ export class SolaceAudioEngine {
         voiceOscs.forEach((osc, i) => {
           osc.frequency.setTargetAtTime(chord[i], t, 2.2);
         });
+        if (isStudioMaster && Math.random() < 0.65) {
+          triggerCelloSigh(chord[0]);
+        }
       }, 16000);
 
       // 3) Bus 2: 0.14 Hz -> 0.10 Hz asymmetric 4s:6s breathing-paced pink surf (Haas 1986; Magnon 2021)
@@ -413,8 +528,6 @@ export class SolaceAudioEngine {
       created.push(pinkSrc, breathLpf1, breathLpf2, breathGain);
 
       // 4) Bus 3: Subtle -30 dB 250 Hz entrainment layer (Pratt 2010; Lee 2019 30:60 dB comfort ratio; Jirakittayakorn 2018)
-      //    Bose Speaker Mode = MONAURAL sum (stronger cortical ASSR per Orozco Perez 2020 & Pratt 2010);
-      //    Headphone Mode = true dichotic BINAURAL (6 Hz theta -> 3 Hz delta)
       const carrierHz = 250.0;
       const modA = this.ctx.createOscillator();
       const modB = this.ctx.createOscillator();
@@ -425,21 +538,20 @@ export class SolaceAudioEngine {
       const isHeadphones = this.outputDevice === 'headphones';
       modB.frequency.setValueAtTime(carrierHz + 6.0, now);
       modB.frequency.linearRampToValueAtTime(carrierHz + 3.0, now + 900);
-      modB.frequency.linearRampToValueAtTime(carrierHz + (isHeadphones ? 3.0 : 3.0), now + 1500);
+      modB.frequency.linearRampToValueAtTime(carrierHz + 3.0, now + 1500);
 
       const modGain = this.ctx.createGain();
-      modGain.gain.setValueAtTime(0.032, now); // ~ -30 dB (exact Lee 2019 30:60 dB non-fatiguing ratio)
+      modGain.gain.setValueAtTime(0.032, now);
       modGain.gain.setValueAtTime(0.032, now + 1440);
-      modGain.gain.exponentialRampToValueAtTime(0.0001, now + 1620); // Fades out cleanly by min 27
+      modGain.gain.exponentialRampToValueAtTime(0.0001, now + 1620);
 
       if (isHeadphones && typeof this.ctx.createChannelMerger === 'function') {
         const merger = this.ctx.createChannelMerger(2);
-        modA.connect(merger, 0, 0); // Strict Left ear
-        modB.connect(merger, 0, 1); // Strict Right ear
+        modA.connect(merger, 0, 0);
+        modB.connect(merger, 0, 1);
         merger.connect(modGain);
         created.push(merger);
       } else {
-        // Pure mono-compatible monaural beat — survives single Bluetooth Bose speaker & room acoustics!
         modA.connect(modGain);
         modB.connect(modGain);
       }
@@ -451,16 +563,15 @@ export class SolaceAudioEngine {
       this.onsetNodes = created;
 
       // Smooth breathing wave loop: glides gently from 0.14 Hz (7.1 s cycle) -> user target (default 10.0 s = 0.10 Hz)
-      // over the first 8 minutes so an awake sleeper eases down naturally without feeling rushed!
       let cycleElapsed = 0;
       let lastTick = performance.now();
       const tick = () => {
-        if (this.onsetModeRunning !== 'hypnotic_drift' || !this.ctx) return;
+        if (this.onsetModeRunning !== activeMode || !this.ctx) return;
         const tNow = performance.now();
         const dt = Math.min(0.15, (tNow - lastTick) / 1000);
         lastTick = tNow;
 
-        const captureProgress = Math.min(1, (tNow - this.onsetStartedAt) / 480000); // 8 min smooth capture
+        const captureProgress = Math.min(1, (tNow - this.onsetStartedAt) / 480000);
         const targetTotal = this.breathInSec + this.breathOutSec;
         const total = 7.1 + (targetTotal - 7.1) * captureProgress;
         const inRatio = this.breathInSec / targetTotal;
@@ -477,7 +588,6 @@ export class SolaceAudioEngine {
         this.currentBreathPhase = wave;
 
         const ct = this.ctx.currentTime;
-        // Exact +-3.5 dB swell + 280 Hz -> 720 Hz filter bloom
         breathLpf1.frequency.setTargetAtTime(280 + wave * 440, ct, 0.14);
         breathGain.gain.setTargetAtTime(0.20 + wave * 0.16, ct, 0.14);
         this.onsetWaveRaf = requestAnimationFrame(tick);
@@ -768,27 +878,6 @@ export class SolaceAudioEngine {
 
   /** Smoothly crossfades falling-asleep sound OFF once sleep is detected (protects REM; Basner 2026). */
   fadeOutOnset(durationSec = 45) {
-    if (this.onsetModeRunning === 'studio_hypnotic_master' && this.studioAudioEl) {
-      clearInterval(this.studioFadeTimer);
-      const startVol = this.studioAudioEl.volume;
-      const steps = Math.max(10, Math.round(durationSec * 4));
-      let curStep = 0;
-      this.studioFadeTimer = setInterval(() => {
-        curStep++;
-        if (!this.studioAudioEl) {
-          clearInterval(this.studioFadeTimer);
-          return;
-        }
-        const frac = Math.max(0, 1 - curStep / steps);
-        this.studioAudioEl.volume = startVol * frac * frac;
-        if (curStep >= steps) {
-          clearInterval(this.studioFadeTimer);
-          try { this.studioAudioEl.pause(); this.studioAudioEl.currentTime = 0; } catch {}
-          this.onsetModeRunning = null;
-        }
-      }, 250);
-      return;
-    }
     if (!this.onsetModeRunning || !this.ctx || !this.onsetGain) return;
     const now = this.ctx.currentTime;
     const dur = Math.max(0.5, durationSec);
@@ -800,6 +889,10 @@ export class SolaceAudioEngine {
     if (this.chordTimer) {
       clearInterval(this.chordTimer);
       this.chordTimer = null;
+    }
+    if (this.pianoTimer) {
+      clearTimeout(this.pianoTimer);
+      this.pianoTimer = null;
     }
     const nodesToClean = [...this.onsetNodes];
     const modeRef = this.onsetModeRunning;
@@ -813,6 +906,10 @@ export class SolaceAudioEngine {
 
   stopOnsetSound(rampSec = 0.4) {
     clearInterval(this.studioFadeTimer);
+    if (this.pianoTimer) {
+      clearTimeout(this.pianoTimer);
+      this.pianoTimer = null;
+    }
     if (this.studioAudioEl) {
       try {
         this.studioAudioEl.pause();
