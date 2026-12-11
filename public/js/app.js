@@ -999,26 +999,41 @@ class SolaceApp {
     });
 
     $('btnDiscoverLights').addEventListener('click', async () => {
+      $('lifxDeviceList').textContent = 'Scanning your Wi-Fi for LIFX bulbs...';
       const res = await this.api.sendHubCommand('discover_lights', {}, this.settings.localHubUrl);
       if (res.lights && res.lights.length) {
         $('lifxDeviceList').textContent = `Found ${res.lights.length} LIFX bulb(s): ${res.lights.map((l) => l.label || l.ip).join(', ')}`;
         this._toast(`Found ${res.lights.length} LIFX bulb(s)!`);
+      } else if (res.via === 'local') {
+        $('lifxDeviceList').textContent = "Your PC Hub scanned home Wi-Fi and didn't find any LIFX bulbs yet — check lamp power & 2.4 GHz Wi-Fi and try again.";
+        this._toast('No LIFX bulbs answered on home Wi-Fi yet.');
       } else if (res.via === 'cloud') {
+        $('lifxDeviceList').textContent = 'Scanning home Wi-Fi via your PC Hub...';
         this._toast('Asked your Bedroom Hub to scan for LIFX bulbs...');
+        setTimeout(() => this._pollHubStatus(), 3500);
       } else {
-        this._toast('Start your Bedroom Hub first to scan for LIFX bulbs on Wi-Fi.');
+        $('lifxDeviceList').textContent = 'Could not reach your PC Hub right now. Click Check Connection or reopen Solace Sleep from your Desktop.';
+        this._toast('Could not reach your PC Hub right now.');
       }
     });
 
     $('btnDiscoverPuck').addEventListener('click', async () => {
+      $('puckStatusText').textContent = 'Scanning your Wi-Fi for BestCon puck...';
       const res = await this.api.sendHubCommand('discover_puck', {}, this.settings.localHubUrl);
       if (res.puck) {
         $('puckStatusText').textContent = `Found BestCon Puck (${res.puck.ip})`;
         this._toast('Found your BestCon wireless remote puck!');
+      } else if (res.via === 'local') {
+        const msg = 'Your PC Hub is running, but no BestCon puck answered on home Wi-Fi yet. If you added it in the BroadLink phone app, open BroadLink -> Puck -> ... -> Property -> turn Lock device OFF, then click Find Puck again. Otherwise connect Windows Wi-Fi to BroadLinkProv first, click Connect Puck to Wi-Fi, switch back to home Wi-Fi, and click Find Puck.';
+        $('puckStatusText').textContent = msg;
+        this._toast('PC Hub scanned Wi-Fi: unlock puck in BroadLink app (Property -> Lock device OFF) or finish BroadLinkProv setup, then click Find Puck.');
       } else if (res.via === 'cloud') {
+        $('puckStatusText').textContent = 'Scanning home Wi-Fi via your PC Hub...';
         this._toast('Asked your Bedroom Hub to look for the BestCon puck...');
+        setTimeout(() => this._pollHubStatus(), 4000);
       } else {
-        this._toast('Start your Bedroom Hub first to detect the BestCon puck.');
+        $('puckStatusText').textContent = 'Could not reach your PC Hub right now. Click Check Connection or reopen Solace Sleep from your Desktop.';
+        this._toast('Could not reach your PC Hub right now.');
       }
     });
 
@@ -1031,12 +1046,16 @@ class SolaceApp {
       }
       $('puckStatusText').textContent = 'Sending Wi-Fi credentials to BestCon puck...';
       const res = await this.api.sendHubCommand('setup_puck_wifi', { ssid, password }, this.settings.localHubUrl);
-      if (res.ok) {
-        $('puckStatusText').textContent = 'Wi-Fi sent! Reconnect your computer to home Wi-Fi, then tap Find Puck.';
-        this._toast('Puck Wi-Fi setup sent!');
+      if (res.via === 'cloud') {
+        const warn = "Heads up: your PC is still on home Wi-Fi! Connect your PC's Wi-Fi to 'BroadLinkProv' first (it will say No Internet), then click Connect Puck to Wi-Fi again.";
+        $('puckStatusText').textContent = warn;
+        this._toast(warn);
+      } else if (res.ok) {
+        $('puckStatusText').textContent = 'Wi-Fi sent! Reconnect your computer to home Wi-Fi, wait 10 seconds, then tap Find Puck.';
+        this._toast('Puck Wi-Fi setup sent! Switch back to home Wi-Fi, then click Find Puck.');
       } else {
-        $('puckStatusText').textContent = res.message || 'Make sure your Bedroom Hub is running on this computer.';
-        this._toast(res.message || 'Start the Bedroom Hub on your Surface Pro/Mac to run Wi-Fi setup.');
+        $('puckStatusText').textContent = res.message || 'Make sure your Bedroom Hub is running on your Windows PC / Mac.';
+        this._toast(res.message || 'Could not reach your Bedroom Hub on your Windows PC / Mac.');
       }
     });
 
@@ -1044,6 +1063,7 @@ class SolaceApp {
     $('btnDisconnectArmband').addEventListener('click', () => this.ble.disconnect());
 
     $('btnDiscoverPlugs').addEventListener('click', async () => {
+      $('kasaPlugList').textContent = 'Scanning your Wi-Fi for Kasa plugs...';
       const res = await this.api.sendHubCommand('discover_plugs', {}, this.settings.localHubUrl);
       if (res.plugs && res.plugs.length) {
         if (res.catPlugIp) {
@@ -1052,14 +1072,21 @@ class SolaceApp {
         }
         $('kasaPlugList').textContent = `Found ${res.plugs.length} Kasa plug(s): ${res.plugs.map((p) => `${p.alias} (${p.ip})`).join(', ')}`;
         this._toast(`Found ${res.plugs.length} Kasa smart plug(s)!`);
+      } else if (res.via === 'local') {
+        $('kasaPlugList').textContent = "Your PC Hub scanned home Wi-Fi and didn't find any Kasa plugs yet — check power & 2.4 GHz Wi-Fi and try again.";
+        this._toast('No Kasa plugs answered on home Wi-Fi yet.');
       } else if (res.via === 'cloud') {
+        $('kasaPlugList').textContent = 'Scanning home Wi-Fi via your PC Hub...';
         this._toast('Asked your Bedroom Hub to scan for Kasa smart plugs...');
+        setTimeout(() => this._pollHubStatus(), 3500);
       } else {
-        this._toast('Start your Bedroom Hub first to scan for Kasa Wi-Fi plugs.');
+        $('kasaPlugList').textContent = 'Could not reach your PC Hub right now. Click Check Connection or reopen Solace Sleep from your Desktop.';
+        this._toast('Could not reach your PC Hub right now.');
       }
     });
 
     $('btnDiscoverRoku').addEventListener('click', async () => {
+      $('rokuTvStatusList').textContent = 'Scanning your Wi-Fi for Roku TV...';
       const res = await this.api.sendHubCommand('discover_roku', { ip: this.settings.rokuTvIp || '' }, this.settings.localHubUrl);
       if (res.ok && res.roku?.ip) {
         this.settings.rokuTvIp = res.roku.ip;
@@ -1067,10 +1094,16 @@ class SolaceApp {
         this._scheduleSave();
         $('rokuTvStatusList').textContent = `Ready: ${res.roku.name || 'Roku TV'} (${res.roku.ip} • ${res.roku.isOn ? 'Currently On' : 'Standby'})`;
         this._toast(`Found ${res.roku.name || 'your Roku TV'} on home Wi-Fi!`);
+      } else if (res.via === 'local') {
+        $('rokuTvStatusList').textContent = res.message || "Your PC Hub scanned home Wi-Fi and didn't find a Roku TV yet — check Settings -> System -> Advanced -> Control by mobile apps and try again.";
+        this._toast('No Roku TV answered on home Wi-Fi yet.');
       } else if (res.via === 'cloud') {
+        $('rokuTvStatusList').textContent = 'Scanning home Wi-Fi via your PC Hub...';
         this._toast('Asked your Bedroom Hub to scan for your Roku TV...');
+        setTimeout(() => this._pollHubStatus(), 3500);
       } else {
-        this._toast(res.message || 'Start your Bedroom Hub first to find your Roku TV on Wi-Fi.');
+        $('rokuTvStatusList').textContent = 'Could not reach your PC Hub right now. Click Check Connection or reopen Solace Sleep from your Desktop.';
+        this._toast(res.message || 'Could not reach your PC Hub right now.');
       }
     });
   }
@@ -1182,6 +1215,8 @@ class SolaceApp {
     const quickBadge = $('quickHubModeBadge');
 
     if (info.online) {
+      if ($('hubInstallCardWrap')) $('hubInstallCardWrap').style.display = 'none';
+      if ($('hubConnectedCompactWrap')) $('hubConnectedCompactWrap').style.display = '';
       dot.className = 'status-dot online';
       txt.textContent = info.mode === 'local' ? 'Bedroom Hub Direct' : 'Bedroom Hub Online';
       badge.className = 'badge teal';
@@ -1294,6 +1329,8 @@ class SolaceApp {
         }
       }
     } else {
+      if ($('hubInstallCardWrap')) $('hubInstallCardWrap').style.display = '';
+      if ($('hubConnectedCompactWrap')) $('hubConnectedCompactWrap').style.display = 'none';
       dot.className = 'status-dot';
       txt.textContent = 'Bedroom Hub Offline';
       badge.className = 'badge';
