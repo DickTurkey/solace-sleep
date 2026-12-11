@@ -1226,38 +1226,44 @@
             </div>
           </div>
 
-          <!-- Quick One-Time Remote Pairing (Like a Universal TV Remote) -->
+          <!-- Quick One-Time Remote Pairing (Fireplace Toggle + Carrier RG10L5 Mode & Temp Presets) -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Pair Your Fireplace &amp; Wall AC (One-Time 20-Second Setup)</h2>
-                <p class="card-desc">You never manage temperature manually. Solace reads your armband and runs heat and cooling automatically. Just tap these 4 buttons once (like pairing a universal TV remote) so the puck knows your exact brand's signal.</p>
+                <h2 class="card-title">Pair Your Fireplace &amp; Carrier Wall AC (Mode + Temp Presets)</h2>
+                <p class="card-desc">Solace sends direct mode, temperature, and on/off signals based on your sleep stages and schedules — zero manual mode cycling.</p>
               </div>
-              <span class="badge teal" id="learnedCountBadge">0 / 4 essential paired</span>
+              <span class="badge teal" id="learnedCountBadge">0 / 5 essential paired</span>
             </div>
 
-            <div class="stack" style="gap:16px;">
+            <div class="stack" style="gap:18px;">
               <div>
-                <strong style="font-size:0.88rem;display:block;margin-bottom:10px;color:var(--sunset);">Essential Auto-Heat &amp; Night Climate (Just These 4!)</strong>
+                <strong style="font-size:0.88rem;display:block;margin-bottom:10px;color:var(--sunset);">1. Fireplace (Single On / Off Toggle Button)</strong>
                 <div class="remote-grid" id="remoteGridFireplace"></div>
               </div>
+
+              <div>
+                <strong style="font-size:0.88rem;display:block;margin-bottom:8px;color:var(--sky);">2. Carrier Wall AC — Direct Cool, Heat &amp; Off Presets (No Mode Cycling!)</strong>
+                <div style="background:rgba(79,195,247,0.08);border:1px solid rgba(79,195,247,0.28);border-radius:12px;padding:10px 14px;font-size:0.83rem;color:var(--text-dim);margin-bottom:10px;">
+                  <strong>How your Carrier remote works:</strong> every button press sends <strong>Power ON + Mode (COOL or HEAT) + Exact Temp</strong> all in ONE flash. Never press the orange Power button to pair Cool or Heat (that sends Power Off). Point your remote at the floor 1 degree away, click <strong>Pair Button</strong>, then point at the BestCon puck and press <strong>&lt;</strong> or <strong>&gt;</strong> once. Click <strong>Test</strong> right after to hear your Carrier wall unit beep and jump straight to that mode and temp!
+                </div>
+                <div class="remote-grid" id="remoteGridAc"></div>
+              </div>
+
               <details style="background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:14px;padding:12px 14px;">
-                <summary style="cursor:pointer;font-weight:600;font-size:0.88rem;color:var(--text-dim);">Optional Extra Wall AC &amp; Future Water Bed Pad Buttons</summary>
+                <summary style="cursor:pointer;font-weight:600;font-size:0.88rem;color:var(--text-dim);">Optional Extra Devices (Downstairs Puck, Water Bed Pad &amp; Roku IR Backup)</summary>
                 <div class="stack" style="gap:16px;margin-top:14px;">
                   <div>
                     <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--sunset);">Downstairs AC (2nd BestCon Puck: Morning Coffee Pre-Heat)</strong>
                     <div class="remote-grid" id="remoteGridDownstairs"></div>
                   </div>
                   <div>
-                    <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--sky);">Extra Wall AC Buttons (Summer Cooling, Display Off, Heat Boost)</strong>
-                    <div class="remote-grid" id="remoteGridAc"></div>
-                  </div>
-                  <div>
                     <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--teal);">Water-Cooled Mattress Pad (For Whenever You Add One)</strong>
                     <div class="remote-grid" id="remoteGridBedPad"></div>
                   </div>
                   <div>
-                    <strong style="font-size:0.86rem;display:block;margin-bottom:10px;color:var(--accent);">Roku TV IR Backup (Only Needed If Your TV Isn't On Home Wi-Fi)</strong>
+                    <strong style="font-size:0.86rem;display:block;margin-bottom:6px;color:var(--accent);">Roku TV IR Backup (Only Needed If Your TV Isn't On Home Wi-Fi)</strong>
+                    <p style="font-size:0.82rem;color:var(--text-dim);margin:0 0 10px 0;">Already done over Wi-Fi! Your 50&quot; Roku QLED TV uses direct Wi-Fi Power On &amp; Power Off — no button holding or IR needed.</p>
                     <div class="remote-grid" id="remoteGridTv"></div>
                   </div>
                 </div>
