@@ -62,7 +62,7 @@ export const DEFAULT_SETTINGS = {
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Room ALREADY Warm BY Wake-Up Time)
   heatEnabled: true,
-  heatLeadTimeMin: 40,
+  heatLeadTimeMin: 25,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
   heatAutoOffAfterWakeMin: 30,
   heatAcBoostShutoffMin: 15,
