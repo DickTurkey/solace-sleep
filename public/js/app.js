@@ -135,9 +135,13 @@ class SolaceApp {
     await this._refreshSessions();
     await this._refreshIrCodes();
 
-    // Poll Bedroom Hub (Direct Local LAN or Cloud Relay — 3s interval for snappy mobile control!)
-    await this._pollHubStatus();
-    this.hubPollTimer = setInterval(() => this._pollHubStatus(), 3000);
+    // Poll Bedroom Hub (1.5s when direct on Bedside PC, 3s when remote over Cloud Sync!)
+    const scheduleNextPoll = async () => {
+      await this._pollHubStatus();
+      const delayMs = this.api.localHubReachable ? 1500 : 3000;
+      this.hubPollTimer = setTimeout(scheduleNextPoll, delayMs);
+    };
+    await scheduleNextPoll();
   }
 
   // =========================================================================
@@ -1000,6 +1004,10 @@ class SolaceApp {
   }
 
   async _connectDirectArmband() {
+    if (this.hubArmbandLive) {
+      this._toast('Your Coospo Armband is already connected automatically through your Bedroom Hub!');
+      return;
+    }
     try {
       await this.ble.connect();
     } catch (err) {
@@ -1110,6 +1118,22 @@ class SolaceApp {
       quickBadge.textContent = info.mode === 'local' ? 'Live Direct' : 'Live Cloud';
 
       const st = info.status || {};
+
+      // Automatic Zero-Paste Cloud Pairing: if signed in on Bedside PC & local Hub isn't paired yet, pair automatically!
+      if (
+        info.mode === 'local' &&
+        this.api.user?.hubToken &&
+        (!st.cloudPaired || this._autoPairedToken !== this.api.user.hubToken)
+      ) {
+        const ok = await this.api.autoPairLocalHub(this.settings.localHubUrl);
+        if (ok) {
+          this._autoPairedToken = this.api.user.hubToken;
+          if (!st.cloudPaired) {
+            this._toast('Bedside PC Hub automatically paired to your Cloud Account & Phone!');
+          }
+        }
+      }
+
       const parts = [];
       parts.push(st.lifxCount ? `${st.lifxCount} LIFX bulb(s)` : 'LIFX standby');
       parts.push(st.puckConnected ? `BestCon Puck ready` : 'Puck standby');
@@ -1177,6 +1201,7 @@ class SolaceApp {
         const present = st.armbandPresent !== false;
         $('dotArmband').className = 'status-dot' + (present ? ' online' : ' warm');
         $('txtArmband').textContent = present ? `Armband (${st.hr} bpm)` : 'Armband Off Arm';
+        $('btnConnectArmbandHero').textContent = 'Armband Live (Hub)';
         this._handleBiometricReading({
           t: Date.now(),
           hr: st.hr,
@@ -1191,6 +1216,7 @@ class SolaceApp {
         this.hubArmbandLive = false;
         $('dotArmband').className = 'status-dot';
         $('txtArmband').textContent = 'Armband Standby';
+        $('btnConnectArmbandHero').textContent = 'Connect Armband';
         if (this.sleepEngine.running) {
           this.sleepEngine.notifyArmbandRemoved();
         }
