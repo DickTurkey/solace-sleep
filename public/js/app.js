@@ -29,19 +29,18 @@ const DEVICE_SCHEDULE_META = [
 ];
 
 const REMOTE_SLOTS = [
-  // Essential 4 One-Time Pairing Buttons (shown upfront!)
-  { key: 'fireplace_heat_on', label: 'Fireplace Heat On', group: 'fireplace', essential: true, hint: 'Press the Heat-only button once (used for automatic Cold Rescue & morning warm-up)' },
-  { key: 'fireplace_heat_off', label: 'Fireplace Heat Off', group: 'fireplace', essential: true, hint: 'Press Heat Off once (Solace turns heat back off automatically so you never overheat)' },
-  { key: 'ac_winter_hold', label: 'Wall AC Night Hold (~65°F)', group: 'fireplace', essential: true, hint: 'Set AC remote to Heat @ 64-66°F (or your winter night temp) and press once' },
-  { key: 'ac_off', label: 'Wall AC Off', group: 'fireplace', essential: true, hint: 'Press Power Off on your Wall AC remote once' },
+  // 1. Fireplace (Single On / Off Toggle Button — learns On + Off automatically!)
+  { key: 'fireplace_heat_on', mirrorKey: 'fireplace_heat_off', label: 'Fireplace Heat (Same Button On / Off)', group: 'fireplace', essential: true, hint: 'Single toggle button! Click Pair -> press Fireplace Heat once -> press it 1 more time when prompted. Solace tracks state so it never double-toggles.' },
+  // 2. Carrier Wall AC — Direct Mode + Temp Presets (every Carrier IR press sends Power On + Mode + Exact Temp in 1 flash)
+  { key: 'ac_winter_hold', label: 'Carrier AC: Winter Night Hold (Heat 65°F)', group: 'ac', essential: true, hint: 'Point Carrier remote at floor, set HEAT 64°F -> click Pair -> point at puck & press > (Up) ONCE to 65°F. Jumps straight to Heat 65°F from Off or Cool.' },
+  { key: 'ac_heat_on', label: 'Carrier AC: Morning Heat (Heat 71°F)', group: 'ac', essential: true, hint: 'Point at floor, set HEAT 70°F -> click Pair -> point at puck & press > (Up) ONCE to 71°F. Switches straight to Morning Heat.' },
+  { key: 'ac_sleep_cool', label: 'Carrier AC: Cool Mode (Sleep Cool 64°F)', group: 'ac', essential: true, hint: 'Point at floor, set COOL 65°F -> click Pair -> point at puck & press < (Down) ONCE to 64°F. Switches straight to Cool from Heat or Off.' },
+  { key: 'ac_step_up', label: 'Carrier AC: Cool Warmer (4 AM Rescue 68°F)', group: 'ac', hint: 'Point at floor, set COOL 67°F -> click Pair -> point at puck & press > (Up) ONCE to 68°F.' },
+  { key: 'ac_display_off', label: 'Carrier AC: Front LED Display Off', group: 'ac', hint: 'Click Pair -> point Carrier remote at puck & press the LED button once.' },
+  { key: 'ac_off', label: 'Carrier AC: Power Off', group: 'ac', essential: true, hint: 'With Carrier remote screen ON, click Pair -> point at puck & press the orange Power button once (turns remote off and saves Power Off).' },
   // Optional Downstairs AC Buttons (2nd BestCon Puck — Morning Coffee Pre-Heat!)
   { key: 'downstairs_heat_on', label: 'Downstairs AC Heat On', group: 'downstairs', hint: 'Point your downstairs AC remote at your 2nd puck set to Heat (70–72°F) and press once' },
   { key: 'downstairs_heat_off', label: 'Downstairs AC Off', group: 'downstairs', hint: 'Press Power Off on your downstairs AC remote pointed at the 2nd puck' },
-  // Optional Extra Wall AC Buttons (tucked cleanly inside expandable drawer)
-  { key: 'ac_sleep_cool', label: 'Wall AC Summer Cool', group: 'ac', hint: 'Set remote to Cool + your summer night temp, then press once' },
-  { key: 'ac_step_up', label: 'Wall AC Warmer (Summer Cold Rescue)', group: 'ac', hint: 'Set remote 3-4° warmer for summer 4 AM comfort, then press once' },
-  { key: 'ac_heat_on', label: 'Wall AC Heat Boost', group: 'ac', hint: 'Set remote to Heat @ 70-72°F for extra-fast morning warm-up, then press once' },
-  { key: 'ac_display_off', label: 'Wall AC Front LED Off', group: 'ac', hint: 'Press Display / LED off on your Wall AC remote' },
   // Future Water-Cooled Mattress Pad
   { key: 'bed_pad_power', label: 'Bed Pad Power Toggle', group: 'bed_pad', hint: 'Press Power on your water cooling pad remote' },
   { key: 'bed_pad_low', label: 'Bed Pad Low Cool', group: 'bed_pad', hint: 'Press Low / Gentle cooling speed' },
@@ -1179,6 +1178,20 @@ class SolaceApp {
     );
     if (res.ok && res.codeB64) {
       this.learnedCodes.set(slot.key, { slot_key: slot.key, label: slot.label, code_b64: res.codeB64 });
+      if (slot.mirrorKey) {
+        this._toast('Got press 1 of 2! Press that SAME Fireplace Heat button 1 more time to lock in Auto-Off...');
+        const res2 = await this.api.sendHubCommand(
+          'learn_ir',
+          { slotKey: slot.mirrorKey, label: `${slot.label} (Off)`, deviceGroup: slot.group },
+          this.settings.localHubUrl
+        );
+        if (res2.ok && res2.codeB64) {
+          this.learnedCodes.set(slot.mirrorKey, { slot_key: slot.mirrorKey, label: `${slot.label} (Off)`, code_b64: res2.codeB64 });
+          this._renderRemoteGrid();
+          this._toast('Fireplace single-button toggle paired and ready (with double-toggle protection)!');
+          return;
+        }
+      }
       this._renderRemoteGrid();
       this._toast(`Learned "${slot.label}" and saved to your account!`);
     } else if (res.via === 'cloud') {
@@ -1191,7 +1204,13 @@ class SolaceApp {
 
   async _testRemoteSlot(slot) {
     const res = await this.api.sendHubCommand('send_ir', { slotKey: slot.key }, this.settings.localHubUrl);
-    if (res.via === 'local' || res.via === 'cloud') {
+    if (res.via === 'local') {
+      if (res.ok) {
+        this._toast(`Fired "${slot.label}" via BestCon puck!`);
+      } else {
+        this._toast(res.message || `Pair "${slot.label}" first before testing.`);
+      }
+    } else if (res.via === 'cloud') {
       this._toast(`Fired "${slot.label}" via BestCon puck!`);
     } else {
       this._toast('Start your Bedroom Hub first to test remote buttons.');
