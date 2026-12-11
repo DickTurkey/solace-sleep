@@ -247,7 +247,7 @@ export class OvernightSleepEngine {
       typeof reading.simDtSec === 'number'
         ? reading.simDtSec
         : this.lastTickMs
-          ? Math.min(2.5, Math.max(0.05, (now - this.lastTickMs) / 1000))
+          ? Math.min(6.0, Math.max(0.05, (now - this.lastTickMs) / 1000))
           : 0.2;
     this.lastTickMs = now;
     this.simElapsedSec += dtSec;
