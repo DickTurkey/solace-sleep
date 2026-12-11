@@ -78,6 +78,12 @@ export class SolaceAudioEngine {
     this.dawnChirpTimer = null;
     this.dawnRunning = false;
 
+    this.rescueNodes = [];
+    this.rescueGain = null;
+    this.rescueBeatTimer = null;
+    this.rescueWaveRaf = null;
+    this.rescueRunning = false;
+
     // Speaker vs Headphones + Studio Masters + Custom Logic Pro Audio Track
     this.outputDevice = 'bose_speaker'; // 'bose_speaker' | 'headphones'
     this.customTrackBuffer = null;
@@ -1311,10 +1317,167 @@ export class SolaceAudioEngine {
     }
   }
 
+  // ---- STAGE 4: NIGHTMARE / SUDDEN SPIKE CALM RESCUE (62->48 BPM + 0.10 Hz BAROREFLEX WAVE) ----
+  async startCalmRescue({ volumePct = 38, durationSec = 360 } = {}) {
+    await this.ensureContext();
+    this.stopCalmRescue(0.2);
+    this.emergencySilenceBursts();
+
+    const now = this.ctx.currentTime;
+    const targetLin = Math.max(0.002, this._percentToLinear(volumePct) * 0.58);
+    const rescueGain = this.ctx.createGain();
+    rescueGain.gain.setValueAtTime(0.0001, now);
+    rescueGain.gain.exponentialRampToValueAtTime(targetLin, now + 5.0);
+    rescueGain.connect(this.masterIn);
+    this.rescueGain = rescueGain;
+    this.rescueRunning = true;
+
+    // Layer 2: Exact 0.10 Hz Baroreflex Breathing Ocean Swell (4.0s inhale / 6.0s exhale = 10s cycle)
+    const brownSrc = this.ctx.createBufferSource();
+    brownSrc.buffer = this.brownBuffer;
+    brownSrc.loop = true;
+
+    const pinkSrc = this.ctx.createBufferSource();
+    pinkSrc.buffer = this.pinkBuffer;
+    pinkSrc.loop = true;
+
+    const swellFilter = this.ctx.createBiquadFilter();
+    swellFilter.type = 'lowpass';
+    swellFilter.frequency.value = 320;
+    swellFilter.Q.value = 0.65;
+
+    const swellGain = this.ctx.createGain();
+    swellGain.gain.value = 0.32;
+
+    const pinkUnder = this.ctx.createGain();
+    pinkUnder.gain.value = 0.25;
+
+    brownSrc.connect(swellFilter);
+    pinkSrc.connect(pinkUnder);
+    pinkUnder.connect(swellFilter);
+    swellFilter.connect(swellGain);
+    swellGain.connect(rescueGain);
+    brownSrc.start(now);
+    pinkSrc.start(now);
+
+    // Layer 3: Grounding Consonant Low Harmonic Pad (110 Hz + 165 Hz + 220 Hz, <= 480 Hz LPF)
+    const padLpf = this.ctx.createBiquadFilter();
+    padLpf.type = 'lowpass';
+    padLpf.frequency.value = 480;
+    const padGain = this.ctx.createGain();
+    padGain.gain.value = 0.08;
+    padLpf.connect(padGain);
+    padGain.connect(rescueGain);
+
+    const padOscs = [110, 165, 220].map((hz) => {
+      const o = this.ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = hz;
+      o.connect(padLpf);
+      o.start(now);
+      return o;
+    });
+
+    // Heartbeat pulse warm low-pass bus (strictly muffled <= 115 Hz)
+    const beatLpf = this.ctx.createBiquadFilter();
+    beatLpf.type = 'lowpass';
+    beatLpf.frequency.value = 115;
+    const beatBus = this.ctx.createGain();
+    beatBus.gain.value = 0.52;
+    beatLpf.connect(beatBus);
+    beatBus.connect(rescueGain);
+
+    this.rescueNodes = [brownSrc, pinkSrc, swellFilter, swellGain, pinkUnder, padLpf, padGain, ...padOscs, beatLpf, beatBus];
+
+    const startedMs = performance.now();
+    let cycleElapsed = 0;
+    let lastTick = startedMs;
+    const tickWave = () => {
+      if (!this.rescueRunning || !this.ctx || !this.rescueGain) return;
+      const tNow = performance.now();
+      const dt = Math.min(0.15, (tNow - lastTick) / 1000);
+      lastTick = tNow;
+      cycleElapsed = (cycleElapsed + dt) % 10.0; // Exact 10.0s (0.10 Hz) baroreflex cycle
+      const wave =
+        cycleElapsed < 4.0
+          ? 0.5 - 0.5 * Math.cos((cycleElapsed / 4.0) * Math.PI)
+          : 0.5 + 0.5 * Math.cos(((cycleElapsed - 4.0) / 6.0) * Math.PI);
+      const ct = this.ctx.currentTime;
+      swellFilter.frequency.setTargetAtTime(220 + wave * 320, ct, 0.14);
+      swellGain.gain.setTargetAtTime(0.24 + wave * 0.32, ct, 0.14);
+      this.rescueWaveRaf = requestAnimationFrame(tickWave);
+    };
+    this.rescueWaveRaf = requestAnimationFrame(tickWave);
+
+    // Layer 1: Iso-Principle Slow Heartbeat Pulse (62 BPM -> 48 BPM over 180 seconds)
+    const scheduleBeat = () => {
+      if (!this.rescueRunning || !this.ctx || !this.rescueGain) return;
+      const t = this.ctx.currentTime;
+      const elapsedSec = (performance.now() - startedMs) / 1000;
+      const frac = Math.min(1, elapsedSec / 180);
+      const bpm = 62 - frac * 14; // 62 BPM down to 48 BPM
+      const intervalMs = Math.round((60 / bpm) * 1000);
+
+      // Soft muffled lub-dub (68->48 Hz & 60->45 Hz, 190ms apart)
+      const fireThump = (offsetSec, fStart, fEnd, amp) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        const g = this.ctx.createGain();
+        const t0 = t + offsetSec;
+        osc.frequency.setValueAtTime(fStart, t0);
+        osc.frequency.exponentialRampToValueAtTime(fEnd, t0 + 0.14);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(amp, t0 + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
+        osc.connect(g);
+        g.connect(beatLpf);
+        osc.start(t0);
+        osc.stop(t0 + 0.22);
+      };
+      fireThump(0.0, 68, 48, 0.36);
+      fireThump(0.19, 60, 45, 0.26);
+
+      this.rescueBeatTimer = setTimeout(scheduleBeat, intervalMs);
+    };
+    this.rescueBeatTimer = setTimeout(scheduleBeat, 600);
+  }
+
+  stopCalmRescue(fadeSec = 18) {
+    this.rescueRunning = false;
+    if (this.rescueBeatTimer) {
+      clearTimeout(this.rescueBeatTimer);
+      this.rescueBeatTimer = null;
+    }
+    if (this.rescueWaveRaf) {
+      cancelAnimationFrame(this.rescueWaveRaf);
+      this.rescueWaveRaf = null;
+    }
+    const nodes = this.rescueNodes;
+    const gain = this.rescueGain;
+    this.rescueNodes = [];
+    this.rescueGain = null;
+    if (gain && this.ctx) {
+      const now = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, Math.max(0.08, fadeSec / 4));
+      } catch {}
+    }
+    if (nodes.length) {
+      setTimeout(() => {
+        nodes.forEach((n) => {
+          try { if (typeof n.stop === 'function') n.stop(); } catch {}
+          try { n.disconnect(); } catch {}
+        });
+      }, Math.round(fadeSec * 1000) + 150);
+    }
+  }
+
   stopAll() {
     this.stopPreview();
     this.stopOnsetSound(0.3);
     this.stopDawnChorus(0.3);
+    this.stopCalmRescue(0.3);
     this.emergencySilenceBursts();
     this.stopKeepAlive();
   }
