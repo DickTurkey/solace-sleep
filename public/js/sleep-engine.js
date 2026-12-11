@@ -75,6 +75,7 @@ export class OvernightSleepEngine {
     this.tonicRmssdAvg = null;
 
     this.breathHistory = [];
+    this._hrSteadinessBuf = [];
     this.timeline = [];
     this.events = [];
 
@@ -668,6 +669,12 @@ export class OvernightSleepEngine {
         }
       }
       if (this.hrBaseline === null) this.hrBaseline = reading.hr;
+      if (reading.hr > 30) {
+        this._hrSteadinessBuf.push({ t: this.simElapsedSec, hr: reading.hr });
+        while (this._hrSteadinessBuf.length && this.simElapsedSec - this._hrSteadinessBuf[0].t > 45) {
+          this._hrSteadinessBuf.shift();
+        }
+      }
       if (this.lowestHr === null || reading.hr < this.lowestHr) this.lowestHr = reading.hr;
       if (reading.movement < this.settings.movementCutoffPct && Math.abs(reading.hr - this.hrBaseline) < this.settings.hrJumpStopBpm) {
         this.hrBaseline = this.hrBaseline * 0.99 + reading.hr * 0.01;
@@ -686,7 +693,7 @@ export class OvernightSleepEngine {
         this.breathHistory.shift();
       }
     }
-    const steadiness = this._computeSteadiness(reading.irregularFlag);
+    const steadiness = this._computeSteadiness(reading.irregularFlag, reading);
     this.currentSteadiness = steadiness;
 
     if (reading.hasWaveform && typeof reading.phase === 'number') {
@@ -1260,15 +1267,39 @@ export class OvernightSleepEngine {
     }
   }
 
-  _computeSteadiness(irregularFlag) {
+  _computeSteadiness(irregularFlag, reading = null) {
     if (irregularFlag) return 38;
-    if (this.breathHistory.length < 4) return 86;
-    const vals = this.breathHistory.map((x) => x.br);
-    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-    if (mean <= 0) return 75;
-    const variance = vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length;
-    const cv = Math.sqrt(variance) / mean;
-    return Math.round(Math.max(10, Math.min(100, 100 - cv * 380)));
+    const movePen = Math.min(35, Math.round((reading?.movement ?? 0) * 1.4));
+    let brScore = null;
+    if (this.breathHistory.length >= 4) {
+      const vals = this.breathHistory.map((x) => x.br);
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      if (mean > 0) {
+        const variance = vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length;
+        const cv = Math.sqrt(variance) / mean;
+        brScore = Math.max(15, Math.min(100, 100 - cv * 380));
+      }
+    }
+    let hrScore = null;
+    if (this._hrSteadinessBuf.length >= 3) {
+      const hvals = this._hrSteadinessBuf.map((x) => x.hr);
+      const hmean = hvals.reduce((a, b) => a + b, 0) / hvals.length;
+      if (hmean > 0) {
+        const hvar = hvals.reduce((a, b) => a + (b - hmean) ** 2, 0) / hvals.length;
+        const hcv = Math.sqrt(hvar) / hmean;
+        hrScore = Math.max(15, Math.min(100, 99 - hcv * 460));
+      }
+    }
+    if (brScore !== null && hrScore !== null) {
+      return Math.round(Math.max(10, Math.min(99, brScore * 0.5 + hrScore * 0.5 - movePen * 0.5)));
+    }
+    if (hrScore !== null) {
+      return Math.round(Math.max(10, Math.min(99, hrScore - movePen * 0.6)));
+    }
+    if (brScore !== null) {
+      return Math.round(Math.max(10, Math.min(99, brScore - movePen * 0.4)));
+    }
+    return Math.max(45, Math.min(98, 92 - movePen));
   }
 
   _setPhase(next, message) {
