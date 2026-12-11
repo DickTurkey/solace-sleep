@@ -1239,3 +1239,190 @@ export class SolaceAudioEngine {
     return 'data:audio/wav;base64,' + btoa(bin);
   }
 }
+
+export class RoomDecibelMonitor {
+  constructor({ onReading, onStatus } = {}) {
+    this.onReading = onReading || (() => {});
+    this.onStatus = onStatus || (() => {});
+    this.running = false;
+    this.manualTest = false;
+    this.stream = null;
+    this.ctx = null;
+    this.analyser = null;
+    this.timer = null;
+    this.micLabel = '';
+    this.smoothedDb = null;
+    this.peakDb = null;
+    this.calibrationOffsetDb = 0;
+  }
+
+  setCalibrationOffset(db) {
+    this.calibrationOffsetDb = Number(db) || 0;
+  }
+
+  _isBluetoothMic(label) {
+    return /bose|bluetooth|hands-free|headset|airpods|ag audio/i.test(label || '');
+  }
+
+  _isBuiltInMic(label) {
+    return /microphone array|intel|realtek|surface|built-in|internal|senary|conexant|macbook/i.test(label || '');
+  }
+
+  async _openSafeBuiltInStream() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone access is not available in this browser.');
+    }
+
+    let devices = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+    } catch {}
+    const inputs = devices.filter((d) => d.kind === 'audioinput');
+    const nonBt = inputs.filter((d) => !this._isBluetoothMic(d.label));
+    const preferred =
+      nonBt.find((d) => this._isBuiltInMic(d.label)) ||
+      nonBt.find((d) => d.label) ||
+      null;
+
+    const constraints = (devId) => ({
+      audio: {
+        ...(devId ? { deviceId: { exact: devId } } : {}),
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+
+    let stream = await navigator.mediaDevices.getUserMedia(constraints(preferred?.deviceId));
+    let track = stream.getAudioTracks()[0];
+    let label = track?.label || '';
+
+    if (track && this._isBluetoothMic(label)) {
+      stream.getTracks().forEach((t) => t.stop());
+      try {
+        devices = await navigator.mediaDevices.enumerateDevices();
+      } catch {}
+      const postInputs = devices.filter((d) => d.kind === 'audioinput' && !this._isBluetoothMic(d.label));
+      const safeDev = postInputs.find((d) => this._isBuiltInMic(d.label)) || postInputs[0] || null;
+      if (!safeDev) {
+        return { error: 'Skipped Bluetooth mic to protect Bose stereo quality.' };
+      }
+      stream = await navigator.mediaDevices.getUserMedia(constraints(safeDev.deviceId));
+      track = stream.getAudioTracks()[0];
+      label = track?.label || safeDev.label || 'Built-In PC Microphone';
+      if (track && this._isBluetoothMic(label)) {
+        stream.getTracks().forEach((t) => t.stop());
+        return { error: 'Skipped Bluetooth mic to protect Bose stereo quality.' };
+      }
+    }
+
+    return { stream, label: label || 'Built-In PC Microphone' };
+  }
+
+  async start(manual = false) {
+    if (this.running) {
+      if (manual) this.manualTest = true;
+      return true;
+    }
+    try {
+      const opened = await this._openSafeBuiltInStream();
+      if (!opened.stream) {
+        this.onStatus({ running: false, error: opened.error || 'No built-in microphone available.' });
+        return false;
+      }
+      this.stream = opened.stream;
+      this.micLabel = opened.label;
+      this.manualTest = !!manual;
+      this.smoothedDb = null;
+      this.peakDb = null;
+
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC();
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+
+      const src = this.ctx.createMediaStreamSource(this.stream);
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 120;
+
+      const mid = this.ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 1800;
+      mid.Q.value = 0.8;
+      mid.gain.value = 2.0;
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 6500;
+
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 2048;
+
+      src.connect(hp);
+      hp.connect(mid);
+      mid.connect(lp);
+      lp.connect(this.analyser);
+
+      const buf = new Float32Array(this.analyser.fftSize);
+      this.running = true;
+      this.onStatus({ running: true, micLabel: this.micLabel });
+
+      this.timer = setInterval(() => {
+        if (!this.running || !this.analyser) return;
+        this.analyser.getFloatTimeDomainData(buf);
+        let sumSq = 0;
+        for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i];
+        const rms = Math.sqrt(sumSq / buf.length);
+        const dbfs = 20 * Math.log10(Math.max(rms, 1e-6));
+        const rawDb = Math.max(20, Math.min(95, dbfs + 94 + this.calibrationOffsetDb));
+        this.smoothedDb = this.smoothedDb === null ? rawDb : 0.3 * rawDb + 0.7 * this.smoothedDb;
+        this.peakDb = this.peakDb === null ? rawDb : Math.max(rawDb, this.peakDb * 0.992);
+        this.onReading({
+          db: Math.round(this.smoothedDb),
+          rawDb: Math.round(rawDb),
+          peakDb: Math.round(this.peakDb),
+          micLabel: this.micLabel,
+        });
+      }, 250);
+
+      return true;
+    } catch (err) {
+      this.stop();
+      this.onStatus({
+        running: false,
+        error: err?.name === 'NotAllowedError'
+          ? 'Microphone permission denied — click Allow in Windows/browser if you want live dB safety.'
+          : (err?.message || 'Could not start built-in mic meter.'),
+      });
+      return false;
+    }
+  }
+
+  stop() {
+    this.running = false;
+    this.manualTest = false;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.stream) {
+      try {
+        this.stream.getTracks().forEach((t) => t.stop());
+      } catch {}
+      this.stream = null;
+    }
+    if (this.ctx) {
+      try {
+        this.ctx.close();
+      } catch {}
+      this.ctx = null;
+    }
+    this.analyser = null;
+    this.micLabel = '';
+    this.smoothedDb = null;
+    this.peakDb = null;
+    this.onStatus({ running: false, micLabel: '' });
+  }
+}
