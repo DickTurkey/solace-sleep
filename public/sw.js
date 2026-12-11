@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solace-sleep-v5';
+const CACHE_NAME = 'solace-sleep-v6';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -41,7 +41,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
 
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then((res) => {
         if (res.ok && url.origin === self.location.origin) {
           const copy = res.clone();
