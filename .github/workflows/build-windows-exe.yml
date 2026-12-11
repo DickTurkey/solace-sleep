@@ -1,0 +1,101 @@
+name: Build Windows SolaceSleepSetup.exe
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'hub/solace_hub.py'
+      - 'hub/solace_launcher.py'
+      - 'hub/solace_installer.iss'
+      - 'hub/requirements.txt'
+      - '.github/workflows/build-windows-exe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Hub & PyInstaller dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r hub/requirements.txt pyinstaller
+
+      - name: Compile silent background SolaceHub.exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --noconsole `
+            --name SolaceHub `
+            --distpath dist `
+            --collect-all bleak `
+            --collect-all winrt `
+            --collect-all broadlink `
+            --collect-all kasa `
+            --collect-all aiohttp `
+            --collect-all cryptography `
+            hub/solace_hub.py
+
+      - name: Compile silent SolaceSleep.exe launcher
+        run: |
+          pyinstaller --noconfirm --clean --onefile --noconsole `
+            --name SolaceSleep `
+            --distpath dist `
+            hub/solace_launcher.py
+
+      - name: Smoke-test SolaceHub.exe on live Windows
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\dist\SolaceHub.exe" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 500
+            try {
+              $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8765/status" -TimeoutSec 2
+              if ($resp.ok -eq $true) {
+                Write-Host "SolaceHub.exe LIVE TEST PASSED:" ($resp | ConvertTo-Json -Compress)
+                $ok = $true
+                break
+              }
+            } catch {}
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) {
+            $logPath = Join-Path $env:LOCALAPPDATA "SolaceSleep\hub.log"
+            if (Test-Path $logPath) { Get-Content $logPath }
+            throw "SolaceHub.exe failed smoke test on port 8765"
+          }
+
+      - name: Build SolaceSleepSetup.exe installer with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "hub\solace_installer.iss"
+          if (-not (Test-Path "dist_installer\SolaceSleepSetup.exe")) {
+            throw "SolaceSleepSetup.exe was not generated"
+          }
+          Get-Item "dist_installer\SolaceSleepSetup.exe" | Format-List Name, Length
+
+      - name: Publish SolaceSleepSetup.exe to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "v2-windows-exe"
+          gh release delete $tag --yes 2>$null
+          git push origin ":refs/tags/$tag" 2>$null
+          gh release create $tag "dist_installer\SolaceSleepSetup.exe" `
+            --title "Solace Sleep Windows Installer (Silent Background EXE)" `
+            --notes "Standalone Windows PC installer (SolaceSleepSetup.exe). Automatically uninstalls older versions, runs silently in the background with zero black window, and requires zero Python setup." `
+            --latest
