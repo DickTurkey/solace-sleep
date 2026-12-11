@@ -385,6 +385,24 @@ export class SolaceApi {
     });
   }
 
+  async autoPairLocalHub(localHubUrl) {
+    if (!this.localHubReachable || !localHubUrl || !this.user?.hubToken) return false;
+    try {
+      const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          cloudUrl: window.location.origin,
+          hubToken: this.user.hubToken,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return !!data.ok;
+    } catch {
+      return false;
+    }
+  }
+
   async getHubStatus(localHubUrl) {
     const local = await this.checkLocalHub(localHubUrl);
     if (local) {
