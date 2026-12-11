@@ -263,7 +263,7 @@ export class SolaceAudioEngine {
 
   setOnsetVolume(pct) {
     this.onsetVolumePct = pct;
-    if (this.studioAudioEl && this.onsetModeRunning === 'studio_hypnotic_master') {
+    if (this.studioAudioEl && this.onsetModeRunning === 'studio_file_master' && !this.studioMediaSource) {
       this.studioAudioEl.volume = Math.max(0.02, Math.min(1.0, pct / 100));
     }
     if (this.ctx && this.onsetGain && this.onsetModeRunning) {
@@ -424,13 +424,13 @@ export class SolaceAudioEngine {
         sub.stop(t0 + 7.6);
       };
 
-      // Helper: Studio Master Decelerating 60 -> 50 BPM Soft Felt Piano Note (Graff 2019 Weightless tempo glide)
+      // Helper: Studio Master Decelerating 60 -> 48 BPM Soft Felt Piano Note (Graff 2019 Weightless & Koelsch 2015 tempo glide)
       const FELT_NOTES_HZ = [293.66, 329.63, 369.99, 440.0, 246.94, 220.0, 196.0, 164.81]; // Open D6/9 pentatonic
       const scheduleNextFeltPiano = () => {
         if (!isStudioMaster || !this.ctx || this.onsetModeRunning !== activeMode) return;
         const elapsedMin = (performance.now() - this.onsetStartedAt) / 60000;
-        // Decelerate smoothly from 60 BPM (1.0s/beat) -> 50 BPM (1.2s/beat) over 18 min; thin out spacing as sleeper drifts off
-        const bpm = Math.max(50, 60 - (elapsedMin / 18) * 10);
+        // Decelerate smoothly from 60 BPM (1.0s/beat) -> 48 BPM (1.25s/beat) over 18 min; thin out spacing as sleeper drifts off
+        const bpm = Math.max(48, 60 - (elapsedMin / 18) * 12);
         const beatMs = (60 / bpm) * 1000;
         const beatsUntilNext = elapsedMin > 16 ? 8 : elapsedMin > 9 ? 6 : 4;
 
@@ -593,6 +593,35 @@ export class SolaceAudioEngine {
         this.onsetWaveRaf = requestAnimationFrame(tick);
       };
       this.onsetWaveRaf = requestAnimationFrame(tick);
+    } else if (mode === 'studio_file_master') {
+      // Pre-mastered 48 kHz AAC Studio Concert-Hall Bedtime Track (/audio/solace-bedtime-calm.m4a)
+      // Seamless 8-second cosine-crossfaded loop routed straight through the master safety limiter & sleep fade-off bus.
+      try {
+        if (!this.studioAudioEl) {
+          this.studioAudioEl = new Audio('/audio/solace-bedtime-calm.m4a');
+          this.studioAudioEl.loop = true;
+          this.studioAudioEl.preload = 'auto';
+          this.studioAudioEl.playsInline = true;
+          this.studioAudioEl.crossOrigin = 'anonymous';
+        }
+        if (!this.studioMediaSource) {
+          this.studioMediaSource = this.ctx.createMediaElementSource(this.studioAudioEl);
+          this.studioMediaSource.connect(this.onsetGain);
+        }
+        this.studioAudioEl.volume = 1.0;
+        this.studioAudioEl.currentTime = 0;
+        const playPromise = this.studioAudioEl.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            if (this.onsetModeRunning === 'studio_file_master') {
+              this.startOnsetSound('studio_hypnotic_master', opts);
+            }
+          });
+        }
+        this.onsetNodes = [];
+      } catch {
+        return this.startOnsetSound('studio_hypnotic_master', opts);
+      }
     } else if (mode === 'custom_track') {
       if (!this.customTrackBuffer) {
         return this.startOnsetSound('hypnotic_drift', opts);
@@ -898,6 +927,12 @@ export class SolaceAudioEngine {
     const modeRef = this.onsetModeRunning;
     setTimeout(() => {
       if (this.onsetModeRunning === modeRef) {
+        if (this.studioAudioEl) {
+          try {
+            this.studioAudioEl.pause();
+            this.studioAudioEl.currentTime = 0;
+          } catch {}
+        }
         this._cleanupOnsetNodes(nodesToClean);
         this.onsetModeRunning = null;
       }
