@@ -139,9 +139,10 @@ export function drawHypnogram(canvas, timeline = []) {
   const plotH = H - padT - padB;
 
   const levels = [
-    { label: 'Awake', y: 0.1, color: '#f29263' },
-    { label: 'Light', y: 0.48, color: '#7ea8e8' },
-    { label: 'Deep', y: 0.86, color: '#64c4b8' },
+    { label: 'Awake', y: 0.08, color: '#f29263' },
+    { label: 'REM', y: 0.34, color: '#b39ddb' },
+    { label: 'Light', y: 0.60, color: '#7ea8e8' },
+    { label: 'Deep', y: 0.88, color: '#64c4b8' },
   ];
 
   ctx.font = '500 11px "Plus Jakarta Sans", system-ui, sans-serif';
@@ -168,12 +169,14 @@ export function drawHypnogram(canvas, timeline = []) {
 
   const maxMin = Math.max(10, timeline[timeline.length - 1].min || 10);
   const phaseToY = (p) => {
-    if (p === 'DEEP_SLEEP') return padT + 0.86 * plotH;
-    if (p === 'ASLEEP_LIGHT' || p === 'WAKE_PREHEAT') return padT + 0.48 * plotH;
-    return padT + 0.12 * plotH;
+    if (p === 'DEEP_SLEEP') return padT + 0.88 * plotH;
+    if (p === 'REM_SLEEP') return padT + 0.34 * plotH;
+    if (p === 'ASLEEP_LIGHT' || p === 'WAKE_PREHEAT') return padT + 0.60 * plotH;
+    return padT + 0.08 * plotH;
   };
   const phaseColor = (p) => {
     if (p === 'DEEP_SLEEP') return '#64c4b8';
+    if (p === 'REM_SLEEP') return '#b39ddb';
     if (p === 'ASLEEP_LIGHT') return '#7ea8e8';
     if (p === 'WAKE_PREHEAT' || p === 'SUNRISE_WAKE') return '#ffd166';
     return '#f29263';
