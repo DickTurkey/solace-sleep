@@ -31,6 +31,7 @@ export const PHASES = {
   FALLING_ASLEEP: 'FALLING_ASLEEP',
   ASLEEP_LIGHT: 'ASLEEP_LIGHT',
   DEEP_SLEEP: 'DEEP_SLEEP',
+  REM_SLEEP: 'REM_SLEEP',
   PAUSED_STIR: 'PAUSED_STIR',
   WAKE_PREHEAT: 'WAKE_PREHEAT',
   SUNRISE_WAKE: 'SUNRISE_WAKE',
@@ -39,9 +40,10 @@ export const PHASES = {
 export const PHASE_META = {
   IDLE: { label: 'Ready for Bed', shortStage: 'Standby', badge: 'Standby', color: '#9d8df1', orb: 'idle' },
   FALLING_ASLEEP: { label: 'Settling Into Sleep', shortStage: 'Wind-Down', badge: '1% Red & Calm Audio', color: '#f29263', orb: 'sunset' },
-  ASLEEP_LIGHT: { label: 'Asleep (Quiet Sleep)', shortStage: 'Quiet Sleep', badge: 'Pitch Dark & Silent', color: '#6fa8dc', orb: 'light' },
-  DEEP_SLEEP: { label: 'Deep Restorative Sleep', shortStage: 'Deep Sleep', badge: 'Pink Pulses Active', color: '#64c4b8', orb: 'deep' },
-  PAUSED_STIR: { label: 'Light Stir (Paused)', shortStage: 'Stir Pause', badge: 'Instant Silence', color: '#e9c46a', orb: 'light' },
+  ASLEEP_LIGHT: { label: 'Asleep (Quiet Sleep)', shortStage: 'Quiet Sleep', badge: 'REM-Safe Whisper', color: '#6fa8dc', orb: 'light' },
+  DEEP_SLEEP: { label: 'Deep Restorative Sleep', shortStage: 'Deep Sleep', badge: '48 BPM Slow-Wave Lock', color: '#64c4b8', orb: 'deep' },
+  REM_SLEEP: { label: 'Continuous REM Dream Sleep', shortStage: 'REM Protected', badge: 'Smooth REM Velvet Shield', color: '#b39ddb', orb: 'light' },
+  PAUSED_STIR: { label: 'Light Stir (Shielded)', shortStage: 'Stir Shield', badge: 'Smooth Quiet Cushion', color: '#e9c46a', orb: 'light' },
   WAKE_PREHEAT: { label: 'Warming Bedroom Early', shortStage: 'Warming', badge: 'Pre-Wake Heat', color: '#f4a261', orb: 'preheat' },
   SUNRISE_WAKE: { label: 'Natural Dawn Sunrise', shortStage: 'Sunrise', badge: 'Morning Sunlight', color: '#ffd166', orb: 'sunrise' },
 };
@@ -76,6 +78,9 @@ export class OvernightSleepEngine {
 
     this.breathHistory = [];
     this._hrSteadinessBuf = [];
+    this._hrWindow12 = [];
+    this._hrWindow60 = [];
+    this._hrWindow180 = [];
     this.timeline = [];
     this.events = [];
 
@@ -91,7 +96,15 @@ export class OvernightSleepEngine {
     this.calmForAsleepSec = 0;
     this.deepStableSec = 0;
     this.cooldownSec = 0;
+    this.arousalRefractorySec = 0;
+    this.remEntrySec = 0;
+    this.remExitCalmSec = 0;
+    this.nightmareSurgeSec = 0;
+    this.nightmareSootheActive = false;
+    this.nightmareCalmSec = 0;
+    this.currentBioAudioStage = 'onset';
     this.deepSleepTotalSec = 0;
+    this.remSleepTotalSec = 0;
     this.lightSleepTotalSec = 0;
     this.burstCount = 0;
     this.safetyPauses = 0;
@@ -196,6 +209,7 @@ export class OvernightSleepEngine {
           this.calmRescueActive = false;
           this._roomAction('calm_rescue_stop', { fadeSec: 4 });
         }
+        this._roomAction('onset_audio_fade_off', { fadeSec: 18 });
         if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
           this._roomAction('sunrise_start', {
             durationMin: remMin,
@@ -324,6 +338,11 @@ export class OvernightSleepEngine {
     };
   }
 
+  _isAllNightAudioMode() {
+    if (!this.settings || !this.settings.onsetSoundMode || this.settings.onsetSoundMode === 'off') return false;
+    return this.settings.allNightAudioEnabled !== false;
+  }
+
   _startOnsetVolumeRamp() {
     this.cancelOnsetRampTimer();
     if (this.simulatedMode) return;
@@ -335,7 +354,9 @@ export class OvernightSleepEngine {
         return;
       }
       const ceilVol = Math.max(4, Math.min(100, Number(this.onsetStartCeilingPct ?? this.settings.onsetVolumePct ?? 24)));
-      const floorVol = Math.max(4, Math.round(ceilVol * 0.22));
+      const floorPctSetting = Math.max(25, Math.min(80, Number(this.settings.allNightWhisperFloorPct ?? 55)));
+      const floorRatio = this._isAllNightAudioMode() ? (floorPctSetting / 100) : 0.22;
+      const floorVol = Math.max(4, Math.round(ceilVol * floorRatio));
       const elapsedMin = Math.max(0, (Date.now() - this.startedAtMs) / 60000);
       const armbandCloseness = Math.min(1, Math.max(this.deepDropCalmSec / 540, this.calmForAsleepSec / 1080));
       const timeCloseness = Math.min(0.65, (elapsedMin / 35) * 0.65);
@@ -503,19 +524,19 @@ export class OvernightSleepEngine {
       this._roomAction('cat_pad_on', { plugIp: this.settings.catPadPlugIp || '' });
       this._logEvent("Turned on your cat's heated pad in his room so he stays cozy and leaves you alone all night.");
     }
-    if (this.settings.rokuTvEnabled && this.settings.rokuTvNightModeAtBedtime) {
-      this.didTvNightMode = true;
-      this._roomAction('tv_night_mode_on', {
-        ip: this.settings.rokuTvIp || '',
-        macro: this.settings.rokuTvNightMacro || 'Info,Down,Select,Down,Right,Back',
-        delayMs: this.settings.rokuTvStepDelayMs || 600,
-      });
-      this._logEvent('Following your evening light timeline: if your Roku TV is on, switching picture mode to warm no-blue light.');
-    }
-    if (!this.simulatedMode && this.settings.acEnabled && this.settings.acDisplayLightOff) {
-      this._roomAction('ac_quiet_arm', { displayOff: true });
-      this._logEvent('Tapped Carrier AC LED button once to turn off display and silence AC beeps for the night.');
-    }
+      if (this.settings.rokuTvEnabled && this.settings.rokuTvNightModeAtBedtime) {
+        this.didTvNightMode = true;
+        this._roomAction('tv_night_mode_on', {
+          ip: this.settings.rokuTvIp || '',
+          macro: this.settings.rokuTvNightMacro || 'Info,Down,Select,Down,Right,Back',
+          delayMs: this.settings.rokuTvStepDelayMs || 600,
+        });
+        this._logEvent('Following your evening light timeline: if your Roku TV is on, switching picture mode to warm no-blue light.');
+      }
+      if (!this.simulatedMode && this.settings.acEnabled && this.settings.acDisplayLightOff) {
+        this._roomAction('ac_quiet_arm', { displayOff: true });
+        this._logEvent('Tapped Carrier AC LED button once to turn off display and silence AC beeps for the night.');
+      }
   }
 
   _formatClock(totalMin) {
@@ -660,8 +681,8 @@ export class OvernightSleepEngine {
     const wakeUpMin = this.targetNightHours * 60;
 
     // 1. Ephemeral in-RAM autonomic state tracking (never stored or displayed as BPM)
-    if (typeof reading.hr === 'number' && !Number.isNaN(reading.hr)) {
-      if (reading.hr > 30 && !this.asleepConfirmed && (this.simElapsedSec < 90 || this._awakeHrSamples.length < 20)) {
+    if (reading.present !== false && typeof reading.hr === 'number' && !Number.isNaN(reading.hr) && reading.hr > 35) {
+      if (!this.asleepConfirmed && (this.simElapsedSec < 90 || this._awakeHrSamples.length < 20)) {
         this._awakeHrSamples.push(reading.hr);
         if (this._awakeHrSamples.length >= 6) {
           const sorted = [...this._awakeHrSamples].sort((a, b) => a - b);
@@ -669,17 +690,31 @@ export class OvernightSleepEngine {
         }
       }
       if (this.hrBaseline === null) this.hrBaseline = reading.hr;
-      if (reading.hr > 30) {
-        this._hrSteadinessBuf.push({ t: this.simElapsedSec, hr: reading.hr });
-        while (this._hrSteadinessBuf.length && this.simElapsedSec - this._hrSteadinessBuf[0].t > 45) {
-          this._hrSteadinessBuf.shift();
-        }
+      this._hrSteadinessBuf.push({ t: this.simElapsedSec, hr: reading.hr });
+      while (this._hrSteadinessBuf.length && this.simElapsedSec - this._hrSteadinessBuf[0].t > 45) {
+        this._hrSteadinessBuf.shift();
+      }
+      this._hrWindow12.push({ t: this.simElapsedSec, hr: reading.hr });
+      while (this._hrWindow12.length && this.simElapsedSec - this._hrWindow12[0].t > 12) {
+        this._hrWindow12.shift();
+      }
+      this._hrWindow60.push({ t: this.simElapsedSec, hr: reading.hr });
+      while (this._hrWindow60.length && this.simElapsedSec - this._hrWindow60[0].t > 60) {
+        this._hrWindow60.shift();
+      }
+      this._hrWindow180.push({ t: this.simElapsedSec, hr: reading.hr });
+      while (this._hrWindow180.length && this.simElapsedSec - this._hrWindow180[0].t > 180) {
+        this._hrWindow180.shift();
       }
       if (this.lowestHr === null || reading.hr < this.lowestHr) this.lowestHr = reading.hr;
       if (reading.movement < this.settings.movementCutoffPct && Math.abs(reading.hr - this.hrBaseline) < this.settings.hrJumpStopBpm) {
         this.hrBaseline = this.hrBaseline * 0.99 + reading.hr * 0.01;
         this.tonicHrAvg = this.tonicHrAvg === null ? reading.hr : this.tonicHrAvg * 0.995 + reading.hr * 0.005;
       }
+    } else if (reading.present === false || (typeof reading.hr === 'number' && reading.hr <= 35)) {
+      // Armband removed / off-wrist guard: never trigger fake pulse-spike rescue on sensor take-off!
+      this.calmRescueSpikeSec = 0;
+      this.nightmareSurgeSec = 0;
     }
     if (typeof reading.rmssd === 'number' && !Number.isNaN(reading.rmssd)) {
       if (this.asleepConfirmed && reading.movement < this.settings.movementCutoffPct) {
@@ -769,11 +804,25 @@ export class OvernightSleepEngine {
       if (sleepReady || fallbackTriggered) {
         this.asleepConfirmed = true;
         this.asleepAtElapsedSec = this.simElapsedSec;
+        const allNight = this._isAllNightAudioMode();
         this._transitionToAsleep(
           fallbackTriggered
-            ? 'Backup sleep timer reached: turning bedside light off and fading bedtime audio silent.'
-            : 'Sleep confirmed: turning bedside light 100% off and smoothly fading bedtime audio silent.'
+            ? (allNight
+                ? 'Backup sleep timer reached: turning bedside light off and shifting audio into whisper-quiet REM-safe sleep horizon.'
+                : 'Backup sleep timer reached: turning bedside light off and fading bedtime audio silent.')
+            : (allNight
+                ? 'Sleep confirmed: turning bedside light 100% off and shifting audio into whisper-quiet biometric REM-safe sleep mode.'
+                : 'Sleep confirmed: turning bedside light 100% off and smoothly fading bedtime audio silent.')
         );
+      } else {
+        // Keep bedtime biometric slow hum & synced pacer tuned live to your relaxing pulse and breathing
+        this._roomAction('biometric_audio_update', {
+          stage: 'onset',
+          liveHr: reading.present !== false ? reading.hr : null,
+          liveBr: reading.br,
+          floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
+          lateNight: false,
+        });
       }
     }
 
@@ -860,6 +909,7 @@ export class OvernightSleepEngine {
         this.calmRescueActive = false;
         this._roomAction('calm_rescue_stop', { fadeSec: 4 });
       }
+      this._roomAction('onset_audio_fade_off', { fadeSec: 18 });
       if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
         this._roomAction('sunrise_start', {
           durationMin: sunriseDur,
@@ -1092,27 +1142,101 @@ export class OvernightSleepEngine {
     const safetyBreak = stirSpike || moving || irregular || outOfRange;
 
     if (this.asleepConfirmed && !this.didSunrise) {
-      // 6b. Nightmare / Sudden Pulse-Spike Calm Rescue (strictly opt-in only)
+      // Compute live Cardiorespiratory REM vs. Deep NREM vs. Micro-Arousal metrics (Sridhar 2020; Walch 2019; Ermis 2010)
+      let hrMean60 = reading.hr;
+      let hrStd60 = 1.2;
+      if (this._hrWindow60.length >= 5) {
+        const vals = this._hrWindow60.map((x) => x.hr);
+        hrMean60 = vals.reduce((a, b) => a + b, 0) / vals.length;
+        hrStd60 = Math.sqrt(vals.reduce((a, b) => a + (b - hrMean60) ** 2, 0) / vals.length);
+      }
+      let hrIqr180 = 2.0;
+      if (this._hrWindow180.length >= 10) {
+        const s180 = this._hrWindow180.map((x) => x.hr).sort((a, b) => a - b);
+        hrIqr180 = s180[Math.floor(s180.length * 0.75)] - s180[Math.floor(s180.length * 0.25)];
+      }
+      const hrSlope8s =
+        reading.present !== false && reading.hr !== null && this._hrWindow12.length >= 2
+          ? reading.hr - this._hrWindow12[0].hr
+          : 0;
+      let brCv = 0.08;
+      if (this.breathHistory.length >= 5) {
+        const bvals = this.breathHistory.map((x) => x.br);
+        const bmean = bvals.reduce((a, b) => a + b, 0) / bvals.length;
+        if (bmean > 0) {
+          brCv = Math.sqrt(bvals.reduce((a, b) => a + (b - bmean) ** 2, 0) / bvals.length) / bmean;
+        }
+      }
+
+      this.arousalRefractorySec = Math.max(0, this.arousalRefractorySec - dtSec);
+      const acuteArousal =
+        (reading.present !== false && hrSlope8s >= 7 && hrSlope8s < 24) ||
+        (reading.movement ?? 0) >= this.settings.movementCutoffPct;
+      if (acuteArousal) {
+        this.arousalRefractorySec = Math.max(this.arousalRefractorySec, this.simulatedMode ? 24 : 180);
+      }
+
+      // Motionless REM tachycardia / nightmare detection (strictly on-wrist & motionless, never triggered by removing band!)
+      const motionlessHighPulse =
+        reading.present !== false &&
+        (reading.movement ?? 0) < 18 &&
+        reading.hr !== null &&
+        this.hrBaseline !== null &&
+        reading.hr - this.hrBaseline >= 12 &&
+        Math.abs(hrSlope8s) < 22;
+      if (!this.nightmareSootheActive) {
+        if (motionlessHighPulse) {
+          this.nightmareSurgeSec += dtSec;
+        } else {
+          this.nightmareSurgeSec = Math.max(0, this.nightmareSurgeSec - dtSec);
+        }
+        if (this.nightmareSurgeSec >= (this.simulatedMode ? 8 : 20)) {
+          this.nightmareSootheActive = true;
+          this.nightmareCalmSec = 0;
+          this.nightmareSurgeSec = 0;
+          if (this._isAllNightAudioMode()) {
+            this._logEvent('Elevated dream pulse detected while asleep: gently swelling 0.10 Hz vagal warmth inside your slow hum until settled.');
+          }
+        }
+      } else {
+        const settledBack =
+          reading.present === false ||
+          (reading.hr !== null && this.hrBaseline !== null && reading.hr - this.hrBaseline <= 4.5);
+        if (settledBack) {
+          this.nightmareCalmSec += dtSec;
+        } else {
+          this.nightmareCalmSec = Math.max(0, this.nightmareCalmSec - dtSec * 0.5);
+        }
+        if (this.nightmareCalmSec >= (this.simulatedMode ? 15 : 45)) {
+          this.nightmareSootheActive = false;
+        }
+      }
+
+      // 6b. Optional Standalone Calm Rescue (with armband take-off guard so sliding off band never false-triggers!)
       if (this.settings.calmRescueEnabled === true) {
         const spikeDelta = reading.hr !== null && this.hrBaseline !== null ? reading.hr - this.hrBaseline : 0;
-        const isBigSpike = reading.present !== false && spikeDelta >= (this.settings.calmRescueSpikeThreshold ?? 14);
+        const isBigSpike =
+          reading.present !== false &&
+          (reading.movement ?? 0) < 28 &&
+          Math.abs(hrSlope8s) < 22 &&
+          spikeDelta >= (this.settings.calmRescueSpikeThreshold ?? 14);
         if (!this.calmRescueActive) {
           if (isBigSpike && (this.simElapsedSec - this.lastCalmRescueEndedSec) >= 720) {
             this.calmRescueSpikeSec += dtSec;
           } else {
             this.calmRescueSpikeSec = Math.max(0, this.calmRescueSpikeSec - dtSec);
           }
-          if (this.calmRescueSpikeSec >= (this.simulatedMode ? 8 : 12)) {
+          if (this.calmRescueSpikeSec >= (this.simulatedMode ? 8 : 14)) {
             this.calmRescueActive = true;
             this.calmRescueStartedSec = this.simElapsedSec;
             this.calmRescueCalmSec = 0;
             this.calmRescueSpikeSec = 0;
             this.deepStableSec = 0;
             this._roomAction('calm_rescue_start', { volumePct: this.settings.calmRescueVolumePct ?? 38 });
-            this._logEvent('Sudden restlessness detected: gently fading in slow 62 -> 48 BPM calm beat and 0.10 Hz breathing wave to settle your rhythm back to sleep.');
+            this._logEvent('Sustained asleep pulse surge detected: gently fading in slow 62 -> 48 BPM calm beat and 0.10 Hz vagal wave.');
           }
         } else {
-          const settled = reading.hr !== null && this.hrBaseline !== null && spikeDelta <= 4;
+          const settled = reading.present === false || (reading.hr !== null && this.hrBaseline !== null && spikeDelta <= 4);
           if (settled) {
             this.calmRescueCalmSec += dtSec;
           } else {
@@ -1125,14 +1249,71 @@ export class OvernightSleepEngine {
             this.calmRescueActive = false;
             this.lastCalmRescueEndedSec = this.simElapsedSec;
             this._roomAction('calm_rescue_stop', { fadeSec: 18 });
-            this._logEvent('Rhythm settled again: gently fading calm rescue audio back to silence.');
+            this._logEvent('Rhythm settled again: gently fading calm rescue audio back down.');
           }
         }
       }
-      const inDeepWindow = elapsedHours <= this.settings.activeWindowHours;
-      if (this.phase === PHASES.DEEP_SLEEP) {
-        if (!inDeepWindow) {
-          this._setPhase(PHASES.ASLEEP_LIGHT, 'First 3.5-hour deep-sleep audio window complete: staying 100% silent for dream sleep.');
+
+      // REM Dream-Sleep Detection: Physical muscle atonia (stillness) + elevated HR/respiratory non-stationarity
+      const hasLiveHr = reading.present !== false && this._hrWindow60.length >= 6;
+      const cyclePosMin = ((elapsedMin - 20) % 90 + 90) % 90;
+      const ultradianRemFallback = !hasLiveHr && elapsedMin >= 55 && cyclePosMin >= (elapsedHours >= 3.5 ? 42 : 64);
+      const biometricRemSignature =
+        hasLiveHr &&
+        isStill &&
+        !moving &&
+        elapsedMin >= (this.simulatedMode ? 22 : 35) &&
+        (reading.irregularFlag === true ||
+          hrStd60 >= 2.15 ||
+          hrIqr180 >= 3.4 ||
+          brCv >= 0.135 ||
+          (elapsedHours >= 3.5 &&
+            this.lowestHr !== null &&
+            hrMean60 - this.lowestHr >= 3.5 &&
+            (hrStd60 >= 1.65 || brCv >= 0.095)));
+      const isRemCandidate = biometricRemSignature || ultradianRemFallback;
+
+      const remEnterNeed = this.simulatedMode ? 10 : 35;
+      const remExitNeed = this.simulatedMode ? 16 : 60;
+
+      if (isRemCandidate) {
+        this.remEntrySec = Math.min(remEnterNeed + 25, this.remEntrySec + dtSec);
+        this.remExitCalmSec = 0;
+      } else {
+        this.remEntrySec = Math.max(0, this.remEntrySec - dtSec * 1.5);
+        if (isStill && !moving && steadiness >= 72) {
+          this.remExitCalmSec += dtSec;
+        }
+      }
+
+      const nearNightlyNadir = this.lowestHr === null || hrMean60 === null || hrMean60 <= this.lowestHr + 3.0;
+      const inDeepWindow = elapsedHours <= Math.max(3.5, Number(this.settings.activeWindowHours || 3.5));
+      if (this.phase === PHASES.REM_SLEEP) {
+        if (moving) {
+          this.safetyPauses++;
+          this.cooldownSec = this.settings.cooldownSec;
+          this.remEntrySec = 0;
+          this.remExitCalmSec = 0;
+          this._setPhase(PHASES.PAUSED_STIR, 'Body movement detected: holding smooth whisper-quiet cushion while you settle.');
+        } else if (!isRemCandidate && this.remExitCalmSec >= remExitNeed) {
+          this.remEntrySec = 0;
+          this.remExitCalmSec = 0;
+          this._setPhase(PHASES.ASLEEP_LIGHT, 'REM dream cycle completed cleanly: returning to quiet NREM sleep.');
+        } else {
+          this.remSleepTotalSec += dtSec;
+        }
+      } else if (isRemCandidate && this.remEntrySec >= remEnterNeed && !moving) {
+        this.deepStableSec = 0;
+        this.remSleepTotalSec += dtSec;
+        this._setPhase(
+          PHASES.REM_SLEEP,
+          this._isAllNightAudioMode()
+            ? 'REM dream sleep detected: smoothing slow hum beat to a flat <195 Hz Velvet Horizon to protect continuous unbroken REM.'
+            : 'REM dream sleep detected: keeping bedroom 100% pitch-dark and silent to protect continuous REM.'
+        );
+      } else if (this.phase === PHASES.DEEP_SLEEP) {
+        if ((!inDeepWindow && this.settings.deepPinkEnabled === true) || !nearNightlyNadir) {
+          this._setPhase(PHASES.ASLEEP_LIGHT, 'Shifted from deep slow-wave trough into quiet light sleep.');
         } else if (safetyBreak) {
           this.safetyPauses++;
           this.deepStableSec = 0;
@@ -1142,19 +1323,21 @@ export class OvernightSleepEngine {
             : moving
               ? 'body movement'
               : irregular
-                ? 'breathing shift'
+                ? 'REM / breathing shift'
                 : 'light sleep stir';
-          this._setPhase(PHASES.PAUSED_STIR, `Pink noise silenced immediately (${reason}).`);
+          this._setPhase(PHASES.PAUSED_STIR, `Smoothing audio immediately (${reason}).`);
         } else {
           this.deepSleepTotalSec += dtSec;
-          if (this.settings.deepPinkEnabled === true) this._maybeScheduleBurst(now, reading);
+          if (this.settings.deepPinkEnabled === true && inDeepWindow) this._maybeScheduleBurst(now, reading);
         }
       } else if (this.phase === PHASES.PAUSED_STIR || this.phase === PHASES.ASLEEP_LIGHT) {
         this.lightSleepTotalSec += dtSec;
         if (this.cooldownSec > 0) {
           this.cooldownSec = Math.max(0, this.cooldownSec - dtSec);
         } else if (
-          inDeepWindow &&
+          !isRemCandidate &&
+          nearNightlyNadir &&
+          this.arousalRefractorySec <= 0 &&
           !safetyBreak &&
           isStill &&
           pulseSettled &&
@@ -1166,8 +1349,10 @@ export class OvernightSleepEngine {
             ? Math.min(90, this.settings.stableMinutesRequired * 60)
             : this.settings.stableMinutesRequired * 60;
           if (this.deepStableSec >= reqSec) {
-            if (this.settings.deepPinkEnabled === true) {
+            if (this.settings.deepPinkEnabled === true && inDeepWindow) {
               this._setPhase(PHASES.DEEP_SLEEP, 'Steady deep sleep locked in: playing whisper-soft paired 50 ms pink-noise pulses.');
+            } else if (this._isAllNightAudioMode()) {
+              this._setPhase(PHASES.DEEP_SLEEP, 'Steady deep sleep locked in: gently ramping slow hum beat to 48 BPM (0.80 Hz) slow-wave resonance.');
             } else {
               this._setPhase(PHASES.DEEP_SLEEP, 'Steady deep sleep locked in: keeping bedroom 100% pitch-dark and silent.');
             }
@@ -1176,6 +1361,26 @@ export class OvernightSleepEngine {
           this.deepStableSec = Math.max(0, this.deepStableSec - dtSec * 0.4);
         }
       }
+
+      // Drive live closed-loop biometric parameters on All-Night Slow Hum & Synced Pacer Add-On
+      let bioStage = 'nrem_light';
+      if (this.nightmareSootheActive) {
+        bioStage = 'nightmare_soothe';
+      } else if (acuteArousal || this.phase === PHASES.PAUSED_STIR) {
+        bioStage = 'micro_arousal';
+      } else if (this.phase === PHASES.REM_SLEEP || isRemCandidate) {
+        bioStage = 'rem_velvet';
+      } else if (this.phase === PHASES.DEEP_SLEEP) {
+        bioStage = 'nrem_deep';
+      }
+      this.currentBioAudioStage = bioStage;
+      this._roomAction('biometric_audio_update', {
+        stage: bioStage,
+        liveHr: reading.present !== false ? reading.hr : null,
+        liveBr: reading.br,
+        floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
+        lateNight: elapsedHours >= 4.5,
+      });
     } else if (this.asleepConfirmed && this.didSunrise) {
       this.lightSleepTotalSec += dtSec;
     }
@@ -1200,6 +1405,7 @@ export class OvernightSleepEngine {
         steadiness,
         movement: reading.movement ?? 0,
         deepMinutes: Math.round(this.deepSleepTotalSec / 60),
+        remMinutes: Math.round((this.remSleepTotalSec || 0) / 60),
         lightMinutes: Math.round(this.lightSleepTotalSec / 60),
         burstCount: this.burstCount,
         safetyPauses: this.safetyPauses,
@@ -1218,7 +1424,12 @@ export class OvernightSleepEngine {
     this._setPhase(PHASES.ASLEEP_LIGHT, reason);
     if (!this.onsetAudioFaded) {
       this.onsetAudioFaded = true;
-      this._roomAction('onset_audio_fade_off', { fadeSec: this.settings.onsetFadeOutSec });
+      if (this._isAllNightAudioMode()) {
+        const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+        this._roomAction('onset_transition_overnight', { floorRatio });
+      } else {
+        this._roomAction('onset_audio_fade_off', { fadeSec: this.settings.onsetFadeOutSec });
+      }
     }
     if (this.settings.lightEnabled && this.settings.sunsetAutoOffOnSleep) {
       this._roomAction('light_off', { reason: 'Sleep confirmed' });
@@ -1322,18 +1533,19 @@ export class OvernightSleepEngine {
   }
 
   getSummary() {
-    const totalSleepMin = Math.round((this.deepSleepTotalSec + this.lightSleepTotalSec) / 60);
+    const totalSleepMin = Math.round((this.deepSleepTotalSec + (this.remSleepTotalSec || 0) + this.lightSleepTotalSec) / 60);
     return {
       totalDurationMin: Math.round(this.simElapsedSec / 60),
       totalSleepMin,
       timeToFallAsleepMin: this.asleepAtElapsedSec !== null ? Math.round(this.asleepAtElapsedSec / 60) : null,
       deepSleepMin: Math.round(this.deepSleepTotalSec / 60),
+      remSleepMin: Math.round((this.remSleepTotalSec || 0) / 60),
       lightSleepMin: Math.round(this.lightSleepTotalSec / 60),
       burstCount: this.burstCount,
       safetyPauses: this.safetyPauses,
       coldRescues: this.coldRescueCount,
       overheatBlocks: this.overheatBlockCount,
-      onsetSoundMode: this.settings?.onsetSoundMode || 'studio_hypnotic_master',
+      onsetSoundMode: this.settings?.onsetSoundMode || 'biometric_rem_hum',
       fixedRateHz: Number(this.settings?.fixedRateHz || 0.93),
       heatSource: this.settings?.heatSource || 'fireplace_only',
       preHeatTriggered: this.didPreHeat,
