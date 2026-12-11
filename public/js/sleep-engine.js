@@ -468,13 +468,23 @@ export class OvernightSleepEngine {
     if (this.settings.heatEnabled && !this.didPreHeat && elapsedMin >= preHeatTriggerMin) {
       this.didPreHeat = true;
       this.preHeatElapsedSec = this.simElapsedSec;
-      if (this.settings.acEnabled) {
+      if (this.settings.acEnabled && this.settings.heatSource !== 'both_boost' && this.settings.heatSource !== 'ac_heat_only') {
         this._roomAction('ac_off', { reason: 'Switching to pre-wake heat' });
       }
-      this._roomAction('preheat_start', {
-        source: this.settings.heatSource,
-        leadTimeMin: this.settings.heatLeadTimeMin,
-      });
+      if (!this.simulatedMode && this.settings.heatSource === 'fireplace_only') {
+        this._logEvent('24/7 PC Hub Scheduler handles single morning Fireplace Heat ON toggle (no double-toggle).');
+      } else if (!this.simulatedMode && this.settings.heatSource === 'both_boost') {
+        this._roomAction('preheat_start', {
+          source: 'ac_heat_only',
+          leadTimeMin: this.settings.heatLeadTimeMin,
+        });
+        this._logEvent('Pre-heating Carrier Wall AC Heat while 24/7 PC Hub Scheduler handles single Fireplace Heat ON toggle.');
+      } else {
+        this._roomAction('preheat_start', {
+          source: this.settings.heatSource,
+          leadTimeMin: this.settings.heatLeadTimeMin,
+        });
+      }
       if (this.phase !== PHASES.SUNRISE_WAKE) {
         const srcName =
           this.settings.heatSource === 'both_boost'
@@ -547,8 +557,20 @@ export class OvernightSleepEngine {
       }
       if (!this.didHeatAutoOff && this.settings.heatEnabled && sinceSunriseMin >= sunriseDur + this.settings.heatAutoOffAfterWakeMin) {
         this.didHeatAutoOff = true;
-        this._roomAction('preheat_off', { source: this.settings.heatSource });
-        this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
+        if (!this.simulatedMode && this.settings.masterAllOffEnabled && this.settings.masterAllOffTargets?.heat !== false) {
+          if (this.settings.heatSource === 'fireplace_only') {
+            this._logEvent('Skipping early fireplace toggle so 7:20 AM Master All-Off turns it off once cleanly.');
+          } else if (this.settings.heatSource === 'both_boost') {
+            this._roomAction('preheat_off', { source: 'ac_heat_only' });
+            this._logEvent('Turned off Carrier Wall AC morning heat; 7:20 AM Master All-Off handles single Fireplace Off toggle.');
+          } else {
+            this._roomAction('preheat_off', { source: this.settings.heatSource });
+            this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
+          }
+        } else {
+          this._roomAction('preheat_off', { source: this.settings.heatSource });
+          this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
+        }
       }
       if (!this.didCatPadOff && this.settings.catPadEnabled && this.settings.catPadAutoOffAtWake && sinceSunriseMin >= sunriseDur + 15) {
         this.didCatPadOff = true;
@@ -620,8 +642,12 @@ export class OvernightSleepEngine {
     //      cool late-night micro-arousal clusters appear after hour 3.0.
     if (this.coldRescueOffAtSec !== null && this.simElapsedSec >= this.coldRescueOffAtSec && !this.didPreHeat) {
       this.coldRescueOffAtSec = null;
-      this._roomAction('cold_rescue_heat_off', { reason: '10-minute gentle warm-up pulse complete' });
-      this._logEvent('10-minute Cold Rescue pulse finished: turned heat back off so your bedroom stays cool and crisp.');
+      if (!this.simulatedMode && this.settings.heatSource !== 'ac_heat_only') {
+        this._logEvent('10-minute Cold Rescue pulse finished (PC Hub auto-off toggle completed).');
+      } else {
+        this._roomAction('cold_rescue_heat_off', { reason: '10-minute gentle warm-up pulse complete' });
+        this._logEvent('10-minute Cold Rescue pulse finished: turned heat back off so your bedroom stays cool and crisp.');
+      }
     }
 
     const acuteStir = (reading.movement ?? 0) >= this.settings.movementCutoffPct || steadiness < 62;
