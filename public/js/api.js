@@ -42,6 +42,9 @@ export const DEFAULT_SETTINGS = {
   hrJumpStopBpm: 8,
   movementCutoffPct: 18,
   cooldownSec: 25,
+  calmRescueEnabled: true,
+  calmRescueSpikeThreshold: 14,
+  calmRescueVolumePct: 38,
 
   // Bedside LIFX Lighting (Pre-10:30 PM Wind-Down -> 1% ~630nm Red BY 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
