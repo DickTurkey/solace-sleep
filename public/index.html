@@ -11,7 +11,7 @@
   <title>Solace — Personal Sleep Sanctuary</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
-  <link rel="apple-touch-icon" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -62,6 +62,7 @@
           <span class="status-dot" id="sideSyncDot"></span>
         </div>
         <div id="sideAccountSub">Sign in to sync settings across iPhone, Mac, Android &amp; Surface Pro.</div>
+        <a href="/download" class="btn btn-sm btn-primary" style="width:100%;text-decoration:none;justify-content:center;">Download PC Hub &amp; Mobile App</a>
         <button class="btn btn-sm" id="btnInstallApp" style="display:none;width:100%;">Install App on Device</button>
       </div>
     </aside>
@@ -82,6 +83,7 @@
             <span class="status-dot" id="dotHub"></span>
             <span id="txtHub">Bedroom Hub Offline</span>
           </div>
+          <a href="/download" class="btn btn-sm" style="text-decoration:none;">Download App</a>
           <button class="btn btn-sm" id="btnTopAccount">Sign In</button>
         </div>
       </header>
@@ -1089,11 +1091,16 @@
               </div>
 
               <div>
-                <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">Use Solace on All 4 Devices</strong>
+                <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">1-Click Download &amp; Tonight Setup (All 4 Devices)</strong>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                  <a href="/api/download/hub.zip?os=windows" class="btn btn-primary btn-sm" style="text-decoration:none;">Download Windows / Surface Pro Hub (.zip)</a>
+                  <a href="/api/download/hub.zip?os=mac" class="btn btn-sm" style="text-decoration:none;">Download Mac Hub (.zip)</a>
+                  <a href="/download" class="btn btn-sm btn-warm" style="text-decoration:none;">Open Full Download &amp; QR Page</a>
+                </div>
                 <ul class="step-list">
-                  <li><span class="step-num">1</span><span><strong>Windows Surface Pro (Bedside Host):</strong> Double-click <code>Install_Windows.bat</code> once in the <code>hub</code> folder, then use the desktop shortcut <strong>Solace Sleep</strong> every night.</span></li>
-                  <li><span class="step-num">2</span><span><strong>Mac:</strong> Double-click <code>Start_Solace_Hub.command</code> inside the <code>hub</code> folder — launches automatically.</span></li>
-                  <li><span class="step-num">3</span><span><strong>iPhone / Android:</strong> Open this same website in Safari (iPhone) or Chrome (Android) → tap <strong>Share → Add to Home Screen</strong> for a full-screen app icon!</span></li>
+                  <li><span class="step-num">1</span><span><strong>Windows Surface Pro (Bedside Host):</strong> Download &amp; extract <strong>Solace-Bedroom-Hub.zip</strong> above, double-click <code>Install_Windows.bat</code> once, then use the new <strong>Solace Sleep</strong> icon on your Desktop every night (auto-pairs to your account automatically!).</span></li>
+                  <li><span class="step-num">2</span><span><strong>Mac:</strong> Unzip and open <code>Start_Solace_Hub.command</code>.</span></li>
+                  <li><span class="step-num">3</span><span><strong>iPhone / Android:</strong> Open <a href="/download" style="color:var(--lavender);">/download</a> to scan the QR code and tap <strong>Share -&gt; Add to Home Screen</strong> for a full-screen app icon!</span></li>
                 </ul>
               </div>
             </div>
@@ -1111,8 +1118,8 @@
               </div>
               <ul class="step-list">
                 <li><span class="step-num">1</span><span>Screw your LIFX Color bulb into your custom bedside lamp and turn it on.</span></li>
-                <li><span class="step-num">2</span><span>Open your iPhone's built-in <strong>Apple Home</strong> app → tap <strong>+</strong> → scan the square code printed on the LIFX bulb to join your Wi-Fi.</span></li>
-                <li><span class="step-num">3</span><span>Tap <strong>Find Bulbs</strong> right here — Solace discovers it instantly over your home Wi-Fi for smooth sunsets and sunrises!</span></li>
+                <li><span class="step-num">2</span><span>On your iPhone, open Apple's built-in <strong>Home</strong> app -&gt; tap <strong>+</strong> -&gt; scan the code printed on the bulb (or go to iPhone <strong>Settings -&gt; Wi-Fi -&gt; Set Up New Device</strong>) to join your 2.4 GHz Wi-Fi.</span></li>
+                <li><span class="step-num">3</span><span>Tap <strong>Find Bulbs</strong> right here and Solace discovers it immediately over your home Wi-Fi!</span></li>
               </ul>
               <div class="muted-note" id="lifxDeviceList" style="margin-top:12px;">No bulbs scanned yet.</div>
             </div>
@@ -1122,13 +1129,13 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">BestCon Wireless Remote Puck</h2>
-                  <p class="card-desc">Controls your Wall AC, Fireplace Heat button, and future Water Bed Pad — zero BroadLink phone app needed.</p>
+                  <p class="card-desc">Controls your Wall AC, Fireplace Heat button, Downstairs AC, and Water Bed Pad with zero BroadLink phone app.</p>
                 </div>
                 <button class="btn btn-sm" id="btnDiscoverPuck">Find Puck</button>
               </div>
               <ul class="step-list" style="margin-bottom:14px;">
-                <li><span class="step-num">1</span><span>Plug the puck into USB power in your bedroom where it can see your Wall AC and Fireplace.</span></li>
-                <li><span class="step-num">2</span><span>Connect your Surface Pro/Mac to the puck's temporary setup Wi-Fi once, enter your home Wi-Fi below, and tap <strong>Connect Puck to Wi-Fi</strong>.</span></li>
+                <li><span class="step-num">1</span><span>Plug the puck into USB power (do <em>not</em> add it to the BroadLink phone app). Make sure its blue light blinks in bursts of 4 flashes with a pause (if blinking nonstop, hold the reset pin for 5 sec until it switches to 4-blink bursts).</span></li>
+                <li><span class="step-num">2</span><span>Connect your Surface Pro / Mac Wi-Fi to <strong>BroadLinkProv</strong>, enter your home 2.4 GHz Wi-Fi below, and tap <strong>Connect Puck to Wi-Fi</strong>.</span></li>
               </ul>
               <div class="field-row">
                 <div class="field-stack">
