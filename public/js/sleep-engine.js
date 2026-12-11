@@ -114,6 +114,11 @@ export class OvernightSleepEngine {
     this.didPreHeat = false;
     this.didDownstairsHeat = false;
     this.didDownstairsHeatOff = false;
+    this.calmRescueActive = false;
+    this.calmRescueSpikeSec = 0;
+    this.calmRescueCalmSec = 0;
+    this.calmRescueStartedSec = -9999;
+    this.lastCalmRescueEndedSec = -9999;
     this.didCatPadOn = false;
     this.didCatPadOff = false;
     this.didTvNightMode = false;
@@ -182,6 +187,10 @@ export class OvernightSleepEngine {
           PHASES.SUNRISE_WAKE,
           `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${maxPct}% max daylight by wake time).`
         );
+        if (this.calmRescueActive) {
+          this.calmRescueActive = false;
+          this._roomAction('calm_rescue_stop', { fadeSec: 4 });
+        }
         if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
           this._roomAction('sunrise_start', {
             durationMin: remMin,
@@ -392,6 +401,10 @@ export class OvernightSleepEngine {
         PHASES.SUNRISE_WAKE,
         'Jumped straight to morning sunrise window (finishing right at wake time).'
       );
+      if (this.calmRescueActive) {
+        this.calmRescueActive = false;
+        this._roomAction('calm_rescue_stop', { fadeSec: 4 });
+      }
       if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
         this._roomAction('sunrise_start', {
           durationMin: pos.remainingSunriseMin,
@@ -806,6 +819,10 @@ export class OvernightSleepEngine {
         PHASES.SUNRISE_WAKE,
         `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${Math.min(70, this.settings.sunriseMaxPct || 70)}% max daylight by wake time).`
       );
+      if (this.calmRescueActive) {
+        this.calmRescueActive = false;
+        this._roomAction('calm_rescue_stop', { fadeSec: 4 });
+      }
       if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
         this._roomAction('sunrise_start', {
           durationMin: sunriseDur,
@@ -1041,6 +1058,43 @@ export class OvernightSleepEngine {
     const safetyBreak = stirSpike || moving || irregular || outOfRange;
 
     if (this.asleepConfirmed && !this.didSunrise) {
+      // 6b. Nightmare / Sudden Pulse-Spike Calm Rescue (sustained spike -> slow 62->48 BPM + 0.10 Hz wave)
+      if (this.settings.calmRescueEnabled !== false) {
+        const spikeDelta = reading.hr !== null && this.hrBaseline !== null ? reading.hr - this.hrBaseline : 0;
+        const isBigSpike = reading.present !== false && spikeDelta >= (this.settings.calmRescueSpikeThreshold ?? 14);
+        if (!this.calmRescueActive) {
+          if (isBigSpike && (this.simElapsedSec - this.lastCalmRescueEndedSec) >= 720) {
+            this.calmRescueSpikeSec += dtSec;
+          } else {
+            this.calmRescueSpikeSec = Math.max(0, this.calmRescueSpikeSec - dtSec);
+          }
+          if (this.calmRescueSpikeSec >= (this.simulatedMode ? 8 : 12)) {
+            this.calmRescueActive = true;
+            this.calmRescueStartedSec = this.simElapsedSec;
+            this.calmRescueCalmSec = 0;
+            this.calmRescueSpikeSec = 0;
+            this.deepStableSec = 0;
+            this._roomAction('calm_rescue_start', { volumePct: this.settings.calmRescueVolumePct ?? 38 });
+            this._logEvent('Sudden restlessness detected: gently fading in slow 62 -> 48 BPM calm beat and 0.10 Hz breathing wave to settle your rhythm back to sleep.');
+          }
+        } else {
+          const settled = reading.hr !== null && this.hrBaseline !== null && spikeDelta <= 4;
+          if (settled) {
+            this.calmRescueCalmSec += dtSec;
+          } else {
+            this.calmRescueCalmSec = Math.max(0, this.calmRescueCalmSec - dtSec * 0.5);
+          }
+          if (
+            this.calmRescueCalmSec >= (this.simulatedMode ? 20 : 60) ||
+            (this.simElapsedSec - this.calmRescueStartedSec) >= 360
+          ) {
+            this.calmRescueActive = false;
+            this.lastCalmRescueEndedSec = this.simElapsedSec;
+            this._roomAction('calm_rescue_stop', { fadeSec: 18 });
+            this._logEvent('Rhythm settled again: gently fading calm rescue audio back to silence.');
+          }
+        }
+      }
       const inDeepWindow = elapsedHours <= this.settings.activeWindowHours;
       if (this.phase === PHASES.DEEP_SLEEP) {
         if (!inDeepWindow) {
