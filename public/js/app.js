@@ -503,6 +503,7 @@ class SolaceApp {
         durationMin: this.settings.sunsetDurationMin,
         startWarmthK: this.settings.sunsetStartWarmthK,
         endZeroBlueRed: this.settings.sunsetEndZeroBlueRed,
+        startBriPct: this.settings.sunsetStartBriPct || 45,
       };
     } else if (action === 'sunrise_start') {
       payload = {
@@ -694,6 +695,9 @@ class SolaceApp {
       }
       this.audio.setOnsetVolume(v);
     });
+    this._bindSwitch('chkOnsetRamp', 'onsetRampEnabled');
+    this._bindRange('rngOnsetStartVol', 'valOnsetStartVol', 'onsetStartVolumePct', (v) => `${v}%`);
+    this._bindRange('rngOnsetPeakVol', 'valOnsetPeakVol', 'onsetPeakVolumePct', (v) => `${v}%`);
     this._bindRange('rngBreathIn', 'valBreathIn', 'onsetBreathInSec', (v) => `${Number(v).toFixed(1)} s`, () =>
       this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec)
     );
@@ -741,6 +745,10 @@ class SolaceApp {
   _bindRoomControls() {
     this._bindSwitch('chkLightEnabled', 'lightEnabled', () => this._renderNightTimeline());
     this._bindRange('rngSunsetMin', 'valSunsetMin', 'sunsetDurationMin', (v) => `${v} min`, () => this._renderNightTimeline());
+    this._bindRange('rngSunsetStartBri', 'valSunsetStartBri', 'sunsetStartBriPct', (v) => `${v}%`);
+    this._bindRange('rngSunsetWarmth', 'valSunsetWarmth', 'sunsetStartWarmthK', (v) =>
+      Number(v) <= 1600 ? `${v}K Pure Red` : Number(v) <= 2000 ? `${v}K Deep Red-Amber` : `${v}K Warm Sunset`
+    );
     this._bindSwitch('chkSunsetByBedtime', 'sunsetFinishByBedtime', () => this._renderNightTimeline());
     this._bindSwitch('chkZeroBlue', 'sunsetEndZeroBlueRed');
     this._bindSwitch('chkSunsetAutoOff', 'sunsetAutoOffOnSleep');
@@ -1572,6 +1580,8 @@ class SolaceApp {
       $(valId).textContent = fmt(val);
     };
     setRange('rngOnsetVol', 'valOnsetVol', s.onsetVolumePct, (v) => `${v}%`);
+    setRange('rngOnsetStartVol', 'valOnsetStartVol', s.onsetStartVolumePct ?? 12, (v) => `${v}%`);
+    setRange('rngOnsetPeakVol', 'valOnsetPeakVol', s.onsetPeakVolumePct ?? 75, (v) => `${v}%`);
     setRange('rngBreathIn', 'valBreathIn', s.onsetBreathInSec, (v) => `${Number(v).toFixed(1)} s`);
     setRange('rngBreathOut', 'valBreathOut', s.onsetBreathOutSec, (v) => `${Number(v).toFixed(1)} s`);
     setRange('rngFadeOut', 'valFadeOut', s.onsetFadeOutSec, (v) => `${v} s`);
@@ -1585,6 +1595,10 @@ class SolaceApp {
     setRange('rngCooldown', 'valCooldown', s.cooldownSec, (v) => `${v} s`);
 
     setRange('rngSunsetMin', 'valSunsetMin', s.sunsetDurationMin, (v) => `${v} min`);
+    setRange('rngSunsetStartBri', 'valSunsetStartBri', s.sunsetStartBriPct ?? 45, (v) => `${v}%`);
+    setRange('rngSunsetWarmth', 'valSunsetWarmth', s.sunsetStartWarmthK ?? 1800, (v) =>
+      Number(v) <= 1600 ? `${v}K Pure Red` : Number(v) <= 2000 ? `${v}K Deep Red-Amber` : `${v}K Warm Sunset`
+    );
     setRange('rngSunriseMin', 'valSunriseMin', s.sunriseDurationMin, (v) => `${v} min`);
     setRange('rngSunriseMax', 'valSunriseMax', Math.min(70, s.sunriseMaxPct || 70), (v) => `${v}%`);
     setRange('rngHeatLead', 'valHeatLead', s.heatLeadTimeMin, (v) => `${v} min early`);
@@ -1604,6 +1618,7 @@ class SolaceApp {
 
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
+    $('chkOnsetRamp').checked = s.onsetRampEnabled !== false;
     $('chkAdaptivePace').checked = !!s.onsetAdaptivePace;
     $('chkDeepPink').checked = !!s.deepPinkEnabled;
     $('chkLightEnabled').checked = !!s.lightEnabled;
