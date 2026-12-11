@@ -6,8 +6,8 @@
 
 export const DEFAULT_SETTINGS = {
   bedtime: '22:30',
-  wakeWindowStart: '06:30',
-  wakeWindowEnd: '06:45',
+  wakeWindowStart: '06:20',
+  wakeWindowEnd: '06:35',
   smartLightSleepWake: true,
   autoDailySunAndHeat: true,
 
@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS = {
   micDbGuardEnabled: true,
   micMaxOnsetDb: 50,
   micMaxDeepDb: 45,
-  micCalibrationOffsetDb: 0,
+  micCalibrationOffsetDb: 5,
   onsetBreathInSec: 4.0,
   onsetBreathOutSec: 6.0,
   onsetAdaptivePace: true,
@@ -52,7 +52,7 @@ export const DEFAULT_SETTINGS = {
   sunsetFinishByBedtime: true,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
-  sunriseDurationMin: 45,
+  sunriseDurationMin: 20,
   sunriseStartPct: 1,
   sunriseMaxPct: 70,
   sunriseEndWarmthK: 6500, // Blue-enriched morning daylight capped at comfortable 70% max
@@ -149,9 +149,11 @@ export const DEFAULT_SETTINGS = {
     pandora: { enabled: false, onTime: '06:45', offTime: '07:20', days: 'all' },
   },
 
-  // Gentle Morning Chime Backup
+  // Gentle Morning Chime Backup & Dawn Rain/Birdsong
   wakeChimeEnabled: true,
   wakeChimeVolumePct: 32,
+  dawnChorusEnabled: true,
+  dawnChorusMaxVolPct: 48,
 
   // Local Bedroom Hub URL (instant LAN control when on Surface Pro / Mac)
   localHubUrl: 'http://localhost:8765',
