@@ -1,10 +1,10 @@
 @echo off
 setlocal EnableDelayedExpansion
-title Solace Bedroom Hub - One-Time Windows Setup
+title Solace Sleep - One-Time Windows PC Setup
 cd /d "%~dp0"
 
 echo ============================================================
-echo   SOLACE SLEEP - One-Time Setup for Windows / Surface Pro
+echo   SOLACE SLEEP - One-Time Setup for Windows PC
 echo ============================================================
 echo.
 
@@ -19,7 +19,7 @@ if %ERRORLEVEL% NEQ 0 (
   exit /b 1
 )
 
-echo [1/3] Installing lightweight Solace Bedroom Hub components...
+echo [1/3] Installing lightweight Solace PC Hub components...
 if not exist ".venv\Scripts\python.exe" (
   python -m venv .venv
 )
@@ -31,22 +31,22 @@ echo.
 echo [2/3] Checking Cloud Sync connection...
 if exist "hub_config.json" (
   echo Your Cloud Sync connection is already configured in hub_config.json!
-  echo ^(When you sign into Solace in your browser, it also auto-pairs automatically.^)
 ) else (
   > hub_config.json echo {
   >> hub_config.json echo   "port": 8765,
-  >> hub_config.json echo   "cloud_url": "https://solace-sleep.bacchus1.workers.dev",
+  >> hub_config.json echo   "cloud_url": "https://solacesleep.us",
   >> hub_config.json echo   "hub_token": ""
   >> hub_config.json echo }
-  echo Ready! Sign into your Solace account when the app opens and it will pair automatically.
+  echo Ready! Sign into Solace when the app opens and it will pair automatically.
 )
 
 echo.
-echo [3/3] Creating "Solace Sleep" shortcut on your Desktop...
+echo [3/3] Creating silent "Solace Sleep" app icon on your Desktop (zero black box)...
 set "SHORTCUT=%USERPROFILE%\Desktop\Solace Sleep.lnk"
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%SHORTCUT%'); $s.TargetPath = '%~dp0Start_Solace_Hub.bat'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'Launch Solace Sleep Sanctuary'; $s.Save()" >nul 2>nul
+powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%SHORTCUT%'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '\"%~dp0Start_Solace_Background.vbs\"'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'Launch Solace Sleep silently in the background'; $s.Save()" >nul 2>nul
 
 echo.
-echo Setup complete! Use the "Solace Sleep" icon on your Desktop every night.
-echo Launching Solace Bedroom Hub right now...
-call Start_Solace_Hub.bat
+echo Setup complete! Launching Solace silently in the background now...
+wscript.exe "%~dp0Start_Solace_Background.vbs"
+timeout /t 2 /nobreak >nul
+exit /b 0
