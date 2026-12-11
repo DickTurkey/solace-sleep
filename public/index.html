@@ -85,6 +85,7 @@
             <span id="txtHub">Bedroom Hub Offline</span>
           </div>
           <a href="/download" class="btn btn-sm" style="text-decoration:none;">Download App</a>
+          <button class="btn btn-sm" type="button" id="btnReloadApp">Refresh App</button>
           <button class="btn btn-sm" id="btnTopAccount">Sign In</button>
         </div>
       </header>
@@ -137,7 +138,7 @@
                 <button class="btn" type="button" id="btnCalmRescueHero">Calm Me Down Now</button>
               </div>
               <div class="muted-note" style="margin-top:8px;">
-                <strong>Private Sleep Switch Only:</strong> Zero heart-rate numbers are ever saved, recorded, or shown, and zero abnormal or health alerts ever run. &bull; <strong>Room Sound:</strong> <span id="valTonightRoomDb">-- dB</span>
+                <strong>Armband:</strong> <span id="valTonightArmbandSignal">Standby</span> &bull; <strong>Room Sound:</strong> <span id="valTonightRoomDb">-- dB</span> &bull; Zero heart-rate numbers saved or health alerts.
               </div>
 
               <!-- Active Fast-Forward Preview Bar -->
@@ -1593,6 +1594,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js"></script>
+  <script type="module" src="/js/app.js?v=20261211c"></script>
 </body>
 </html>
