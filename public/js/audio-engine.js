@@ -163,9 +163,92 @@ export class SolaceAudioEngine {
       this.keepAliveGain.gain.value = 0;
       this.keepAliveGain.connect(this.ctx.destination);
 
-      this.pinkBuffer = this._createPinkBuffer(18.0);
-      this.brownBuffer = this._createBrownBuffer(18.0);
+      this.pinkBuffer = this._createPinkBuffer(24.0);
+      this.brownBuffer = this._createBrownBuffer(24.0);
       this.darkHallIr = this._createDarkHallIrBuffer(4.6);
+      this._workletReady = false;
+
+      if (this.ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        try {
+          const workletSrc = `
+            class SolaceInfiniteNoiseProcessor extends AudioWorkletProcessor {
+              constructor(options) {
+                super();
+                this.color = (options && options.processorOptions && options.processorOptions.color) || 'pink';
+                this.stopped = false;
+                this.port.onmessage = (e) => { if (e && e.data === 'stop') this.stopped = true; };
+                this.b0L = 0; this.b1L = 0; this.b2L = 0; this.b3L = 0; this.b4L = 0; this.b5L = 0; this.b6L = 0;
+                this.b0R = 0; this.b1R = 0; this.b2R = 0; this.b3R = 0; this.b4R = 0; this.b5R = 0; this.b6R = 0;
+                this.brL = 0; this.brR = 0;
+                this.seedL = (Math.floor(Math.random() * 2147483646) + 1) >>> 0;
+                this.seedR = (Math.floor(Math.random() * 2147483646) + 13579) >>> 0;
+              }
+              _randL() {
+                this.seedL = (Math.imul(this.seedL, 1664525) + 1013904223) >>> 0;
+                return (this.seedL / 2147483648.0) - 1.0;
+              }
+              _randR() {
+                this.seedR = (Math.imul(this.seedR, 22695477) + 1) >>> 0;
+                return (this.seedR / 2147483648.0) - 1.0;
+              }
+              process(_inputs, outputs) {
+                if (this.stopped) return false;
+                const out = outputs[0];
+                if (!out || !out.length) return true;
+                const chL = out[0];
+                const chR = out.length > 1 ? out[1] : null;
+                const n = chL.length;
+                if (this.color === 'brown') {
+                  for (let i = 0; i < n; i++) {
+                    const wL = this._randL();
+                    this.brL = (this.brL + 0.022 * wL) / 1.022;
+                    chL[i] = Math.max(-0.92, Math.min(0.92, this.brL * 2.05));
+                    if (chR) {
+                      const wR = this._randR();
+                      this.brR = (this.brR + 0.022 * wR) / 1.022;
+                      chR[i] = Math.max(-0.92, Math.min(0.92, this.brR * 2.05));
+                    }
+                  }
+                } else {
+                  for (let i = 0; i < n; i++) {
+                    const wL = this._randL();
+                    this.b0L = 0.99886 * this.b0L + wL * 0.0555179;
+                    this.b1L = 0.99332 * this.b1L + wL * 0.0750759;
+                    this.b2L = 0.96900 * this.b2L + wL * 0.1538520;
+                    this.b3L = 0.86650 * this.b3L + wL * 0.3104856;
+                    this.b4L = 0.55000 * this.b4R_unused_fix ? 0 : 0.55000 * this.b4L + wL * 0.5329522;
+                    this.b5L = -0.7616 * this.b5L - wL * 0.0168980;
+                    const pL = this.b0L + this.b1L + this.b2L + this.b3L + this.b4L + this.b5L + this.b6L + wL * 0.5362;
+                    this.b6L = wL * 0.115926;
+                    chL[i] = Math.max(-0.92, Math.min(0.92, pL * 0.135));
+                    if (chR) {
+                      const wR = this._randR();
+                      this.b0R = 0.99886 * this.b0R + wR * 0.0555179;
+                      this.b1R = 0.99332 * this.b1R + wR * 0.0750759;
+                      this.b2R = 0.96900 * this.b2R + wR * 0.1538520;
+                      this.b3R = 0.86650 * this.b3R + wR * 0.3104856;
+                      this.b4R = 0.55000 * this.b4R + wR * 0.5329522;
+                      this.b5R = -0.7616 * this.b5R - wR * 0.0168980;
+                      const pR = this.b0R + this.b1R + this.b2R + this.b3R + this.b4R + this.b5R + this.b6R + wR * 0.5362;
+                      this.b6R = wR * 0.115926;
+                      chR[i] = Math.max(-0.92, Math.min(0.92, pR * 0.135));
+                    }
+                  }
+                }
+                return true;
+              }
+            }
+            registerProcessor('solace-infinite-noise', SolaceInfiniteNoiseProcessor);
+          `;
+          const blob = new Blob([workletSrc], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          await this.ctx.audioWorklet.addModule(url);
+          URL.revokeObjectURL(url);
+          this._workletReady = true;
+        } catch {
+          this._workletReady = false;
+        }
+      }
     }
 
     if (this.ctx.state === 'suspended') {
@@ -197,16 +280,42 @@ export class SolaceAudioEngine {
     return buf;
   }
 
-  /** True Paul Kellet 1/f pink noise (-3 dB/octave), stereo decorrelated. */
+  /** Infinite never-looping real-time stereo noise stream (AudioWorklet primary; seamless overlap-discard fallback). */
+  _createContinuousNoiseNode(color = 'pink', startAt = 0) {
+    if (this._workletReady && this.ctx && typeof AudioWorkletNode !== 'undefined') {
+      try {
+        const node = new AudioWorkletNode(this.ctx, 'solace-infinite-noise', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+          processorOptions: { color },
+        });
+        node.stop = () => {
+          try { node.port.postMessage('stop'); } catch {}
+        };
+        return node;
+      } catch {}
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = color === 'brown' ? this.brownBuffer : this.pinkBuffer;
+    src.loop = true;
+    src.start(startAt || this.ctx.currentTime);
+    return src;
+  }
+
+  /** True Paul Kellet 1/f pink noise (-3 dB/octave), overlap-discard equal-power seamless stereo buffer. */
   _createPinkBuffer(durationSec) {
     const sr = this.ctx.sampleRate;
     const len = Math.floor(sr * durationSec);
+    const xf = Math.min(sr * 2, Math.floor(len / 4));
+    const totalLen = len + xf;
     const buffer = this.ctx.createBuffer(2, len, sr);
     for (let ch = 0; ch < 2; ch++) {
+      const raw = new Float32Array(totalLen);
       const out = buffer.getChannelData(ch);
       let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
       let peak = 0;
-      for (let i = 0; i < len; i++) {
+      for (let i = 0; i < totalLen; i++) {
         const w = Math.random() * 2 - 1;
         b0 = 0.99886 * b0 + w * 0.0555179;
         b1 = 0.99332 * b1 + w * 0.0750759;
@@ -216,43 +325,50 @@ export class SolaceAudioEngine {
         b5 = -0.7616 * b5 - w * 0.0168980;
         const p = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362;
         b6 = w * 0.115926;
-        out[i] = p;
+        raw[i] = p;
         const a = Math.abs(p);
         if (a > peak) peak = a;
       }
-      const norm = peak > 0 ? 0.68 / peak : 0.1;
-      for (let i = 0; i < len; i++) out[i] *= norm;
-      const xf = Math.min(8000, Math.floor(len / 8));
+      const norm = peak > 0 ? 0.65 / peak : 0.1;
+      for (let i = 0; i < totalLen; i++) raw[i] *= norm;
       for (let i = 0; i < xf; i++) {
-        const t = i / xf;
-        out[len - xf + i] = out[len - xf + i] * (1 - t) + out[i] * t;
+        const theta = (i / xf) * Math.PI * 0.5;
+        out[i] = raw[len + i] * Math.cos(theta) + raw[i] * Math.sin(theta);
+      }
+      for (let i = xf; i < len; i++) {
+        out[i] = raw[i];
       }
     }
     return buffer;
   }
 
-  /** Warm -6 dB/octave brownian noise, seamless stereo loop. */
+  /** Warm -6 dB/octave brownian noise, overlap-discard equal-power seamless stereo buffer. */
   _createBrownBuffer(durationSec) {
     const sr = this.ctx.sampleRate;
     const len = Math.floor(sr * durationSec);
+    const xf = Math.min(sr * 2, Math.floor(len / 4));
+    const totalLen = len + xf;
     const buffer = this.ctx.createBuffer(2, len, sr);
     for (let ch = 0; ch < 2; ch++) {
+      const raw = new Float32Array(totalLen);
       const out = buffer.getChannelData(ch);
       let last = 0;
       let peak = 0;
-      for (let i = 0; i < len; i++) {
+      for (let i = 0; i < totalLen; i++) {
         const w = Math.random() * 2 - 1;
         last = (last + 0.022 * w) / 1.022;
-        out[i] = last * 3.2;
-        const a = Math.abs(out[i]);
+        raw[i] = last * 3.2;
+        const a = Math.abs(raw[i]);
         if (a > peak) peak = a;
       }
       const norm = peak > 0 ? 0.65 / peak : 0.1;
-      for (let i = 0; i < len; i++) out[i] *= norm;
-      const xf = Math.min(8000, Math.floor(len / 8));
+      for (let i = 0; i < totalLen; i++) raw[i] *= norm;
       for (let i = 0; i < xf; i++) {
-        const t = i / xf;
-        out[len - xf + i] = out[len - xf + i] * (1 - t) + out[i] * t;
+        const theta = (i / xf) * Math.PI * 0.5;
+        out[i] = raw[len + i] * Math.cos(theta) + raw[i] * Math.sin(theta);
+      }
+      for (let i = xf; i < len; i++) {
+        out[i] = raw[i];
       }
     }
     return buffer;
@@ -508,10 +624,8 @@ export class SolaceAudioEngine {
         });
       }, 16000);
 
-      // 3) Bus 2: 0.14 Hz -> 0.10 Hz asymmetric 4s:6s breathing-paced pink surf (Haas 1986; Magnon 2021)
-      const pinkSrc = this.ctx.createBufferSource();
-      pinkSrc.buffer = this.pinkBuffer;
-      pinkSrc.loop = true;
+      // 3) Bus 2: Infinite never-looping pink surf
+      const pinkSrc = this._createContinuousNoiseNode('pink', now);
       const breathLpf1 = this.ctx.createBiquadFilter();
       breathLpf1.type = 'lowpass';
       breathLpf1.frequency.value = 340;
@@ -527,7 +641,6 @@ export class SolaceAudioEngine {
       breathLpf1.connect(breathLpf2);
       breathLpf2.connect(breathGain);
       breathGain.connect(darknessLpf);
-      pinkSrc.start(now);
       created.push(pinkSrc, breathLpf1, breathLpf2, breathGain);
 
       // 4) Bus 3: Subtle -30 dB 250 Hz entrainment layer (Pratt 2010; Lee 2019 30:60 dB comfort ratio; Jirakittayakorn 2018)
@@ -780,13 +893,8 @@ export class SolaceAudioEngine {
       };
       this.onsetWaveRaf = requestAnimationFrame(tick);
     } else if (mode === 'breathing_ocean') {
-      const pinkSrc = this.ctx.createBufferSource();
-      pinkSrc.buffer = this.pinkBuffer;
-      pinkSrc.loop = true;
-
-      const brownSrc = this.ctx.createBufferSource();
-      brownSrc.buffer = this.brownBuffer;
-      brownSrc.loop = true;
+      const pinkSrc = this._createContinuousNoiseNode('pink', now);
+      const brownSrc = this._createContinuousNoiseNode('brown', now);
 
       const swellFilter = this.ctx.createBiquadFilter();
       swellFilter.type = 'lowpass';
@@ -806,8 +914,6 @@ export class SolaceAudioEngine {
       brownSrc.connect(underGain);
       underGain.connect(this.onsetGain);
 
-      pinkSrc.start(now);
-      brownSrc.start(now);
       this.onsetNodes = [pinkSrc, brownSrc, swellFilter, swellGain, underGain];
 
       let cycleElapsed = 0;
@@ -864,9 +970,7 @@ export class SolaceAudioEngine {
       }
       toneGain.connect(this.onsetGain);
 
-      const rainSrc = this.ctx.createBufferSource();
-      rainSrc.buffer = this.pinkBuffer;
-      rainSrc.loop = true;
+      const rainSrc = this._createContinuousNoiseNode('pink', now);
       const rainFilter = this.ctx.createBiquadFilter();
       rainFilter.type = 'lowpass';
       rainFilter.frequency.value = 1100;
@@ -878,30 +982,23 @@ export class SolaceAudioEngine {
 
       leftOsc.start(now);
       rightOsc.start(now);
-      rainSrc.start(now);
       nodes.push(rainSrc, rainFilter, rainGain);
       this.onsetNodes = nodes;
     } else if (mode === 'pink_masking') {
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.pinkBuffer;
-      src.loop = true;
+      const src = this._createContinuousNoiseNode('pink', now);
       const lpf = this.ctx.createBiquadFilter();
       lpf.type = 'lowpass';
       lpf.frequency.value = 1150;
       src.connect(lpf);
       lpf.connect(this.onsetGain);
-      src.start(now);
       this.onsetNodes = [src, lpf];
     } else if (mode === 'brown_masking') {
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.brownBuffer;
-      src.loop = true;
+      const src = this._createContinuousNoiseNode('brown', now);
       const lpf = this.ctx.createBiquadFilter();
       lpf.type = 'lowpass';
       lpf.frequency.value = 680;
       src.connect(lpf);
       lpf.connect(this.onsetGain);
-      src.start(now);
       this.onsetNodes = [src, lpf];
     }
 
@@ -938,6 +1035,9 @@ export class SolaceAudioEngine {
         }
         this._cleanupOnsetNodes(nodesToClean);
         this.onsetModeRunning = null;
+        if (!this.keepAliveNeededOvernight) {
+          this.stopKeepAlive();
+        }
       }
     }, Math.round(dur * 1000) + 250);
   }
@@ -980,30 +1080,25 @@ export class SolaceAudioEngine {
     }
   }
 
-  // ---- STAGE 2: SUB-THRESHOLD BOSE BLUETOOTH KEEP-ALIVE (<18 dB SPL) ----
-  async startKeepAlive() {
+  // ---- STAGE 2: INAUDIBLE SUB-SONIC BLUETOOTH KEEP-ALIVE (18 Hz @ -86 dBFS, ZERO STATIC) ----
+  async startKeepAlive(neededOvernight = false) {
     await this.ensureContext();
+    this.keepAliveNeededOvernight = !!neededOvernight;
+    if (!neededOvernight) return;
     if (this.keepAliveRunning) return;
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.pinkBuffer;
-    src.loop = true;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.value = 18.0;
+    osc.connect(this.keepAliveGain);
 
-    const lpf = this.ctx.createBiquadFilter();
-    lpf.type = 'lowpass';
-    lpf.frequency.value = 360;
-
-    src.connect(lpf);
-    lpf.connect(this.keepAliveGain);
-
-    const target = Math.pow(10, this._keepAliveDb(this.keepAliveLevel) / 20);
     const now = this.ctx.currentTime;
     this.keepAliveGain.gain.cancelScheduledValues(now);
     this.keepAliveGain.gain.setValueAtTime(0.00001, now);
-    this.keepAliveGain.gain.exponentialRampToValueAtTime(target, now + 0.5);
+    this.keepAliveGain.gain.exponentialRampToValueAtTime(0.00005, now + 0.5);
 
-    src.start(now);
-    this.keepAliveSource = src;
+    osc.start(now);
+    this.keepAliveSource = osc;
     this.keepAliveRunning = true;
     this._startSilentHtmlAudio();
   }
