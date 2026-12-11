@@ -140,8 +140,8 @@ export class SolaceAudioEngine {
       calmDip.gain.value = -3.0;
 
       const limiter = this.ctx.createDynamicsCompressor();
-      limiter.threshold.value = -6;
-      limiter.knee.value = 4;
+      limiter.threshold.value = -12;
+      limiter.knee.value = 6;
       limiter.ratio.value = 20;
       limiter.attack.value = 0.003;
       limiter.release.value = 0.25;
@@ -163,8 +163,8 @@ export class SolaceAudioEngine {
       this.keepAliveGain.gain.value = 0;
       this.keepAliveGain.connect(this.ctx.destination);
 
-      this.pinkBuffer = this._createPinkBuffer(6.0);
-      this.brownBuffer = this._createBrownBuffer(6.0);
+      this.pinkBuffer = this._createPinkBuffer(18.0);
+      this.brownBuffer = this._createBrownBuffer(18.0);
       this.darkHallIr = this._createDarkHallIrBuffer(4.6);
     }
 
@@ -222,7 +222,7 @@ export class SolaceAudioEngine {
       }
       const norm = peak > 0 ? 0.68 / peak : 0.1;
       for (let i = 0; i < len; i++) out[i] *= norm;
-      const xf = Math.min(4000, Math.floor(len / 8));
+      const xf = Math.min(8000, Math.floor(len / 8));
       for (let i = 0; i < xf; i++) {
         const t = i / xf;
         out[len - xf + i] = out[len - xf + i] * (1 - t) + out[i] * t;
@@ -249,7 +249,7 @@ export class SolaceAudioEngine {
       }
       const norm = peak > 0 ? 0.65 / peak : 0.1;
       for (let i = 0; i < len; i++) out[i] *= norm;
-      const xf = Math.min(4000, Math.floor(len / 8));
+      const xf = Math.min(8000, Math.floor(len / 8));
       for (let i = 0; i < xf; i++) {
         const t = i / xf;
         out[len - xf + i] = out[len - xf + i] * (1 - t) + out[i] * t;
@@ -336,26 +336,26 @@ export class SolaceAudioEngine {
       const isStudioMaster = mode === 'studio_hypnotic_master';
       const activeMode = mode;
 
-      // 1) Progressive darkness low-pass filter: 2200 Hz -> 450 Hz over 28 minutes
+      // 1) Progressive darkness low-pass filter: warm velvet 780 Hz -> 360 Hz over 28 minutes
       const darknessLpf = this.ctx.createBiquadFilter();
       darknessLpf.type = 'lowpass';
       darknessLpf.Q.value = 0.5;
-      darknessLpf.frequency.setValueAtTime(2200, now);
-      darknessLpf.frequency.exponentialRampToValueAtTime(1400, now + 600);
-      darknessLpf.frequency.exponentialRampToValueAtTime(850, now + 1200);
-      darknessLpf.frequency.exponentialRampToValueAtTime(450, now + 1680);
+      darknessLpf.frequency.setValueAtTime(780, now);
+      darknessLpf.frequency.exponentialRampToValueAtTime(620, now + 600);
+      darknessLpf.frequency.exponentialRampToValueAtTime(480, now + 1200);
+      darknessLpf.frequency.exponentialRampToValueAtTime(360, now + 1680);
       darknessLpf.connect(this.onsetGain);
 
       const created = [darknessLpf];
 
-      // Dark Concert-Hall Reverb Bus (used by Studio Master felt piano, cello sighs & velvet pads)
+      // Dark Concert-Hall Reverb Bus (subtle, zero resonance buildup)
       let hallConvolver = null;
       let hallWet = null;
       if (isStudioMaster && this.darkHallIr) {
         hallConvolver = this.ctx.createConvolver();
         hallConvolver.buffer = this.darkHallIr;
         hallWet = this.ctx.createGain();
-        hallWet.gain.value = 0.48;
+        hallWet.gain.value = 0.12;
         hallConvolver.connect(hallWet);
         hallWet.connect(darknessLpf);
         created.push(hallConvolver, hallWet);
@@ -385,7 +385,7 @@ export class SolaceAudioEngine {
         lfo.type = 'sine';
         lfo.frequency.value = 0.031 + idx * 0.017;
         const lfoGain = this.ctx.createGain();
-        lfoGain.gain.value = 0.055;
+        lfoGain.gain.value = 0.015;
         lfo.connect(lfoGain);
         lfoGain.connect(g.gain);
 
@@ -493,12 +493,7 @@ export class SolaceAudioEngine {
         }, Math.round(beatMs * beatsUntilNext));
       };
 
-      if (isStudioMaster) {
-        triggerCelloSigh(startChord[0]);
-        scheduleNextFeltPiano();
-      }
-
-      // Stochastic non-repeating chord glide every 16 seconds (3.5s soft cross-glide, zero sharp attacks!)
+      // Stochastic non-repeating chord glide every 16 seconds (steady warm pad, zero random cello/piano volume spikes)
       this.chordTimer = setInterval(() => {
         if (this.onsetModeRunning !== activeMode || !this.ctx) return;
         let nextIdx = chordIdx;
@@ -511,9 +506,6 @@ export class SolaceAudioEngine {
         voiceOscs.forEach((osc, i) => {
           osc.frequency.setTargetAtTime(chord[i], t, 2.2);
         });
-        if (isStudioMaster && Math.random() < 0.65) {
-          triggerCelloSigh(chord[0]);
-        }
       }, 16000);
 
       // 3) Bus 2: 0.14 Hz -> 0.10 Hz asymmetric 4s:6s breathing-paced pink surf (Haas 1986; Magnon 2021)
@@ -599,8 +591,8 @@ export class SolaceAudioEngine {
         this.currentBreathPhase = wave;
 
         const ct = this.ctx.currentTime;
-        breathLpf1.frequency.setTargetAtTime(280 + wave * 440, ct, 0.14);
-        breathGain.gain.setTargetAtTime(0.20 + wave * 0.16, ct, 0.14);
+        breathLpf1.frequency.setTargetAtTime(240 + wave * 80, ct, 0.25);
+        breathGain.gain.setTargetAtTime(0.24 + wave * 0.03, ct, 0.25);
         this.onsetWaveRaf = requestAnimationFrame(tick);
       };
       this.onsetWaveRaf = requestAnimationFrame(tick);
@@ -895,7 +887,7 @@ export class SolaceAudioEngine {
       src.loop = true;
       const lpf = this.ctx.createBiquadFilter();
       lpf.type = 'lowpass';
-      lpf.frequency.value = 1600;
+      lpf.frequency.value = 1150;
       src.connect(lpf);
       lpf.connect(this.onsetGain);
       src.start(now);
