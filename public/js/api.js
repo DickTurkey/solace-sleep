@@ -209,6 +209,7 @@ export class SolaceApi {
     this.cloudAvailable = false;
     this.localHubReachable = false;
     this.localHubStatus = null;
+    this.activeLocalHubUrl = null;
     this.lastSettingsUpdatedAt = null;
   }
 
@@ -406,26 +407,36 @@ export class SolaceApi {
 
   // ---- BEDROOM HUB (Direct Local LAN or Cloud Relay) ----
   async checkLocalHub(localHubUrl) {
-    if (!localHubUrl) return null;
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 1600);
-      const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/status`, { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (res.ok) {
-        const data = await res.json();
-        this.localHubReachable = true;
-        this.localHubStatus = data;
-        return data;
-      }
-    } catch {}
+    const raw = (localHubUrl || '').trim().replace(/\/$/, '');
+    const candidates = [];
+    if (raw) candidates.push(raw);
+    if (!candidates.includes('http://127.0.0.1:8765')) candidates.push('http://127.0.0.1:8765');
+    if (!candidates.includes('http://localhost:8765')) candidates.push('http://localhost:8765');
+
+    for (const base of candidates) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1400);
+        const res = await fetch(`${base}/status`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = await res.json();
+          this.localHubReachable = true;
+          this.localHubStatus = data;
+          this.activeLocalHubUrl = base;
+          return data;
+        }
+      } catch {}
+    }
     this.localHubReachable = false;
+    this.activeLocalHubUrl = null;
     return null;
   }
 
   async _pushSettingsToLocalHub(settings) {
-    if (!this.localHubReachable || !settings.localHubUrl) return;
-    await fetch(`${settings.localHubUrl.replace(/\/$/, '')}/settings`, {
+    const base = this.activeLocalHubUrl || (settings.localHubUrl || '').replace(/\/$/, '');
+    if (!this.localHubReachable || !base) return;
+    await fetch(`${base}/settings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ settings }),
@@ -433,9 +444,10 @@ export class SolaceApi {
   }
 
   async autoPairLocalHub(localHubUrl) {
-    if (!this.localHubReachable || !localHubUrl || !this.user?.hubToken) return false;
+    const base = this.activeLocalHubUrl || (localHubUrl || '').replace(/\/$/, '');
+    if (!this.localHubReachable || !base || !this.user?.hubToken) return false;
     try {
-      const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/pair`, {
+      const res = await fetch(`${base}/pair`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -471,16 +483,23 @@ export class SolaceApi {
   }
 
   async sendHubCommand(commandType, payload = {}, localHubUrl = '') {
-    if (this.localHubReachable && localHubUrl) {
+    if (!this.localHubReachable) {
+      await this.checkLocalHub(localHubUrl || 'http://127.0.0.1:8765');
+    }
+    const base = this.activeLocalHubUrl || (localHubUrl || '').replace(/\/$/, '');
+    if (this.localHubReachable && base) {
       try {
-        const res = await fetch(`${localHubUrl.replace(/\/$/, '')}/command`, {
+        const res = await fetch(`${base}/command`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ commandType, payload }),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) return { via: 'local', ...data };
-      } catch {}
+      } catch {
+        this.localHubReachable = false;
+        this.activeLocalHubUrl = null;
+      }
     }
 
     if (this.cloudAvailable && this.user) {
