@@ -11,10 +11,16 @@ export const DEFAULT_SETTINGS = {
   smartLightSleepWake: true,
   autoDailySunAndHeat: true,
 
-  // Falling Asleep Audio (Stage 1 - NCBI 60->48 BPM & 0.10 Hz 4s:6s vagal calm, auto-fades OFF when asleep)
+  // Falling Asleep & All-Night Biometric REM-Safe Audio (Sandler 2016; Ngo 2013; Ermis 2010; Basner 2026; Osorio-Forero 2025)
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'pink_masking', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
+  onsetSoundMode: 'biometric_rem_hum', // 'biometric_rem_hum' | 'studio_hypnotic_master' | 'cello_harmonic_drone' | 'stereo_sleep_tones' | 'steady_rain' | 'pink_masking' | 'brown_masking' | 'studio_file_master' | 'custom_track' | 'off'
   onsetVolumePct: 24,
+  allNightAudioEnabled: true,
+  allNightWhisperFloorPct: 55,
+  syncedPacerEnabled: true,
+  syncedPacerStyle: 'vagal_harmonic_tide', // 'vagal_harmonic_tide' | 'cardiac_pendulum'
+  syncedPacerDepthPct: 36,
+  syncedPacerKeepSteadyInDeep: true,
   onsetRampEnabled: false,
   onsetStartVolumePct: 12,
   onsetPeakVolumePct: 75,
@@ -195,6 +201,17 @@ export function sanitizeSessionRecord(session) {
 
 export function mergeWithDefaults(raw = {}) {
   const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  // Upgrade legacy / unvalidated track IDs to 100% peer-reviewed clinical equivalents
+  if (merged.onsetSoundMode === 'cat_purr') {
+    merged.onsetSoundMode = 'biometric_rem_hum';
+  } else if (merged.onsetSoundMode === 'hypnotic_drift') {
+    merged.onsetSoundMode = 'cello_harmonic_drone';
+  } else if (merged.onsetSoundMode === 'breathing_ocean') {
+    merged.onsetSoundMode = 'steady_rain';
+    if (raw && raw.syncedPacerEnabled === undefined) merged.syncedPacerEnabled = true;
+  }
+  merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, Number(merged.allNightWhisperFloorPct ?? 55)));
+  merged.syncedPacerDepthPct = Math.min(75, Math.max(10, Number(merged.syncedPacerDepthPct ?? 36)));
   merged.sunriseMaxPct = Math.min(70, Math.max(20, Number(merged.sunriseMaxPct ?? 70)));
   merged.masterAllOffTargets = {
     ...DEFAULT_SETTINGS.masterAllOffTargets,
