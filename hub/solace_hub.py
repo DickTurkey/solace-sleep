@@ -965,6 +965,109 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
                 return {"ok": False, "message": str(exc)}
         return {"ok": True, "action": action}
 
+    def set_windows_quiet_mode_sync(self, quiet: bool) -> Dict[str, Any]:
+        """Blocks ALL Windows notification sounds & System Sounds dings in Windows Volume Mixer while leaving Edge/Solace sleep audio untouched."""
+        if not sys.platform.startswith("win"):
+            return {"ok": True, "quiet": quiet, "platform": sys.platform}
+        flag = "$true" if quiet else "$false"
+        reg_val = "0" if quiet else "1"
+        ps_script = rf"""
+try {{
+    $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"
+    if (-not (Test-Path $regPath)) {{ New-Item -Path $regPath -Force | Out-Null }}
+    Set-ItemProperty -Path $regPath -Name "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND" -Type DWord -Value {reg_val} -Force -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path $regPath -Name "NOC_GLOBAL_SETTING_TOASTS_ENABLED" -Type DWord -Value {reg_val} -Force -ErrorAction SilentlyContinue
+    $duckPath = "HKCU:\Software\Microsoft\Multimedia\Audio"
+    if (-not (Test-Path $duckPath)) {{ New-Item -Path $duckPath -Force | Out-Null }}
+    Set-ItemProperty -Path $duckPath -Name "UserDuckingPreference" -Type DWord -Value 3 -Force -ErrorAction SilentlyContinue
+}} catch {{}}
+
+$cs = @"
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+[Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISimpleAudioVolume {{
+    int SetMasterVolume(float fLevel, ref Guid EventContext);
+    int GetMasterVolume(out float pfLevel);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+}}
+[Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionControl2 {{
+    int NotImpl0(); int NotImpl1(); int NotImpl2(); int NotImpl3(); int NotImpl4();
+    int NotImpl5(); int NotImpl6(); int NotImpl7(); int NotImpl8();
+    int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+    int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+    int GetProcessId(out uint pRetVal);
+    int IsSystemSoundsSession();
+    int SetDuckingPreference([MarshalAs(UnmanagedType.Bool)] bool optOut);
+}}
+[Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionEnumerator {{
+    int GetCount(out int SessionCount);
+    int GetSession(int SessionCount, [MarshalAs(UnmanagedType.IUnknown)] out object Session);
+}}
+[Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionManager2 {{
+    int NotImpl1(); int NotImpl2();
+    int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
+}}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceS {{ int Activate(ref Guid id, int clsCtx, IntPtr p, out IAudioSessionManager2 mgr); }}
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumeratorS {{ int NotImpl1(); int GetDefaultAudioEndpoint(int flow, int role, out IMMDeviceS dev); }}
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDevEnumS {{}}
+
+public class WinQuietCtrl {{
+    public static int Apply(bool muteOthers) {{
+        int changed = 0;
+        var en = (IMMDeviceEnumeratorS)(new MMDevEnumS());
+        IMMDeviceS dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
+        Guid iid = typeof(IAudioSessionManager2).GUID;
+        IAudioSessionManager2 mgr; dev.Activate(ref iid, 23, IntPtr.Zero, out mgr);
+        IAudioSessionEnumerator se; mgr.GetSessionEnumerator(out se);
+        int count; se.GetCount(out count);
+        Guid empty = Guid.Empty;
+        for (int i = 0; i < count; i++) {{
+            object obj; se.GetSession(i, out obj);
+            var ctl2 = obj as IAudioSessionControl2;
+            var vol = obj as ISimpleAudioVolume;
+            if (ctl2 == null || vol == null) continue;
+            bool isSys = (ctl2.IsSystemSoundsSession() == 0);
+            uint pid = 0; ctl2.GetProcessId(out pid);
+            string pname = "";
+            if (pid > 0) {{
+                try {{ pname = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }} catch {{}}
+            }}
+            bool isBrowser = (pname == "msedge" || pname == "chrome" || pname == "solacesleep");
+            if (isSys || (!isBrowser && pname != "")) {{
+                if (isSys) {{
+                    vol.SetMasterVolume(muteOthers ? 0.0f : 0.25f, ref empty);
+                }}
+                vol.SetMute(muteOthers, ref empty);
+                changed++;
+            }}
+        }}
+        return changed;
+    }}
+}}
+"@
+Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction SilentlyContinue
+$n = [WinQuietCtrl]::Apply({flag})
+Write-Output ("QUIET_SESSIONS=" + $n)
+"""
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+                capture_output=True, text=True, timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return {"ok": True, "quiet": quiet, "output": (proc.stdout or "").strip()}
+        except Exception as exc:
+            return {"ok": False, "quiet": quiet, "message": str(exc)}
+
 
 # =============================================================================
 # 2F. 24/7 PC CENTRAL HUB CLOCK SCHEDULER (INCLUDING 7:20 AM MASTER ALL-OFF!)
@@ -1320,6 +1423,8 @@ class SolaceBedroomHub:
         self._ui_event_seq: int = 0
         self.last_ui_event: Optional[Dict[str, Any]] = None
         self._cloud_sync_task: Optional[asyncio.Task] = None
+        self.ac_led_silenced: bool = False
+        self.windows_quiet_active: bool = False
 
     def _load_cached_settings(self) -> Dict[str, Any]:
         if SETTINGS_CACHE_FILE.exists():
@@ -1400,6 +1505,8 @@ class SolaceBedroomHub:
             "nextScheduledSummary": self.scheduler.get_next_summary(self.settings),
             "settingsUpdatedAt": self.settings_updated_at,
             "lastUiEvent": self.last_ui_event,
+            "acLedSilenced": self.ac_led_silenced,
+            "windowsQuietActive": self.windows_quiet_active,
         }
         if include_live_hr:
             st["hr"] = self.armband.hr
@@ -1479,21 +1586,43 @@ class SolaceBedroomHub:
             return res
 
         if command_type == "send_ir":
-            return await loop.run_in_executor(None, self.puck.send_slot_sync, payload.get("slotKey", ""))
+            slot_key = payload.get("slotKey", "")
+            res = await loop.run_in_executor(None, self.puck.send_slot_sync, slot_key)
+            if res.get("ok") and slot_key == "ac_display_off":
+                self.ac_led_silenced = not self.ac_led_silenced
+            elif res.get("ok") and slot_key == "ac_off":
+                self.ac_led_silenced = False
+            return res
 
-        # --- Compound Overnight Room Actions (Wall AC, Fireplace Heat, Water Bed Pad) ---
+        # --- Compound Overnight Room Actions (Wall AC with LED Silent-First Guard, Fireplace Heat, Water Bed Pad) ---
+        if command_type == "ac_quiet_arm":
+            if not self.ac_led_silenced and "ac_display_off" in self.puck.codes:
+                res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
+                if res.get("ok"):
+                    self.ac_led_silenced = True
+                return res
+            return {"ok": True, "alreadySilenced": True}
+
         if command_type in ("ac_sleep_cool", "ac_winter_hold"):
-            r1 = await loop.run_in_executor(None, self.puck.send_slot_sync, command_type)
-            if payload.get("displayOff"):
-                await asyncio.sleep(1.2)
-                await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
-            return r1
+            if payload.get("displayOff", True) and not self.ac_led_silenced and "ac_display_off" in self.puck.codes:
+                r_led = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
+                if r_led.get("ok"):
+                    self.ac_led_silenced = True
+                await asyncio.sleep(0.85)
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, command_type)
 
         if command_type == "ac_step_up":
+            if payload.get("displayOff", True) and not self.ac_led_silenced and "ac_display_off" in self.puck.codes:
+                r_led = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
+                if r_led.get("ok"):
+                    self.ac_led_silenced = True
+                await asyncio.sleep(0.85)
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_step_up")
 
         if command_type == "ac_off":
-            return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+            self.ac_led_silenced = False
+            return res
 
         if command_type == "preheat_start":
             source = payload.get("source", "fireplace_only")
@@ -1634,6 +1763,14 @@ class SolaceBedroomHub:
                 self.pandora.active = False
             return await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, act)
 
+        if command_type == "windows_quiet_on":
+            self.windows_quiet_active = True
+            return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, True)
+
+        if command_type == "windows_quiet_off":
+            self.windows_quiet_active = False
+            return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
+
         # --- Remote PC Sleep Session & Sleep Audio Forwarding (Mobile -> Bedside PC Browser!) ---
         if command_type in ("pc_start_sleep", "pc_stop_sleep", "pc_stop_audio", "pc_preview_audio"):
             self._emit_pc_ui_event(command_type, payload)
@@ -1659,6 +1796,7 @@ class SolaceBedroomHub:
                 done.append("heat")
             if t["ac"]:
                 await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+                self.ac_led_silenced = False
                 await asyncio.sleep(0.4)
                 done.append("ac")
             if t["downstairs"]:
@@ -1685,8 +1823,10 @@ class SolaceBedroomHub:
                 done.append("tv")
             if t["music"]:
                 self.pandora.active = False
+                self.windows_quiet_active = False
                 self._emit_pc_ui_event("pc_stop_sleep", {"reason": "Master All-Off"})
                 await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "stop")
+                await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
                 done.append("music")
             return {"ok": True, "turnedOff": done, "message": f"Master All-Off completed ({len(done)} systems shut off)."}
 
@@ -1835,6 +1975,17 @@ class SolaceBedroomHub:
         app.router.add_get("/ir-codes", handle_ir_codes)
         return app
 
+    async def windows_quiet_watchdog_loop(self):
+        """Continuously keeps newly-spawned Windows background apps & System Sounds muted at 0 dB overnight."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(20.0)
+            if self.windows_quiet_active and sys.platform.startswith("win"):
+                try:
+                    await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, True)
+                except Exception:
+                    pass
+
     async def start(self):
         loop = asyncio.get_running_loop()
         print("==================================================")
@@ -1855,6 +2006,7 @@ class SolaceBedroomHub:
         asyncio.create_task(self.armband.run_forever())
         self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
         asyncio.create_task(self.scheduler.run_forever())
+        asyncio.create_task(self.windows_quiet_watchdog_loop())
 
         runner = web.AppRunner(self.build_http_app())
         await runner.setup()
