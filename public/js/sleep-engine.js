@@ -85,7 +85,8 @@ export class OvernightSleepEngine {
     this.onsetAudioFaded = false;
     this.onsetRampManualOverride = false;
     this.onsetDbCeilingHold = false;
-    this.currentOnsetVolPct = 12;
+    this.currentOnsetVolPct = 24;
+    this.onsetStartCeilingPct = 24;
     this.scheduleStartPos = null;
     this.calmForAsleepSec = 0;
     this.deepStableSec = 0;
@@ -221,9 +222,12 @@ export class OvernightSleepEngine {
     }, 15000);
   }
 
-  setManualOnsetVolumeOverride() {
-    this.onsetRampManualOverride = true;
-    this.cancelOnsetRampTimer();
+  setManualOnsetVolumeOverride(newPct = null) {
+    if (typeof newPct === 'number' && !Number.isNaN(newPct)) {
+      const clamped = Math.max(4, Math.min(100, Math.round(newPct)));
+      this.onsetStartCeilingPct = clamped;
+      this.currentOnsetVolPct = clamped;
+    }
   }
 
   setDbCeilingHold(held) {
@@ -322,40 +326,30 @@ export class OvernightSleepEngine {
 
   _startOnsetVolumeRamp() {
     this.cancelOnsetRampTimer();
-    if (this.simulatedMode || this.settings?.onsetRampEnabled === false) return;
+    if (this.simulatedMode) return;
     if (!this.settings?.onsetSoundMode || this.settings.onsetSoundMode === 'off') return;
 
     this.onsetRampTimer = setInterval(() => {
-      if (!this.running || this.asleepConfirmed || this.onsetRampManualOverride) {
+      if (!this.running || this.asleepConfirmed) {
         this.cancelOnsetRampTimer();
         return;
       }
-      const posNow = this.scheduleStartPos;
-      if (!posNow) return;
-      const startVol = posNow.startVol ?? 12;
-      const peakVol = posNow.peakVol ?? 75;
-      let targetPct = peakVol;
+      const ceilVol = Math.max(4, Math.min(100, Number(this.onsetStartCeilingPct ?? this.settings.onsetVolumePct ?? 24)));
+      const floorVol = Math.max(4, Math.round(ceilVol * 0.22));
+      const elapsedMin = Math.max(0, (Date.now() - this.startedAtMs) / 60000);
+      const armbandCloseness = Math.min(1, Math.max(this.deepDropCalmSec / 540, this.calmForAsleepSec / 1080));
+      const timeCloseness = Math.min(0.65, (elapsedMin / 35) * 0.65);
+      const closeness = Math.min(1, Math.max(armbandCloseness, timeCloseness));
 
-      if (posNow.stage === 'winddown') {
-        const live = this.computeSchedulePosition(this.settings);
-        const prog = live.stage === 'winddown' ? live.progress : 1;
-        targetPct = Math.round(startVol + Math.min(1, Math.max(0, prog)) * (peakVol - startVol));
-      } else {
-        const rampMin = posNow.stage === 'post_bedtime' ? 15 : 25;
-        const frac = Math.min(1, Math.max(0, (Date.now() - this.startedAtMs) / (rampMin * 60000)));
-        const initV = posNow.initialVolPct ?? 15;
-        targetPct = Math.round(initV + frac * (peakVol - initV));
-      }
+      let targetPct = Math.round(ceilVol - closeness * (ceilVol - floorVol));
+      // Strictly downward-only guard: volume can NEVER increase above current or starting level
+      targetPct = Math.min(this.currentOnsetVolPct ?? ceilVol, Math.max(floorVol, targetPct));
 
-      targetPct = Math.max(5, Math.min(peakVol, targetPct));
-      if (this.onsetDbCeilingHold && targetPct > (this.currentOnsetVolPct ?? targetPct)) {
-        return;
-      }
-      if (targetPct !== this.currentOnsetVolPct) {
+      if (targetPct < (this.currentOnsetVolPct ?? ceilVol)) {
         this.currentOnsetVolPct = targetPct;
         this._roomAction('onset_volume_set', { volumePct: targetPct, auto: true });
       }
-    }, 5000);
+    }, 10000);
   }
 
   updateSettings(settings) {
@@ -393,7 +387,9 @@ export class OvernightSleepEngine {
         }
       : this.computeSchedulePosition(this.settings);
     this.scheduleStartPos = pos;
-    this.currentOnsetVolPct = pos.initialVolPct;
+    const chosenStartVol = Math.max(4, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
+    this.onsetStartCeilingPct = chosenStartVol;
+    this.currentOnsetVolPct = chosenStartVol;
 
     if (!this.simulatedMode && pos.stage === 'sunrise') {
       this.didSunsetStart = true;
@@ -428,18 +424,18 @@ export class OvernightSleepEngine {
       return;
     }
 
-    let startMsg = 'Goodnight. Starting zero-blue evening wind-down and heart-calming bedtime audio.';
+    let startMsg = 'Goodnight. Starting zero-blue evening wind-down and calm bedtime sleep sound.';
     if (!this.simulatedMode && pos.stage === 'winddown') {
-      startMsg = `Jumped to ${this._formatClock(Math.round(pos.nowMin))} in your sleep schedule (${Math.round(pos.progress * 100)}% through evening wind-down, ${pos.minsUntilBed} min to bedtime). Calming music ramping smoothly from ${pos.initialVolPct}% toward ${pos.peakVol}% until your armband confirms sleep.`;
+      startMsg = `Jumped to ${this._formatClock(Math.round(pos.nowMin))} in your sleep schedule (${Math.round(pos.progress * 100)}% through evening wind-down, ${pos.minsUntilBed} min to bedtime). Sleep sound starting at ${chosenStartVol}% and slowly getting quieter as you drift closer to sleep.`;
     } else if (!this.simulatedMode && pos.stage === 'post_bedtime') {
-      startMsg = `Jumped to post-bedtime (${this._formatClock(Math.round(pos.nowMin))}): bedside light set directly to 1% zero-blue sleep red, calming music swelling softly from ${pos.initialVolPct}% to ${pos.peakVol}% until your armband confirms sleep.`;
+      startMsg = `Jumped to post-bedtime (${this._formatClock(Math.round(pos.nowMin))}): bedside light set directly to 1% zero-blue sleep red, sleep sound starting at ${chosenStartVol}% and slowly getting quieter until sleep is confirmed.`;
     } else if (!this.simulatedMode) {
-      startMsg = `Starting at beginning of your sleep schedule: light dimming naturally and calming music rising softly from ${pos.initialVolPct}% toward ${pos.peakVol}% until your armband confirms sleep.`;
+      startMsg = `Starting your sleep schedule: sleep sound starting at ${chosenStartVol}% and slowly getting quieter as you drift closer to sleep.`;
     }
 
     this._setPhase(PHASES.FALLING_ASLEEP, startMsg);
-    if (!this.simulatedMode && this.settings.onsetRampEnabled !== false && this.settings.onsetSoundMode !== 'off') {
-      this._roomAction('onset_volume_set', { volumePct: pos.initialVolPct, auto: true });
+    if (!this.simulatedMode && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+      this._roomAction('onset_volume_set', { volumePct: chosenStartVol, auto: true });
       this._startOnsetVolumeRamp();
     }
     this._startWakeClockWatcher();
