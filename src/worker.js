@@ -264,11 +264,11 @@ function renderPrivateGateHtml(ownerExists) {
     <h1>${ownerExists ? 'Private Access' : 'Initialize Private Owner Access'}</h1>
     <p>${ownerExists ? 'Sign in with your username and PIN.' : 'Create your single-owner login once. Public access and search indexing are permanently disabled.'}</p>
     <form id="f">
-      ${ownerExists ? '' : '<label for="n">Owner Name</label><input id="n" type="text" placeholder="Devin" autocomplete="name" />'}
+      ${ownerExists ? '' : '<label for="n">Owner Name</label><input id="n" type="text" placeholder="Name" autocomplete="name" />'}
       <label for="e">${ownerExists ? 'Username' : 'Username or Email'}</label>
-      <input id="e" type="text" placeholder="Devin" autocomplete="username" autocapitalize="none" required />
+      <input id="e" type="text" placeholder="Username" autocomplete="username" autocapitalize="none" required />
       <label for="p">PIN</label>
-      <input id="p" type="password" inputmode="numeric" placeholder="••••••" autocomplete="current-password" required />
+      <input id="p" type="password" inputmode="numeric" placeholder="PIN" autocomplete="current-password" required />
       <div class="err" id="err"></div>
       <button type="submit" id="b">${ownerExists ? 'Unlock' : 'Lock to My Account'}</button>
     </form>
@@ -795,6 +795,8 @@ export default {
         const distFiles = [
           { file: 'Install_Windows.bat', crlf: true, executable: false },
           { file: 'Start_Solace_Hub.bat', crlf: true, executable: false },
+          { file: 'Start_Solace_Background.vbs', crlf: true, executable: false },
+          { file: 'Stop_Solace_Hub.vbs', crlf: true, executable: false },
           { file: 'Start_Solace_Hub.command', crlf: false, executable: true },
           { file: 'requirements.txt', crlf: false, executable: false },
           { file: 'solace_hub.py', crlf: false, executable: true },
