@@ -1077,7 +1077,8 @@ export class SolaceAudioEngine {
       this.overnightLpfNodes = [lpf1, lpf2];
     }
 
-    this._startSilentHtmlAudio();
+    // Do NOT launch an 8kHz mono <audio> element during active Web Audio playback,
+    // so Bose Bluetooth speaker physical +/- volume buttons keep full native control on Windows 11.
   }
 
   /** Drives live biometric adaptation on the All-Night Biometric Slow Hum & overnight horizon. */
@@ -1443,7 +1444,8 @@ export class SolaceAudioEngine {
     osc.start(now);
     this.keepAliveSource = osc;
     this.keepAliveRunning = true;
-    this._startSilentHtmlAudio();
+    // Do NOT launch an 8kHz mono <audio> element during active Web Audio playback,
+    // so Bose Bluetooth speaker physical +/- volume buttons keep full native control on Windows 11.
   }
 
   stopKeepAlive() {
@@ -2125,7 +2127,8 @@ export class SolaceAudioEngine {
       this.catHarpTimer = setTimeout(chirpNext, 600);
     }
 
-    this._startSilentHtmlAudio();
+    // Do NOT launch an 8kHz mono <audio> element during active Web Audio playback,
+    // so Bose Bluetooth speaker physical +/- volume buttons keep full native control on Windows 11.
   }
 
   setCatSpaVolume(pct) {
