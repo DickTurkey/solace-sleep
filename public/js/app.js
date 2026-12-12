@@ -2781,15 +2781,15 @@ class SolaceApp {
       {
         time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
         name: 'Slow Dawn & Warm Room',
-        note: `${s.sunriseDurationMin}m dawn to ${Math.min(100, s.sunriseMaxPct || 70)}% max + ${s.heatLeadTimeMin}m pre-heat`,
+        note: `${s.sunriseDurationMin}m purple-orange dawn to ${Math.min(100, s.sunriseMaxPct || 85)}% 5000K + ${s.heatLeadTimeMin}m pre-heat`,
         active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
         time: `${this._fmtHM(wakeMin)} (+${pandoraDelay}m)`,
-        name: '70% Max Sun, TV Reset & Pandora',
+        name: `${Math.min(100, s.sunriseMaxPct || 85)}% Morning Sun, TV Reset & Pandora`,
         note: s.pandoraEnabled
-          ? `Full daylight, TV Normal reset, Pandora +${pandoraDelay}m after wake`
-          : 'Full 6500K daylight + TV Normal reset',
+          ? `5000K morning sun, TV Brighter reset, Pandora +${pandoraDelay}m after wake`
+          : '5000K natural morning sun + TV Brighter reset',
         active: false,
       },
     ];
