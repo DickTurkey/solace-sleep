@@ -16,7 +16,28 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261212d" />
+  <script>
+    (function () {
+      var VER = '20261212d';
+      try {
+        if (localStorage.getItem('solace_live_ver') !== VER) {
+          localStorage.setItem('solace_live_ver', VER);
+          if ('caches' in window) {
+            caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); });
+          }
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function (rs) {
+              rs.forEach(function (r) { r.unregister(); });
+            });
+          }
+          if (location.search.indexOf('v=' + VER) === -1) {
+            location.replace(location.pathname + '?v=' + VER);
+          }
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <div class="app-shell">
@@ -309,14 +330,9 @@
                   <input type="time" id="inpWakeEnd" value="06:35" />
                 </label>
                 <div class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Weekend Extra Sleep</span>
+                  <span style="font-size:0.72rem;color:var(--text-soft);">Weekend Wake (Sat/Sun)</span>
                   <div style="display:flex;align-items:center;gap:6px;">
-                    <select id="selWeekendExtraHours" style="padding:6px 8px;border-radius:10px;">
-                      <option value="1">+1 hr (Sat/Sun)</option>
-                      <option value="2">+2 hrs (Sat/Sun)</option>
-                      <option value="3" selected>+3 hrs (Sat/Sun)</option>
-                      <option value="4">+4 hrs (Sat/Sun)</option>
-                    </select>
+                    <input type="time" id="inpWeekendWake" value="10:30" />
                     <label class="switch"><input type="checkbox" id="chkWeekendSleepIn" checked /><span class="switch-track"></span></label>
                   </div>
                 </div>
@@ -1989,6 +2005,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261212a"></script>
+  <script type="module" src="/js/app.js?v=20261212d"></script>
 </body>
 </html>
