@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212a';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212a';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212a';
-import { BleArmbandManager } from './ble-armband.js?v=20261212a';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212a';
-import { OvernightSimulator } from './simulator.js?v=20261212a';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212a';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212d';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212d';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212d';
+import { BleArmbandManager } from './ble-armband.js?v=20261212d';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212d';
+import { OvernightSimulator } from './simulator.js?v=20261212d';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212d';
 
-const LATEST_HUB_BUILD = 2026121201;
+const LATEST_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -302,7 +302,7 @@ class SolaceApp {
         }
         if ('serviceWorker' in navigator) {
           const regs = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(regs.map((r) => r.update().catch(() => {})));
+          await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
         }
       } catch {}
       location.href = `${location.origin}${location.pathname}?r=${Date.now()}`;
@@ -345,14 +345,21 @@ class SolaceApp {
       this._renderPreHeatBanner();
       this._renderMasterAllOffBanner();
     });
-    $('selWeekendExtraHours').addEventListener('change', (e) => {
-      this.settings.weekendExtraHours = Math.min(6, Math.max(1, Number(e.target.value) || 3));
-      this.sleepEngine.updateSettings(this.settings);
-      this._renderNightTimeline();
-      this._renderPreHeatBanner();
-      this._renderMasterAllOffBanner();
-      this._scheduleSave();
-    });
+    if ($('inpWeekendWake')) {
+      $('inpWeekendWake').addEventListener('change', (e) => {
+        const val = e.target.value || '10:30';
+        this.settings.weekendWakeStart = val;
+        const baseWake = this._parseHM(this.settings.wakeWindowStart, '06:20');
+        const wkndWake = this._parseHM(val, '10:30');
+        const diffMin = ((wkndWake - baseWake) % 1440 + 1440) % 1440;
+        this.settings.weekendExtraHours = Number((diffMin / 60).toFixed(4));
+        this.sleepEngine.updateSettings(this.settings);
+        this._renderNightTimeline();
+        this._renderPreHeatBanner();
+        this._renderMasterAllOffBanner();
+        this._scheduleSave();
+      });
+    }
 
     // Smart Self-Learning Sleep Optimizer controls
     this._bindSwitch('chkAutoAdaptEnabled', 'autoAdaptEnabled', () => this._renderAdaptiveCoachUI());
@@ -522,8 +529,9 @@ class SolaceApp {
         this.dbMonitor.start(false);
       }
       this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
-      this._requestWakeLock();
-      this._toast('Sleep Sanctuary active. Goodnight.');
+      this._releaseWakeLock();
+      this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
+      this._toast('Sleep Sanctuary active. Screen turning pitch-black shortly. Goodnight.');
     }
   }
 
@@ -1431,7 +1439,7 @@ class SolaceApp {
     const effMin = baseMin >= 180 && baseMin < 720 ? (baseMin + shiftMin) % 1440 : baseMin;
     const tStr = this._fmtHM(effMin);
     const wkdStr = this._fmtHM(baseMin);
-    const wkndTag = shiftMin > 0 ? ` (Weekend +${this.settings.weekendExtraHours ?? 3}h sleep-in; ${wkdStr} Mon - Fri)` : '';
+    const wkndTag = shiftMin > 0 ? ` (Weekend ${this._fmtHM(this._parseHM(this.settings.weekendWakeStart || '10:30', '10:30'))} wake; ${wkdStr} Mon - Fri)` : '';
     const daysLabel =
       this.settings.masterAllOffDays === 'weekdays'
         ? 'Weekdays (Mon - Fri)'
@@ -2470,7 +2478,9 @@ class SolaceApp {
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
     $('chkWeekendSleepIn').checked = s.weekendSleepInEnabled !== false;
-    $('selWeekendExtraHours').value = String(Math.round(Number(s.weekendExtraHours ?? 3)));
+    if ($('inpWeekendWake')) {
+      $('inpWeekendWake').value = s.weekendWakeStart || '10:30';
+    }
     $('chkAllNightAudio').checked = s.allNightAudioEnabled !== false;
     $('chkSyncedPacer').checked = s.syncedPacerEnabled !== false;
     $('chkPacerKeepDeep').checked = s.syncedPacerKeepSteadyInDeep !== false;
@@ -2572,7 +2582,7 @@ class SolaceApp {
         : s.heatSource === 'ac_heat_only'
           ? '<strong>Wall AC Heat</strong>'
           : '<strong>Fireplace Heat</strong> (flames stay on)';
-    const wkndTag = shiftMin > 0 ? ` (Weekend +${s.weekendExtraHours ?? 3}h sleep-in active)` : '';
+    const wkndTag = shiftMin > 0 ? ' (Weekend Sleep-In active)' : '';
     banner.innerHTML = `Upcoming wake time is <strong>${this._fmtHM(wakeStart)}</strong>${wkndTag}: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
     this._updateQuickLabels();
   }
@@ -2591,12 +2601,11 @@ class SolaceApp {
     const pandoraDelay = Number(s.pandoraDelayAfterWakeMin ?? 5);
 
     if ($('weekendModeNote')) {
-      const extraHrs = Number(s.weekendExtraHours ?? 3);
       if (shiftMin > 0) {
-        $('weekendModeNote').innerHTML = `<strong>Weekend Sleep-In Active for Tomorrow Morning (+${extraHrs} hrs):</strong> Bedtime stays the same (${this._fmtHM(bedMin)}), while morning heat (<strong>${this._fmtHM(heatMin)}</strong>), sunrise (<strong>${this._fmtHM(sunriseStartMin)}</strong>), wake-up (<strong>${this._fmtHM(wakeMin)}</strong>), and Master All-Off (<strong>${this._fmtHM(allOffMin)}</strong>) all automatically run ${extraHrs} hours later.`;
+        $('weekendModeNote').innerHTML = `<strong>Weekend Wake Active for This Morning (${this._fmtHM(wakeMin)}):</strong> Bedtime stays ${this._fmtHM(bedMin)}, while morning fireplace heat (<strong>${this._fmtHM(heatMin)}</strong>), gentle sunrise &amp; birds (<strong>${this._fmtHM(sunriseStartMin)}</strong>), wake-up (<strong>${this._fmtHM(wakeMin)}</strong>), and Master All-Off (<strong>${this._fmtHM(allOffMin)}</strong>) automatically follow your ${this._fmtHM(wakeMin)} weekend wake time.`;
       } else if (s.weekendSleepInEnabled !== false) {
-        const wkndWake = (baseWakeMin + Math.round(extraHrs * 60)) % 1440;
-        $('weekendModeNote').innerHTML = `<strong>Weekday Morning Active:</strong> Wake-up is <strong>${this._fmtHM(baseWakeMin)}</strong> with Master All-Off at <strong>${this._fmtHM(baseAllOff)}</strong>. On Friday &amp; Saturday nights, Saturday &amp; Sunday mornings automatically shift +${extraHrs} hrs to <strong>${this._fmtHM(wkndWake)}</strong>.`;
+        const wkndWake = this._parseHM(s.weekendWakeStart || '10:30', '10:30');
+        $('weekendModeNote').innerHTML = `<strong>Weekday Morning Active:</strong> Wake-up is <strong>${this._fmtHM(baseWakeMin)}</strong> with Master All-Off at <strong>${this._fmtHM(baseAllOff)}</strong>. On Saturday &amp; Sunday mornings, wake-up automatically shifts to <strong>${this._fmtHM(wkndWake)}</strong>.`;
       } else {
         $('weekendModeNote').innerHTML = `Weekend Sleep-In is paused: waking at <strong>${this._fmtHM(baseWakeMin)}</strong> every day.`;
       }
@@ -2719,10 +2728,15 @@ class SolaceApp {
   _enterOledMode() {
     this._updateGreetingAndClock();
     $('oledOverlay').classList.add('active');
-    this._requestWakeLock();
+    this._releaseWakeLock();
+    this.api.sendHubCommand('turn_screen_off', { delaySec: 2 }, this.settings.localHubUrl).catch(() => {});
   }
 
   async _requestWakeLock() {
+    // Only hold screen wake-lock on mobile phones where OS suspends tabs;
+    // NEVER hold display wake-lock on Windows/Mac bedside PCs so the monitor turns pitch-black!
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+    if (!isMobile) return;
     try {
       if ('wakeLock' in navigator && !this.wakeLock) {
         this.wakeLock = await navigator.wakeLock.request('screen');
