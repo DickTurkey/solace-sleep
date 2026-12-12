@@ -497,7 +497,7 @@ export class SolaceAudioEngine {
       const lpf1 = this.ctx.createBiquadFilter();
       lpf1.type = 'lowpass';
       lpf1.frequency.setValueAtTime(315, now);
-      lpf2.Q.value = 0.707;
+      lpf1.Q.value = 0.707;
 
       const lpf2 = this.ctx.createBiquadFilter();
       lpf2.type = 'lowpass';
@@ -1871,8 +1871,296 @@ export class SolaceAudioEngine {
     this.stopSyncedPacer(0.3);
     this.stopDawnChorus(0.3);
     this.stopCalmRescue(0.3);
+    this.stopCatSpaAudio(0.3);
     this.emergencySilenceBursts();
     this.stopKeepAlive();
+  }
+
+  // ---- VIP CAT SPA AUDIO ENGINE (Snowdon, Teie & Savage 2015; Hampton et al. 2020 JFMS RCT) ----
+  // Species-specific feline acoustic synthesis:
+  //   1. 'purr_nursing_harp': 26.4 Hz + 52.8 Hz mother-cat chest purr (23.5 Hz purr flutter along a 1.6s/2.0s purr-breath envelope)
+  //      + ~220 BPM soft felt-damped F-major pentatonic nursing harp plucks + gentle upward friendly mother-cat trill glides
+  //   2. 'pure_mother_purr': Continuous warm 26.4 Hz + 52.8 Hz + 79.2 Hz tactile chest-purr massage drone
+  //   3. 'hearth_window_birds': Warm low hearth ember bed (<240 Hz) + gentle distant window songbirds
+  async startCatSpaAudio({ mode = 'purr_nursing_harp', volumePct = 28 } = {}) {
+    await this.ensureContext();
+    this.stopCatSpaAudio(0.2);
+
+    this.catSpaMode = mode;
+    this.catSpaVolumePct = Math.max(4, Math.min(90, Number(volumePct) || 28));
+    this.catSpaRunning = true;
+
+    const now = this.ctx.currentTime;
+    const catBus = this.ctx.createGain();
+    const targetLin = Math.max(0.002, this._percentToLinear(this.catSpaVolumePct) * 0.62);
+    catBus.gain.setValueAtTime(0.0001, now);
+    catBus.gain.exponentialRampToValueAtTime(targetLin, now + 2.2);
+    catBus.connect(this.masterIn);
+    this.catSpaGain = catBus;
+    this.catSpaNodes = [];
+
+    if (mode === 'purr_nursing_harp' || mode === 'pure_mother_purr') {
+      // Warm Mother-Cat Purr Resonance (26.4 Hz fundamental + 52.8 Hz & 79.2 Hz warm chest harmonics)
+      const purrLpf = this.ctx.createBiquadFilter();
+      purrLpf.type = 'lowpass';
+      purrLpf.frequency.value = 148;
+      purrLpf.Q.value = 0.75;
+
+      const purrEnv = this.ctx.createGain();
+      purrEnv.gain.setValueAtTime(0.42, now);
+
+      const flutterMod = this.ctx.createGain();
+      flutterMod.gain.setValueAtTime(0.68, now);
+
+      const lfoFlutter = this.ctx.createOscillator();
+      lfoFlutter.type = 'sine';
+      lfoFlutter.frequency.value = 23.8; // Exact domestic cat purr cadence (~24 cycles/sec)
+      const lfoFlutterDepth = this.ctx.createGain();
+      lfoFlutterDepth.gain.value = 0.28;
+      lfoFlutter.connect(lfoFlutterDepth);
+      lfoFlutterDepth.connect(flutterMod.gain);
+
+      const purrHarmonics = [
+        { hz: 26.4, type: 'sine', amp: 0.54 },
+        { hz: 52.8, type: 'triangle', amp: 0.36 },
+        { hz: 79.2, type: 'sine', amp: 0.16 },
+        { hz: 105.6, type: 'sine', amp: 0.07 },
+      ];
+      purrHarmonics.forEach((h) => {
+        const o = this.ctx.createOscillator();
+        o.type = h.type;
+        o.frequency.value = h.hz;
+        const g = this.ctx.createGain();
+        g.gain.value = h.amp;
+        o.connect(g);
+        g.connect(flutterMod);
+        o.start(now);
+        this.catSpaNodes.push(o, g);
+      });
+
+      // Soft warm brown-noise chest texture beneath purr
+      const furNoise = this._createContinuousNoiseNode('brown', now);
+      const furGain = this.ctx.createGain();
+      furGain.gain.value = 0.14;
+      furNoise.connect(furGain);
+      furGain.connect(flutterMod);
+
+      flutterMod.connect(purrLpf);
+      purrLpf.connect(purrEnv);
+      purrEnv.connect(catBus);
+      lfoFlutter.start(now);
+
+      this.catSpaNodes.push(furNoise, furGain, lfoFlutter, lfoFlutterDepth, flutterMod, purrLpf, purrEnv);
+
+      // Natural 3.6-second feline purr inhale/exhale swell with brief soft turnaround
+      let purrClock = 0;
+      let lastTick = performance.now();
+      this.catPurrTimer = setInterval(() => {
+        if (!this.catSpaRunning || !this.ctx || !this.catSpaGain) return;
+        const tNow = performance.now();
+        const dt = Math.min(0.2, Math.max(0.01, (tNow - lastTick) / 1000));
+        lastTick = tNow;
+        purrClock = (purrClock + dt) % 3.6;
+        // Two gentle swells per breath (inhale purr + slightly warmer exhale purr, Snowdon & Teie 2015)
+        let swell = 0.55;
+        if (purrClock < 1.55) {
+          swell = 0.36 + 0.48 * Math.sin((purrClock / 1.55) * Math.PI);
+        } else if (purrClock >= 1.72 && purrClock < 3.42) {
+          swell = 0.40 + 0.56 * Math.sin(((purrClock - 1.72) / 1.70) * Math.PI);
+        } else {
+          swell = 0.30;
+        }
+        const ct = this.ctx.currentTime;
+        purrEnv.gain.setTargetAtTime(swell * (mode === 'pure_mother_purr' ? 0.88 : 0.66), ct, 0.06);
+      }, 50);
+    }
+
+    if (mode === 'purr_nursing_harp') {
+      // Species-appropriate F-major pentatonic nursing-tempo felt harp plucks (520 - 1,400 Hz feline vocal octave)
+      const harpLpf = this.ctx.createBiquadFilter();
+      harpLpf.type = 'lowpass';
+      harpLpf.frequency.value = 1850;
+      const harpBus = this.ctx.createGain();
+      harpBus.gain.value = 0.44;
+      harpLpf.connect(harpBus);
+      harpBus.connect(catBus);
+      this.catSpaNodes.push(harpLpf, harpBus);
+
+      const scale = [349.23, 392.00, 440.00, 523.25, 587.33, 698.46, 783.99, 880.00, 1046.50];
+      let noteIdx = 3;
+      let stepCount = 0;
+
+      const schedulePluck = () => {
+        if (!this.catSpaRunning || !this.ctx || !this.catSpaGain) return;
+        const ct = this.ctx.currentTime;
+        stepCount++;
+
+        // Rest occasionally so phrasing feels organic and calm
+        if (stepCount % 7 !== 0) {
+          const delta = Math.random() < 0.5 ? 1 : -1;
+          noteIdx = Math.max(0, Math.min(scale.length - 1, noteIdx + delta));
+          const hz = scale[noteIdx];
+
+          const osc1 = this.ctx.createOscillator();
+          osc1.type = 'sine';
+          osc1.frequency.setValueAtTime(hz, ct);
+
+          const osc2 = this.ctx.createOscillator();
+          osc2.type = 'triangle';
+          osc2.frequency.setValueAtTime(hz * 2.0, ct);
+
+          const g2 = this.ctx.createGain();
+          g2.gain.value = 0.14;
+
+          const env = this.ctx.createGain();
+          env.gain.setValueAtTime(0.0001, ct);
+          env.gain.linearRampToValueAtTime(0.22, ct + 0.032);
+          env.gain.exponentialRampToValueAtTime(0.0001, ct + 0.92);
+
+          osc1.connect(env);
+          osc2.connect(g2);
+          g2.connect(env);
+          env.connect(harpLpf);
+
+          osc1.start(ct);
+          osc2.start(ct);
+          osc1.stop(ct + 0.98);
+          osc2.stop(ct + 0.98);
+        }
+
+        // Every ~18 plucks, add a soft upward mother-cat affiliative chirp glide ("mrrp" contour)
+        if (stepCount % 18 === 0) {
+          const trill = this.ctx.createOscillator();
+          trill.type = 'sine';
+          const t0 = ct + 0.12;
+          trill.frequency.setValueAtTime(590, t0);
+          trill.frequency.exponentialRampToValueAtTime(860, t0 + 0.28);
+          const tg = this.ctx.createGain();
+          tg.gain.setValueAtTime(0.0001, t0);
+          tg.gain.linearRampToValueAtTime(0.085, t0 + 0.07);
+          tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+          trill.connect(tg);
+          tg.connect(harpLpf);
+          trill.start(t0);
+          trill.stop(t0 + 0.38);
+        }
+
+        // Gentle ~215 BPM nursing rhythm (~270-340 ms between soft plucks, with breathing pauses)
+        const nextMs = (stepCount % 7 === 0) ? 820 : (275 + Math.round(Math.random() * 85));
+        this.catHarpTimer = setTimeout(schedulePluck, nextMs);
+      };
+      this.catHarpTimer = setTimeout(schedulePluck, 300);
+    }
+
+    if (mode === 'hearth_window_birds') {
+      const hearthSrc = this._createContinuousNoiseNode('brown', now);
+      const hearthLpf = this.ctx.createBiquadFilter();
+      hearthLpf.type = 'lowpass';
+      hearthLpf.frequency.value = 230;
+      const hearthGain = this.ctx.createGain();
+      hearthGain.gain.value = 0.52;
+      hearthSrc.connect(hearthLpf);
+      hearthLpf.connect(hearthGain);
+      hearthGain.connect(catBus);
+
+      const birdLpf = this.ctx.createBiquadFilter();
+      birdLpf.type = 'lowpass';
+      birdLpf.frequency.value = 4200;
+      const birdGain = this.ctx.createGain();
+      birdGain.gain.value = 0.42;
+      birdLpf.connect(birdGain);
+      birdGain.connect(catBus);
+      this.catSpaNodes.push(hearthSrc, hearthLpf, hearthGain, birdLpf, birdGain);
+
+      const chirpNext = () => {
+        if (!this.catSpaRunning || !this.ctx || !this.catSpaGain) return;
+        const ct = this.ctx.currentTime;
+        const baseHz = 2350 + Math.random() * 1150;
+        const count = 2 + Math.floor(Math.random() * 2);
+        for (let i = 0; i < count; i++) {
+          const t0 = ct + i * 0.13;
+          const o = this.ctx.createOscillator();
+          o.type = 'sine';
+          o.frequency.setValueAtTime(baseHz, t0);
+          o.frequency.exponentialRampToValueAtTime(baseHz * 1.18, t0 + 0.08);
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.13, t0 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
+          o.connect(g);
+          g.connect(birdLpf);
+          o.start(t0);
+          o.stop(t0 + 0.13);
+        }
+        this.catHarpTimer = setTimeout(chirpNext, 2600 + Math.round(Math.random() * 2800));
+      };
+      this.catHarpTimer = setTimeout(chirpNext, 600);
+    }
+
+    this._startSilentHtmlAudio();
+  }
+
+  setCatSpaVolume(pct) {
+    this.catSpaVolumePct = Math.max(4, Math.min(90, Number(pct) || 28));
+    if (this.catSpaRunning && this.catSpaGain && this.ctx) {
+      const targetLin = Math.max(0.002, this._percentToLinear(this.catSpaVolumePct) * 0.62);
+      this.catSpaGain.gain.setTargetAtTime(targetLin, this.ctx.currentTime, 0.08);
+    }
+  }
+
+  stopCatSpaAudio(fadeSec = 0.8) {
+    this.catSpaRunning = false;
+    if (this.catPurrTimer) {
+      clearInterval(this.catPurrTimer);
+      this.catPurrTimer = null;
+    }
+    if (this.catHarpTimer) {
+      clearTimeout(this.catHarpTimer);
+      this.catHarpTimer = null;
+    }
+    const nodes = this.catSpaNodes || [];
+    const gain = this.catSpaGain;
+    this.catSpaNodes = [];
+    this.catSpaGain = null;
+    if (gain && this.ctx) {
+      const now = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, Math.max(0.05, fadeSec / 3));
+      } catch {}
+    }
+    if (nodes.length) {
+      setTimeout(() => this._cleanupOnsetNodes(nodes), Math.round(fadeSec * 1000) + 120);
+    }
+  }
+
+  /** Plays a realistic high-frequency foil treat-bag crinkle burst (strictly manual click only!). */
+  async playTreatBagCrinkle(volumePct = 36) {
+    await this.ensureContext();
+    const now = this.ctx.currentTime;
+    const bus = this.ctx.createGain();
+    bus.gain.value = Math.max(0.01, this._percentToLinear(volumePct) * 0.55);
+    bus.connect(this.masterIn);
+
+    const bursts = [0, 0.09, 0.16, 0.28, 0.36];
+    bursts.forEach((off) => {
+      const t0 = now + off;
+      const src = this._createContinuousNoiseNode('pink', t0);
+      const bpf = this.ctx.createBiquadFilter();
+      bpf.type = 'bandpass';
+      bpf.frequency.value = 4800 + Math.random() * 2400;
+      bpf.Q.value = 1.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.45, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+      src.connect(bpf);
+      bpf.connect(g);
+      g.connect(bus);
+      setTimeout(() => {
+        try { src.stop(); src.disconnect(); bpf.disconnect(); g.disconnect(); } catch {}
+      }, Math.round((off + 0.15) * 1000));
+    });
   }
 
   _startSilentHtmlAudio() {
