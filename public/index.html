@@ -26,10 +26,22 @@
         <img src="/icons/icon.svg" alt="Solace emblem" class="brand-mark" />
         <div>
           <div class="brand-title">Solace</div>
-          <div class="brand-sub">Personal Sleep Sanctuary</div>
+          <div class="brand-sub">Human &amp; Feline Sanctuary</div>
         </div>
       </div>
 
+      <div class="realm-switcher" role="tablist" aria-label="Sanctuary realm">
+        <button class="realm-btn active" type="button" data-realm="human">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span>Human</span>
+        </button>
+        <button class="realm-btn" type="button" data-realm="cat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3.1-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z"/><path d="M8 14v.5"/><path d="M16 14v.5"/><path d="M11.25 16.25h1.5L12 17l-.75-.75Z"/></svg>
+          <span>Cat</span>
+        </button>
+      </div>
+
+      <div id="humanSideNavGroup" style="display:flex;flex-direction:column;gap:8px;">
       <button class="nav-btn active" data-view="tonight">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         <span>Tonight</span>
@@ -54,6 +66,14 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
         <span>Sleep Log &amp; Account</span>
       </button>
+      </div>
+
+      <div id="catSideNavGroup" style="display:none;flex-direction:column;gap:8px;">
+        <button class="nav-btn active" data-view="cat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3.1-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z"/><path d="M8 14v.5"/><path d="M16 14v.5"/></svg>
+          <span>VIP Cat Spa Room</span>
+        </button>
+      </div>
 
       <div class="nav-spacer"></div>
 
@@ -76,6 +96,10 @@
           <p id="greetingSubtitle">Your bedroom light, sound, cooling, and morning warmth working together in quiet harmony.</p>
         </div>
         <div class="top-pills">
+          <div class="realm-switcher top-mobile-realm" role="tablist" aria-label="Sanctuary realm mobile">
+            <button class="realm-btn active" type="button" data-realm="human"><span>Human</span></button>
+            <button class="realm-btn" type="button" data-realm="cat"><span>Cat</span></button>
+          </div>
           <div class="status-pill" id="pillArmband">
             <span class="status-dot" id="dotArmband"></span>
             <span id="txtArmband">Armband Standby</span>
@@ -129,13 +153,51 @@
                 <canvas id="waveCanvas"></canvas>
               </div>
 
-              <div class="action-row">
-                <button class="btn btn-primary btn-lg" id="btnStartNight">Begin Tonight's Sleep</button>
-                <button class="btn btn-danger btn-lg" id="btnStopNight" style="display:none;">End Sleep Session</button>
-                <button class="btn" id="btnRunPreview">Fast Sleep Preview</button>
-                <button class="btn" id="btnConnectArmbandHero">Connect Armband</button>
-                <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
-                <button class="btn" type="button" id="btnCalmRescueHero">Calm Me Down Now</button>
+              <div class="start-sleep-cluster" id="startSleepCluster">
+                <div class="action-row">
+                  <button class="btn btn-primary btn-lg" id="btnStartNight">Begin Tonight's Sleep</button>
+                  <button class="btn btn-danger btn-lg" id="btnStopNight" style="display:none;">End Sleep Session</button>
+                  <button class="btn" id="btnRunPreview">Fast Sleep Preview</button>
+                  <button class="btn" id="btnConnectArmbandHero">Connect Armband</button>
+                  <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
+                  <button class="btn" type="button" id="btnCalmRescueHero">Calm Me Down Now</button>
+                </div>
+
+                <div class="preflight-trigger-row">
+                  <button class="preflight-trigger" type="button" id="btnTogglePreflight" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                    <span id="txtPreflightSummary">Are You Ready? Hover or Tap for 5-Step Bedtime Checklist</span>
+                  </button>
+                </div>
+
+                <div class="preflight-card" id="preflightCard">
+                  <div class="preflight-title">
+                    <span>Before You Click Begin Tonight's Sleep</span>
+                    <span class="badge teal" id="badgePreflightStatus">Quick 10-Sec Check</span>
+                  </div>
+                  <div class="preflight-list">
+                    <label class="preflight-item">
+                      <input type="checkbox" id="chkPreAcLed" checked />
+                      <span><strong>1. Wall AC On &amp; Front LED Numbers Lit:</strong> Make sure your AC is running on Cool and its front number display is ON (so Solace's single LED tap silences all AC beeps instead of turning the light back on).</span>
+                    </label>
+                    <label class="preflight-item">
+                      <input type="checkbox" id="chkPreFireplaceOff" checked />
+                      <span><strong>2. Fireplace Heat OFF (Flames OK):</strong> Keep your cozy fireplace flames on, with Heat turned OFF (so your morning pre-heat toggle turns heat ON cleanly).</span>
+                    </label>
+                    <label class="preflight-item">
+                      <input type="checkbox" id="chkPreLampOn" checked />
+                      <span><strong>3. Bedside Lamp Switch ON:</strong> <span id="txtPreLifxLive">Checking LIFX bulb connection...</span></span>
+                    </label>
+                    <label class="preflight-item">
+                      <input type="checkbox" id="chkPreArmbandOn" />
+                      <span><strong>4. Coospo Armband Snug on Upper Forearm:</strong> <span id="txtPreArmbandLive">Put on armband and click Connect Armband (slip a dark wristband over the blinking blue LED if needed).</span></span>
+                    </label>
+                    <label class="preflight-item">
+                      <input type="checkbox" id="chkPreSpeakerOk" checked />
+                      <span><strong>5. Bose Speaker Connected:</strong> Solace automatically blocks all loud Windows notification sounds overnight once you click Begin Tonight's Sleep.</span>
+                    </label>
+                  </div>
+                </div>
               </div>
               <div class="muted-note" style="margin-top:8px;">
                 <strong>Armband:</strong> <span id="valTonightArmbandSignal">Standby</span> &bull; <strong>Room Sound:</strong> <span id="valTonightRoomDb">-- dB</span> &bull; Zero heart-rate numbers saved or health alerts.
@@ -155,6 +217,72 @@
                   </select>
                   <button class="btn btn-sm" id="btnSimStir">Test Toss &amp; Turn</button>
                   <button class="btn btn-sm" id="btnSimJumpHeat">Jump to Pre-Heat</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bedroom Hardware Live Check (Giant Green Checkmarks!) -->
+          <div class="card">
+            <div class="card-header" style="margin-bottom:12px;">
+              <div>
+                <h2 class="card-title">Bedroom Gear Connection Check</h2>
+                <p class="card-desc">Giant green checkmarks confirm your bulb, remote puck, TV, and armband are live and ready right now.</p>
+              </div>
+              <button class="btn btn-sm" type="button" id="btnRecheckAllGear">Re-Check All Gear</button>
+            </div>
+
+            <div class="hw-ready-grid">
+              <div class="hw-ready-tile is-pending" id="hwTileLifx">
+                <div class="giant-check-badge" id="hwBadgeLifx" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                </div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">Bedside LIFX Bulb</div>
+                  <div class="hw-ready-state" id="hwStateLifx">Checking Wi-Fi...</div>
+                  <div class="hw-ready-actions">
+                    <button class="btn btn-sm" type="button" id="btnQuickDarkRed1Pct">1% Dark Red Now</button>
+                    <button class="btn btn-sm" type="button" id="btnQuickReconnectLifx">Find Bulb</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hw-ready-tile is-pending" id="hwTilePuck">
+                <div class="giant-check-badge" id="hwBadgePuck" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                </div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">BestCon Puck (AC &amp; Heat)</div>
+                  <div class="hw-ready-state" id="hwStatePuck">Checking Wi-Fi...</div>
+                  <div class="hw-ready-actions">
+                    <button class="btn btn-sm" type="button" id="btnQuickReconnectPuck">Find Puck</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hw-ready-tile is-pending" id="hwTileRoku">
+                <div class="giant-check-badge" id="hwBadgeRoku" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                </div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">Bedroom Roku TV</div>
+                  <div class="hw-ready-state" id="hwStateRoku">Checking Wi-Fi...</div>
+                  <div class="hw-ready-actions">
+                    <button class="btn btn-sm" type="button" data-quick="tv_night">Red Night Mode</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hw-ready-tile is-pending" id="hwTileArmband">
+                <div class="giant-check-badge" id="hwBadgeArmband" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                </div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">Coospo Sleep Armband</div>
+                  <div class="hw-ready-state" id="hwStateArmband">Tap Connect when wearing</div>
+                  <div class="hw-ready-actions">
+                    <button class="btn btn-sm" type="button" id="btnQuickConnectArmband">Connect</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1618,6 +1746,208 @@
           </div>
         </div>
       </section>
+
+      <!-- ================================================================
+           VIEW 7: VIP CAT SPA SANCTUARY (DEDICATED CAT REALM!)
+           ================================================================ -->
+      <section class="view-panel" id="view-cat">
+        <div class="stack">
+          <div class="card hero-sanctuary cat-hero-card">
+            <div class="orb-stage">
+              <div class="celestial-orb cat-purr-orb" id="catPurrOrb" data-purring="false">
+                <div class="orb-phase-label" id="catOrbLabel">VIP Cat Spa Suite</div>
+                <div class="orb-clock" id="catOrbFreq">26.4 Hz</div>
+                <div class="orb-sub" id="catOrbSub">Purr, Warmth &amp; Treats Ready</div>
+              </div>
+            </div>
+
+            <div class="hero-right">
+              <div class="vitals-row">
+                <div class="vital-tile">
+                  <div class="vital-label">Heated Bed Pad</div>
+                  <div class="vital-val"><span id="valCatPadState" style="font-size:1.02rem;">Auto 10:30 PM</span></div>
+                </div>
+                <div class="vital-tile">
+                  <div class="vital-label">Cat Room Climate</div>
+                  <div class="vital-val"><span id="valCatAcState" style="font-size:1.02rem;">Cozy 73&deg;F</span></div>
+                </div>
+                <div class="vital-tile">
+                  <div class="vital-label">Cat Spa Music</div>
+                  <div class="vital-val"><span id="valCatMusicState" style="font-size:1.02rem;">Standby</span></div>
+                </div>
+                <div class="vital-tile">
+                  <div class="vital-label">3 AM Decoy Snack</div>
+                  <div class="vital-val"><span id="valCatSnackState" style="font-size:1.02rem;">3:00 AM</span></div>
+                </div>
+              </div>
+
+              <div class="action-row" style="margin-top:14px;">
+                <button class="btn btn-primary btn-lg" type="button" id="btnToggleCatMusic">Play Cat Calming Music</button>
+                <button class="btn btn-warm" type="button" id="btnCatPadOnHero">Warm Heated Bed On</button>
+                <button class="btn" type="button" id="btnCatPadOffHero">Heated Bed Off</button>
+                <button class="btn" type="button" id="btnCatAcWarmHero">Cat AC Cozy 73&deg;F</button>
+                <button class="btn" type="button" id="btnBackToHumanHero">Switch to Human Tab</button>
+              </div>
+              <div class="muted-note" style="margin-top:10px;">
+                Built so His Majesty stays warm, purring, massaged, and fed in his own spa room all night while you sleep undisturbed until morning.
+              </div>
+            </div>
+          </div>
+
+          <!-- Cat Spa Room Gear Checkmarks -->
+          <div class="card">
+            <div class="card-header" style="margin-bottom:12px;">
+              <div>
+                <h2 class="card-title">Cat Spa Room Gear Status</h2>
+                <p class="card-desc">Live connection status for his heated bed smart plug, his own room BestCon IR puck, his music speaker, and his auto treat feeder.</p>
+              </div>
+              <button class="btn btn-sm" type="button" id="btnDiscoverCatGear">Scan Cat Room Gear</button>
+            </div>
+
+            <div class="hw-ready-grid">
+              <div class="hw-ready-tile is-pending" id="catTilePlug">
+                <div class="giant-check-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">Heated Cat Bed Plug</div>
+                  <div class="hw-ready-state" id="catStatePlug">Ready for Kasa Plug</div>
+                </div>
+              </div>
+              <div class="hw-ready-tile is-pending" id="catTilePuck">
+                <div class="giant-check-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">Cat Room IR Puck (AC)</div>
+                  <div class="hw-ready-state" id="catStatePuck">Ready for 2nd Puck</div>
+                </div>
+              </div>
+              <div class="hw-ready-tile is-ready" id="catTileMusic">
+                <div class="giant-check-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">Feline Purr Music Engine</div>
+                  <div class="hw-ready-state" id="catStateMusic">26.4 Hz Engine Ready</div>
+                </div>
+              </div>
+              <div class="hw-ready-tile is-ready" id="catTileFeeder">
+                <div class="giant-check-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+                <div class="hw-ready-meta">
+                  <div class="hw-ready-name">3 AM Decoy Treat Plan</div>
+                  <div class="hw-ready-state" id="catStateFeeder">Armed for 3:00 AM</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <!-- Species-Specific Cat Calming Music -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Scientifically Proven Cat-Calming Music</h2>
+                  <p class="card-desc">Based on peer-reviewed feline acoustic studies (Snowdon &amp; Teie 2015; Hampton et al. 2020): tuned to 26.4 Hz mother-cat chest purr resonance and soft nursing-tempo harp plucks in the friendly feline vocal range.</p>
+                </div>
+              </div>
+
+              <div class="field-stack" style="margin-bottom:12px;">
+                <label class="control-label" for="selCatMusicMode">Feline Spa Track</label>
+                <select id="selCatMusicMode">
+                  <option value="purr_nursing_harp" selected>Mother-Cat Purr &amp; Soft Nursing Harp (Veterinary Study Mix)</option>
+                  <option value="pure_mother_purr">Pure 26.4 Hz Tactile Chest-Purr Massage Drone</option>
+                  <option value="hearth_window_birds">Warm Hearth &amp; Distant Window Songbirds</option>
+                </select>
+              </div>
+
+              <div class="slider-group" style="margin-bottom:14px;">
+                <div class="slider-head">
+                  <span class="control-label">Cat Room Speaker Volume</span>
+                  <span class="control-val" id="valCatMusicVol">28%</span>
+                </div>
+                <input type="range" id="rngCatMusicVol" min="5" max="85" step="1" value="28" />
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="button" id="btnCatMusicCardToggle">Start Cat Music Now</button>
+              </div>
+            </div>
+
+            <!-- Auto Treat Dispenser & Self-Massage Schedule -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Auto Treat Dispenser &amp; Self-Massage Schedule</h2>
+                  <p class="card-desc">Drops an automatic 3:00 AM decoy snack in his room so he feasts and naps on his heated pad instead of waking you up.</p>
+                </div>
+                <span class="badge teal" id="badgeCatTreatCount">0 treats logged</span>
+              </div>
+
+              <div class="grid-2" style="margin-bottom:12px;">
+                <label class="field-stack">
+                  <span class="control-label">Night Decoy Snack Drop</span>
+                  <input type="time" id="inpCatDecoyTime" value="03:00" />
+                </label>
+                <label class="field-stack">
+                  <span class="control-label">Morning Breakfast Drop</span>
+                  <input type="time" id="inpCatBreakfastTime" value="09:20" />
+                </label>
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button class="btn btn-primary" type="button" id="btnLogCatTreat">Log Treat Delivered (+1)</button>
+                <button class="btn" type="button" id="btnTestTreatCrinkle">Play Treat-Bag Crinkle Sound</button>
+              </div>
+              <div class="muted-note" style="margin-top:10px;">
+                Heads up: Only tap <strong>Play Treat-Bag Crinkle Sound</strong> when you actually want to summon him into the room.
+              </div>
+            </div>
+          </div>
+
+          <!-- Cat Room Dedicated IR Puck & AC Pairing -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Cat Room BestCon Puck &amp; AC Controls</h2>
+                <p class="card-desc">Once his dedicated BestCon puck arrives, click Pair on each button below while pointing his room's AC remote at his puck.</p>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+              <button class="btn btn-warm" type="button" data-cat-ir-test="cat_ac_warm">Test Cozy 73&deg;F Warmth</button>
+              <button class="btn" type="button" data-cat-ir-test="cat_ac_cool">Test Summer Cool 74&deg;F</button>
+              <button class="btn" type="button" data-cat-ir-test="cat_ac_display_off">Test Quiet AC Display Mute</button>
+              <button class="btn" type="button" data-cat-ir-test="cat_ac_off">Test Cat AC Off</button>
+            </div>
+
+            <div class="grid-2">
+              <div class="control-row" style="border:1px solid var(--border);padding:12px;border-radius:12px;">
+                <div>
+                  <div class="control-label">Cat AC: Cozy Nap Warmth (73&deg;F)</div>
+                  <div class="control-help" id="catSlotStatus_cat_ac_warm">Not paired yet</div>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-cat-ir-learn="cat_ac_warm" data-label="Cat AC Cozy Warmth 73F">Pair Button</button>
+              </div>
+              <div class="control-row" style="border:1px solid var(--border);padding:12px;border-radius:12px;">
+                <div>
+                  <div class="control-label">Cat AC: Cool Summer Breeze (74&deg;F)</div>
+                  <div class="control-help" id="catSlotStatus_cat_ac_cool">Not paired yet</div>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-cat-ir-learn="cat_ac_cool" data-label="Cat AC Cool 74F">Pair Button</button>
+              </div>
+              <div class="control-row" style="border:1px solid var(--border);padding:12px;border-radius:12px;">
+                <div>
+                  <div class="control-label">Cat AC: Silent LED / Beep Off</div>
+                  <div class="control-help" id="catSlotStatus_cat_ac_display_off">Not paired yet</div>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-cat-ir-learn="cat_ac_display_off" data-label="Cat AC LED Off">Pair Button</button>
+              </div>
+              <div class="control-row" style="border:1px solid var(--border);padding:12px;border-radius:12px;">
+                <div>
+                  <div class="control-label">Cat AC: Power Off</div>
+                  <div class="control-help" id="catSlotStatus_cat_ac_off">Not paired yet</div>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" data-cat-ir-learn="cat_ac_off" data-label="Cat AC Power Off">Pair Button</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -1659,6 +1989,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261211h"></script>
+  <script type="module" src="/js/app.js?v=20261212a"></script>
 </body>
 </html>
