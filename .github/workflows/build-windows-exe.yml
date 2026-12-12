@@ -29,12 +29,17 @@ jobs:
       - name: Install Hub & PyInstaller dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r hub/requirements.txt pyinstaller
+          pip install -r hub/requirements.txt pyinstaller pillow
+
+      - name: Build multi-size Windows Solace brand icon from icon-512.png
+        run: |
+          python -c "from PIL import Image; im = Image.open('public/icons/icon-512.png').convert('RGBA'); im.save('hub/solace.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
 
       - name: Compile silent background SolaceHub.exe
         run: |
           pyinstaller --noconfirm --clean --onefile --noconsole `
             --name SolaceHub `
+            --icon hub/solace.ico `
             --distpath dist `
             --collect-all bleak `
             --collect-all winrt `
@@ -48,6 +53,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --onefile --noconsole `
             --name SolaceSleep `
+            --icon hub/solace.ico `
             --distpath dist `
             hub/solace_launcher.py
 
@@ -81,7 +87,7 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc "hub\solace_installer.iss"
+          & $iscc "/Odist_installer" "hub\solace_installer.iss"
           if (-not (Test-Path "dist_installer\SolaceSleepSetup.exe")) {
             throw "SolaceSleepSetup.exe was not generated"
           }
