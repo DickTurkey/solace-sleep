@@ -191,18 +191,21 @@ class LifxLanController:
         t = max(0.0, min(1.0, float(t)))
         if end_zero_blue_red:
             if t < 0.40:
+                # 8:00 PM -> 9:00 PM: Mid-dim 45% -> 26% warm natural golden sunset (2600K -> 2000K)
                 u = t / 0.40
                 hue = 32.0 - 10.0 * u
                 sat = 32.0 + 30.0 * u
                 bri = start_bri - (start_bri - 26.0) * u
                 kel = int(start_warmth_k - (start_warmth_k - 2000) * u)
             elif t < 0.75:
+                # 9:00 PM -> 9:52 PM: 26% -> 8% deep candle ember (2000K -> 1500K, blue dropping toward 0)
                 u = (t - 0.40) / 0.35
                 hue = 22.0 - 14.0 * u
                 sat = 62.0 + 34.0 * u
                 bri = 26.0 - 18.0 * (u ** 1.2)
                 kel = int(2000 - 500 * u)
             else:
+                # 9:52 PM -> 10:30 PM: 8% -> lowest barely-visible 1.0% pure ~630nm zero-blue sleep red
                 u = (t - 0.75) / 0.25
                 hue = max(0.0, 8.0 * (1.0 - u))
                 sat = 96.0 + 4.0 * u
@@ -233,6 +236,7 @@ class LifxLanController:
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
+            # Start at mid-dim 45% natural sunset (or exact mid-ramp level if joining between 8:00 PM and 10:30 PM)
             h0, s0, b0, k0 = self._sunset_hsbk(p0, start_warmth_k, end_zero_blue_red, start_bri_pct)
             self.set_hsbk(h0, s0, b0, k0, duration_ms=1800)
             self.set_power(True, duration_ms=1800)
@@ -244,6 +248,7 @@ class LifxLanController:
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
                 await asyncio.sleep(step_sec)
 
+            # Hold quietly at lowest barely-visible 1.0% pure ~630nm zero-blue sleep red until asleep -> 0% off
             self.set_hsbk(0, 100, 1.0, 1500, duration_ms=1500)
 
         self._active_ramp_task = asyncio.create_task(_runner())
@@ -1099,11 +1104,37 @@ class HubClockScheduler:
         h12 = 12 if h % 12 == 0 else h % 12
         return f"{h12}:{mi:02d} {ampm}"
 
+    @staticmethod
+    def _is_morning_hhmm(hhmm: str) -> bool:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+        if not m:
+            return False
+        h = int(m.group(1))
+        return 3 <= h < 12
+
+    def _weekend_shift_minutes(self, settings: Dict[str, Any], weekday_idx: int) -> int:
+        # Python weekday(): 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        s = settings or {}
+        if not s.get("weekendSleepInEnabled", True):
+            return 0
+        if weekday_idx in (5, 6):
+            try:
+                hrs = float(s.get("weekendExtraHours", 3.0))
+            except Exception:
+                hrs = 3.0
+            return max(0, min(480, int(round(hrs * 60))))
+        return 0
+
     def get_next_summary(self, settings: Dict[str, Any]) -> str:
         s = settings or {}
         if s.get("masterAllOffEnabled", True):
-            t = s.get("masterAllOffTime", "07:20")
-            return f"Master All-Off armed for {self._fmt_12h(t)}"
+            now = datetime.now()
+            upcoming_wday = (now.weekday() + 1) % 7 if now.hour >= 12 else now.weekday()
+            shift = self._weekend_shift_minutes(s, upcoming_wday)
+            base_t = str(s.get("masterAllOffTime", "07:20")).strip()
+            eff_t = self._shift_hhmm(base_t, shift) or base_t
+            tag = " (Weekend +3h sleep-in)" if shift > 0 else ""
+            return f"Master All-Off armed for {self._fmt_12h(eff_t)}{tag}"
         return "Master All-Off paused"
 
     @staticmethod
@@ -1168,23 +1199,26 @@ class HubClockScheduler:
                             "delayMs": s.get("rokuTvStepDelayMs", 600),
                         })
 
-            wake_time = str(s.get("wakeWindowStart", "06:30")).strip()
-            sunrise_dur = int(s.get("sunriseDurationMin", 45))
+            weekend_shift = self._weekend_shift_minutes(s, wday)
+            base_wake_time = str(s.get("wakeWindowStart", "06:20")).strip()
+            wake_time = self._shift_hhmm(base_wake_time, weekend_shift) or base_wake_time
+            sunrise_dur = int(s.get("sunriseDurationMin", 20))
             sunrise_start = self._shift_hhmm(wake_time, -sunrise_dur)
             if s.get("lightEnabled", True) and s.get("sunriseEnabled", True) and sunrise_start == hhmm:
                 fk = f"{today}:auto_sunrise:{sunrise_start}"
                 if fk not in self._fired_keys:
                     self._fired_keys.add(fk)
-                    self.last_action = f"Slow {sunrise_dur}-min dawn sunrise started at {self._fmt_12h(hhmm)} (100% full daylight by {self._fmt_12h(wake_time)})"
+                    max_pct = min(70, int(s.get("sunriseMaxPct", 70)))
+                    self.last_action = f"Slow {sunrise_dur}-min dawn sunrise started at {self._fmt_12h(hhmm)} ({max_pct}% max daylight by {self._fmt_12h(wake_time)})"
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("sunrise_start", {
                         "durationMin": sunrise_dur,
                         "startPct": s.get("sunriseStartPct", 1),
-                        "maxPct": s.get("sunriseMaxPct", 100),
+                        "maxPct": max_pct,
                         "endWarmthK": s.get("sunriseEndWarmthK", 6500),
                     })
 
-            heat_lead = int(s.get("heatLeadTimeMin", 40))
+            heat_lead = int(s.get("heatLeadTimeMin", 25))
             heat_start = self._shift_hhmm(wake_time, -heat_lead)
             if s.get("heatEnabled", True) and heat_start == hhmm:
                 fk = f"{today}:auto_preheat:{heat_start}"
@@ -1194,9 +1228,15 @@ class HubClockScheduler:
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
 
-        # 1. Master Daily All-Off Shutoff (default: 07:20 AM!)
+        # 1. Master Daily All-Off Shutoff (default: 07:20 AM weekdays / +3h 10:20 AM weekends!)
+        weekend_shift = self._weekend_shift_minutes(s, wday)
         if s.get("masterAllOffEnabled", True):
-            master_time = str(s.get("masterAllOffTime", "07:20")).strip()
+            base_master_time = str(s.get("masterAllOffTime", "07:20")).strip()
+            master_time = (
+                (self._shift_hhmm(base_master_time, weekend_shift) or base_master_time)
+                if self._is_morning_hhmm(base_master_time)
+                else base_master_time
+            )
             master_days = str(s.get("masterAllOffDays", "all"))
             fire_key = f"{today}:master_all_off:{master_time}"
             if master_time == hhmm and self._day_matches(master_days, wday) and fire_key not in self._fired_keys:
@@ -1205,7 +1245,7 @@ class HubClockScheduler:
                 print(f"[Scheduler] {self.last_action}")
                 await self.hub.execute_command("master_all_off", {"targets": s.get("masterAllOffTargets") or {}})
 
-        # 2. Individual Device Schedules (turn ON / turn OFF at exact clock times!)
+        # 2. Individual Device Schedules (evening times stay same; morning 03:00-11:59 times shift +3h on Sat/Sun!)
         schedules = s.get("deviceSchedules") or {}
         for dev_key, cfg in schedules.items():
             if not isinstance(cfg, dict) or not cfg.get("enabled"):
@@ -1213,8 +1253,10 @@ class HubClockScheduler:
             if not self._day_matches(str(cfg.get("days", "all")), wday):
                 continue
 
-            on_time = str(cfg.get("onTime", "")).strip()
-            off_time = str(cfg.get("offTime", "")).strip()
+            raw_on = str(cfg.get("onTime", "")).strip()
+            raw_off = str(cfg.get("offTime", "")).strip()
+            on_time = (self._shift_hhmm(raw_on, weekend_shift) or raw_on) if (raw_on and self._is_morning_hhmm(raw_on)) else raw_on
+            off_time = (self._shift_hhmm(raw_off, weekend_shift) or raw_off) if (raw_off and self._is_morning_hhmm(raw_off)) else raw_off
 
             if on_time and on_time == hhmm:
                 fk = f"{today}:{dev_key}:on:{on_time}"
