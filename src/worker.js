@@ -14,14 +14,15 @@ export const DEFAULT_SETTINGS = {
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
   weekendSleepInEnabled: true,
-  weekendExtraHours: 3,
+  weekendWakeStart: '10:30',
+  weekendExtraHours: 4.1667,
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
   autoDailySunAndHeat: true,
 
-  // Falling Asleep Audio (Stage 1 — NCBI 60->48 BPM & 0.10 Hz 4s:6s vagal anxiety reduction, auto-fades OFF when asleep)
+  // Falling Asleep Audio
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'studio_hypnotic_master', // 'studio_hypnotic_master' | 'studio_file_master' | 'hypnotic_drift' | 'breathing_ocean' | 'stereo_sleep_tones' | 'cat_purr' | 'pink_masking' | 'brown_masking' | 'custom_track' | 'off'
+  onsetSoundMode: 'pink_masking',
   onsetVolumePct: 24,
   onsetBreathInSec: 4.0,
   onsetBreathOutSec: 6.0,
@@ -100,9 +101,9 @@ export const DEFAULT_SETTINGS = {
   rokuTvAutoOffOnSleep: true,
   rokuTvMorningRestore: true,
   rokuTvOnlyRestoreIfUsed: true,
-  rokuTvNightMacro: 'Info,Down,Select,Down,Right,Back',
-  rokuTvNormalMacro: 'Info,Down,Select,Down,Left,Back',
-  rokuTvStepDelayMs: 600,
+  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvStepDelayMs: 650,
 
   // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (5-Min Post-Wake Delay on Bose Speaker!)
   pandoraEnabled: true,
@@ -400,10 +401,16 @@ function isMorningHHMM(hhmm) {
   return h >= 3 && h < 12;
 }
 
+function parseClockMin(hhmm, fallbackMin) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return fallbackMin;
+  return (Number(m[1]) * 60 + Number(m[2])) % 1440;
+}
+
 function buildHubEffectiveSettings(settings, hubStatus) {
-  // Newer PC Hubs (hubBuild >= 2026121102) apply weekend shifts locally;
-  // pre-installed PC Hubs receive the exact cloud-shifted times automatically with zero download!
-  if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
+  // Newer PC Hubs (hubBuild >= 2026121203) compute exact weekendWakeStart shifts locally;
+  // older PC Hubs receive exact cloud-shifted times automatically with zero download!
+  if (Number(hubStatus?.hubBuild || 0) >= 2026121203) {
     return settings;
   }
   if (!settings || settings.weekendSleepInEnabled === false) {
@@ -431,8 +438,15 @@ function buildHubEffectiveSettings(settings, hubStatus) {
   if (!isWeekendMorning) {
     return settings;
   }
-  const extraHrs = Math.min(6, Math.max(0.5, Number(settings.weekendExtraHours ?? 3)));
-  const shiftMin = Math.round(extraHrs * 60);
+  let shiftMin = 250;
+  if (settings.weekendWakeStart && /^\d{1,2}:\d{2}$/.test(String(settings.weekendWakeStart).trim())) {
+    const baseWake = parseClockMin(settings.wakeWindowStart || '06:20', 380);
+    const wkndWake = parseClockMin(settings.weekendWakeStart, 630);
+    shiftMin = ((wkndWake - baseWake) % 1440 + 1440) % 1440;
+  } else {
+    const extraHrs = Math.min(6, Math.max(0.5, Number(settings.weekendExtraHours ?? 4.1667)));
+    shiftMin = Math.round(extraHrs * 60);
+  }
   const eff = {
     ...settings,
     wakeWindowStart: shiftClockHHMM(settings.wakeWindowStart || '06:20', shiftMin),
@@ -1286,7 +1300,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121201,
+          latestHubBuild: 2026121203,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: (pending || []).map((c) => ({
