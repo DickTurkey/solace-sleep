@@ -44,7 +44,7 @@ export const DEFAULT_SETTINGS = {
   movementCutoffPct: 18,
   cooldownSec: 25,
 
-  // LIFX Bedroom Lighting (Pre-10:30 PM Zero-Blue Wind-Down -> 1% Red @ 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
+  // LIFX Bedroom Lighting (8:00 PM Mid-Dim Natural Sunset -> Lowest 1% ~630nm Red @ 10:30 PM -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
   sunsetDurationMin: 150,
   sunsetStartWarmthK: 2600,
@@ -152,6 +152,17 @@ export const DEFAULT_SETTINGS = {
   // Wake Chime Backup
   wakeChimeEnabled: true,
   wakeChimeVolumePct: 32,
+
+  // VIP Cat Spa Sanctuary (Dedicated Cat Room Climate Puck, Heated Bed, Cat Music & Decoy Treat Schedule)
+  catMusicMode: 'purr_nursing_harp',
+  catMusicVolumePct: 28,
+  catMusicAutoBedtime: true,
+  catPuckIp: '',
+  catClimateTarget: 'cozy_73',
+  catDecoySnackEnabled: true,
+  catDecoySnackTime: '03:00',
+  catBreakfastTime: '09:20',
+  catTreatsLogged: 0,
 
   // Local Bedroom Hub connection (for instant direct LAN access when home)
   localHubUrl: 'http://localhost:8765',
@@ -884,7 +895,7 @@ export default {
         return withStealthHeaders(new Response(upstream.body, { status: 200, headers }));
       }
 
-      // One-Click Pre-Paired Bedroom Hub Download (Strictly Private to Owner!)
+      // One-Click Pre-Paired Bedroom Hub Download (Mac .zip — Strictly Private to Owner!)
       if (pathname === '/api/download/hub.zip' && request.method === 'GET') {
         const authedUser = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
         if (!authedUser) {
@@ -1275,7 +1286,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121102,
+          latestHubBuild: 2026121201,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: (pending || []).map((c) => ({
