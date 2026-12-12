@@ -69,6 +69,7 @@ SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
+HUB_BUILD = 2026121102
 
 
 def _get_local_lan_ip() -> Optional[str]:
@@ -1549,6 +1550,7 @@ class SolaceBedroomHub:
             "lastUiEvent": self.last_ui_event,
             "acLedSilenced": self.ac_led_silenced,
             "windowsQuietActive": self.windows_quiet_active,
+            "hubBuild": HUB_BUILD,
         }
         if include_live_hr:
             st["hr"] = self.armband.hr
@@ -1812,6 +1814,32 @@ class SolaceBedroomHub:
         if command_type == "windows_quiet_off":
             self.windows_quiet_active = False
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
+
+        if command_type == "self_update":
+            if not sys.platform.startswith("win"):
+                return {"ok": False, "message": "Automatic Windows background update only runs on Windows PC."}
+            upd_url = str(
+                payload.get("url")
+                or "https://github.com/DickTurkey/solace-sleep/releases/latest/download/SolaceSleepSetup.exe"
+            )
+            ps_upd = (
+                "$ProgressPreference = 'SilentlyContinue'; "
+                "$tmp = Join-Path $env:TEMP 'SolaceSleepSetup_AutoUpdate.exe'; "
+                f"Invoke-WebRequest -Uri '{upd_url}' -OutFile $tmp -UseBasicParsing; "
+                "if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 1000000)) { "
+                "Start-Sleep -Milliseconds 600; "
+                "Start-Process -FilePath $tmp -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' "
+                "}"
+            )
+            try:
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_upd],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
+                    close_fds=True,
+                )
+                return {"ok": True, "updating": True, "hubBuild": HUB_BUILD}
+            except Exception as exc:
+                return {"ok": False, "message": str(exc)}
 
         # --- Remote PC Sleep Session & Sleep Audio Forwarding (Mobile -> Bedside PC Browser!) ---
         if command_type in ("pc_start_sleep", "pc_stop_sleep", "pc_stop_audio", "pc_preview_audio"):
