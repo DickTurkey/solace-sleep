@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211f';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211f';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211f';
-import { BleArmbandManager } from './ble-armband.js?v=20261211f';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211f';
-import { OvernightSimulator } from './simulator.js?v=20261211f';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211f';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211g';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211g';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211g';
+import { BleArmbandManager } from './ble-armband.js?v=20261211g';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211g';
+import { OvernightSimulator } from './simulator.js?v=20261211g';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211g';
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -244,16 +244,31 @@ class SolaceApp {
       this._toast('Jumped right before pre-wake room heating and ultra-slow dawn sunrise.');
     });
 
-    // Bedtime & Wake Window pickers
+    // Bedtime, Wake Window & Automatic Weekend +3h Sleep-In pickers
     ['inpBedtime', 'inpWakeStart', 'inpWakeEnd'].forEach((id) => {
       $(id).addEventListener('change', () => {
         this.settings.bedtime = $('inpBedtime').value || '22:30';
-        this.settings.wakeWindowStart = $('inpWakeStart').value || '06:30';
-        this.settings.wakeWindowEnd = $('inpWakeEnd').value || '06:45';
+        this.settings.wakeWindowStart = $('inpWakeStart').value || '06:20';
+        this.settings.wakeWindowEnd = $('inpWakeEnd').value || '06:35';
         this._renderNightTimeline();
         this._renderPreHeatBanner();
+        this._renderMasterAllOffBanner();
         this._scheduleSave();
       });
+    });
+
+    this._bindSwitch('chkWeekendSleepIn', 'weekendSleepInEnabled', () => {
+      this._renderNightTimeline();
+      this._renderPreHeatBanner();
+      this._renderMasterAllOffBanner();
+    });
+    $('selWeekendExtraHours').addEventListener('change', (e) => {
+      this.settings.weekendExtraHours = Math.min(6, Math.max(1, Number(e.target.value) || 3));
+      this.sleepEngine.updateSettings(this.settings);
+      this._renderNightTimeline();
+      this._renderPreHeatBanner();
+      this._renderMasterAllOffBanner();
+      this._scheduleSave();
     });
 
     // Smart Self-Learning Sleep Optimizer controls
@@ -1315,7 +1330,12 @@ class SolaceApp {
 
   _renderMasterAllOffBanner(hubStatus = null) {
     const enabled = this.settings.masterAllOffEnabled !== false;
-    const tStr = this._fmtHM(this._parseHM(this.settings.masterAllOffTime || '07:20', '07:20'));
+    const baseMin = this._parseHM(this.settings.masterAllOffTime || '07:20', '07:20');
+    const shiftMin = this.sleepEngine.getWeekendShiftMinutes(this.settings);
+    const effMin = baseMin >= 180 && baseMin < 720 ? (baseMin + shiftMin) % 1440 : baseMin;
+    const tStr = this._fmtHM(effMin);
+    const wkdStr = this._fmtHM(baseMin);
+    const wkndTag = shiftMin > 0 ? ` (Weekend +${this.settings.weekendExtraHours ?? 3}h sleep-in; ${wkdStr} Mon - Fri)` : '';
     const daysLabel =
       this.settings.masterAllOffDays === 'weekdays'
         ? 'Weekdays (Mon - Fri)'
@@ -1335,8 +1355,8 @@ class SolaceApp {
 
     const extra = hubStatus?.lastScheduledAction ? ` • Last run: ${hubStatus.lastScheduledAction}` : '';
     if (enabled) {
-      $('tonightAllOffLabel').innerHTML = `Daily Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}): shuts off ${names.join(', ') || 'selected devices'}.`;
-      $('schedulerLiveNote').innerHTML = `Master All-Off is armed for <strong>${tStr}</strong> (${daysLabel}) on your bedside PC Central Hub${extra}.`;
+      $('tonightAllOffLabel').innerHTML = `Daily Master All-Off is armed for <strong>${tStr}</strong>${wkndTag} (${daysLabel}): shuts off ${names.join(', ') || 'selected devices'}.`;
+      $('schedulerLiveNote').innerHTML = `Master All-Off is armed for <strong>${tStr}</strong>${wkndTag} (${daysLabel}) on your bedside PC Central Hub${extra}.`;
     } else {
       $('tonightAllOffLabel').innerHTML = 'Daily Master All-Off is currently <strong>paused</strong>.';
       $('schedulerLiveNote').innerHTML = 'Master All-Off is paused. Flip the switch above whenever you want everything turned off automatically.';
@@ -2073,6 +2093,8 @@ class SolaceApp {
 
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
+    $('chkWeekendSleepIn').checked = s.weekendSleepInEnabled !== false;
+    $('selWeekendExtraHours').value = String(Math.round(Number(s.weekendExtraHours ?? 3)));
     $('chkAllNightAudio').checked = s.allNightAudioEnabled !== false;
     $('chkSyncedPacer').checked = s.syncedPacerEnabled !== false;
     $('chkPacerKeepDeep').checked = s.syncedPacerKeepSteadyInDeep !== false;
@@ -2165,7 +2187,8 @@ class SolaceApp {
       banner.innerHTML = 'Pre-wake heating is currently turned <strong>off</strong>. Flip the switch above whenever you want your room warmed up before wake time.';
       return;
     }
-    const wakeStart = this._parseHM(s.wakeWindowStart, '06:30');
+    const shiftMin = this.sleepEngine.getWeekendShiftMinutes(s);
+    const wakeStart = (this._parseHM(s.wakeWindowStart, '06:20') + shiftMin) % 1440;
     const heatStart = (wakeStart - s.heatLeadTimeMin + 1440) % 1440;
     const srcText =
       s.heatSource === 'both_boost'
@@ -2173,7 +2196,8 @@ class SolaceApp {
         : s.heatSource === 'ac_heat_only'
           ? '<strong>Wall AC Heat</strong>'
           : '<strong>Fireplace Heat</strong> (flames stay on)';
-    banner.innerHTML = `Wake time is <strong>${this._fmtHM(wakeStart)}</strong>: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
+    const wkndTag = shiftMin > 0 ? ` (Weekend +${s.weekendExtraHours ?? 3}h sleep-in active)` : '';
+    banner.innerHTML = `Upcoming wake time is <strong>${this._fmtHM(wakeStart)}</strong>${wkndTag}: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
     this._updateQuickLabels();
   }
 
@@ -2181,10 +2205,26 @@ class SolaceApp {
     const s = this.settings;
     const bedMin = this._parseHM(s.bedtime, '22:30');
     const sunsetStartMin = (bedMin - (s.sunsetDurationMin || 150) + 1440) % 1440;
-    const wakeMin = this._parseHM(s.wakeWindowStart, '06:30');
-    const heatMin = (wakeMin - (s.heatLeadTimeMin || 40) + 1440) % 1440;
-    const sunriseStartMin = (wakeMin - (s.sunriseDurationMin || 45) + 1440) % 1440;
+    const shiftMin = this.sleepEngine.getWeekendShiftMinutes(s);
+    const baseWakeMin = this._parseHM(s.wakeWindowStart, '06:20');
+    const wakeMin = (baseWakeMin + shiftMin) % 1440;
+    const heatMin = (wakeMin - (s.heatLeadTimeMin || 25) + 1440) % 1440;
+    const sunriseStartMin = (wakeMin - (s.sunriseDurationMin || 20) + 1440) % 1440;
+    const baseAllOff = this._parseHM(s.masterAllOffTime || '07:20', '07:20');
+    const allOffMin = baseAllOff >= 180 && baseAllOff < 720 ? (baseAllOff + shiftMin) % 1440 : baseAllOff;
     const pandoraDelay = Number(s.pandoraDelayAfterWakeMin ?? 5);
+
+    if ($('weekendModeNote')) {
+      const extraHrs = Number(s.weekendExtraHours ?? 3);
+      if (shiftMin > 0) {
+        $('weekendModeNote').innerHTML = `<strong>Weekend Sleep-In Active for Tomorrow Morning (+${extraHrs} hrs):</strong> Bedtime stays the same (${this._fmtHM(bedMin)}), while morning heat (<strong>${this._fmtHM(heatMin)}</strong>), sunrise (<strong>${this._fmtHM(sunriseStartMin)}</strong>), wake-up (<strong>${this._fmtHM(wakeMin)}</strong>), and Master All-Off (<strong>${this._fmtHM(allOffMin)}</strong>) all automatically run ${extraHrs} hours later.`;
+      } else if (s.weekendSleepInEnabled !== false) {
+        const wkndWake = (baseWakeMin + Math.round(extraHrs * 60)) % 1440;
+        $('weekendModeNote').innerHTML = `<strong>Weekday Morning Active:</strong> Wake-up is <strong>${this._fmtHM(baseWakeMin)}</strong> with Master All-Off at <strong>${this._fmtHM(baseAllOff)}</strong>. On Friday &amp; Saturday nights, Saturday &amp; Sunday mornings automatically shift +${extraHrs} hrs to <strong>${this._fmtHM(wkndWake)}</strong>.`;
+      } else {
+        $('weekendModeNote').innerHTML = `Weekend Sleep-In is paused: waking at <strong>${this._fmtHM(baseWakeMin)}</strong> every day.`;
+      }
+    }
 
     const steps = [
       {
