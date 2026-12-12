@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261212d" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261212e" />
   <script>
     (function () {
-      var VER = '20261212d';
+      var VER = '20261212e';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -370,22 +370,60 @@
             </div>
           </div>
 
-          <!-- Mobile Cloud Remote: PC Music, Pandora & Bose Speaker Volume -->
+          <!-- Live Brightness, Color & Volume Sliders + Pandora Remote -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Remote Music &amp; Speaker Control (Bedside PC Hub)</h2>
-                <p class="card-desc" id="pcRemoteStatusText">Control your bedside PC speaker volume, Pandora playback, and sleep mode straight from your phone over cloud sync.</p>
+                <h2 class="card-title">Live Light, Sound &amp; Volume Sliders</h2>
+                <p class="card-desc" id="pcRemoteStatusText">Drag any slider to change your bedside lamp brightness, light color, sleep sound loudness, or Bose speaker volume live.</p>
               </div>
               <span class="badge teal" id="badgePcVolume">Speaker 55%</span>
             </div>
 
-            <div class="slider-group" style="margin-bottom:10px;">
-              <div class="slider-head">
-                <span class="control-label">PC / Bluetooth Bose Speaker Volume</span>
-                <span class="control-val" id="valPcVolume">55%</span>
+            <div class="grid-2" style="gap:14px;margin-bottom:14px;">
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Bedside Light Brightness</span>
+                  <span class="control-val" id="valLiveLightBri">85%</span>
+                </div>
+                <input type="range" id="rngLiveLightBri" min="0" max="100" step="1" value="85" />
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                  <button class="btn btn-sm" type="button" data-light-preset="0,0">Off</button>
+                  <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
+                  <button class="btn btn-sm" type="button" data-light-preset="85,80">85% Dawn</button>
+                  <button class="btn btn-sm btn-primary" type="button" data-light-preset="100,100">100% Full</button>
+                </div>
               </div>
-              <input type="range" id="rngPcVolume" min="0" max="100" step="1" value="55" />
+
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Bedside Light Color (Red to Daylight)</span>
+                  <span class="control-val" id="valLiveLightWarmth">Crisp Daylight</span>
+                </div>
+                <input type="range" id="rngLiveLightWarmth" min="0" max="100" step="1" value="85" />
+                <div class="muted-note" style="font-size:0.78rem;margin-top:6px;">0% = Pure sleep red, 50% = Warm amber, 80% = 5000K morning sun, 100% = 6500K bright white.</div>
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">Sleep Sound / Pink Noise Loudness</span>
+                  <span class="control-val" id="valLiveSleepVol">24%</span>
+                </div>
+                <input type="range" id="rngLiveSleepVol" min="1" max="100" step="1" value="24" />
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-head">
+                  <span class="control-label">PC / Bluetooth Bose Speaker Volume</span>
+                  <span class="control-val" id="valPcVolume">55%</span>
+                </div>
+                <input type="range" id="rngPcVolume" min="0" max="100" step="1" value="55" />
+              </div>
+            </div>
+
+            <div style="margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <input type="url" id="inpQuickPandoraUrl" placeholder="Paste your Pandora station link (e.g. https://www.pandora.com/station/play/...)" style="flex:1;min-width:240px;" />
+              <button class="btn btn-sm btn-primary" type="button" id="btnSaveQuickPandora">Save Station &amp; Play</button>
             </div>
 
             <div class="remote-music-controls">
@@ -1007,10 +1045,10 @@
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
-                    <span class="control-label">Peak Morning Brightness (capped at 70% max)</span>
+                    <span class="control-label">Peak Morning Sunrise Brightness (up to 100%)</span>
                     <span class="control-val" id="valSunriseMax">70%</span>
                   </div>
-                  <input type="range" id="rngSunriseMax" min="20" max="70" step="5" value="70" />
+                  <input type="range" id="rngSunriseMax" min="20" max="100" step="5" value="85" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -2005,6 +2043,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261212d"></script>
+  <script type="module" src="/js/app.js?v=20261212e"></script>
 </body>
 </html>
