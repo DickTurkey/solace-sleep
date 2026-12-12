@@ -66,8 +66,15 @@ export const DEFAULT_SETTINGS = {
   sunriseEnabled: true,
   sunriseDurationMin: 20,
   sunriseStartPct: 1,
-  sunriseMaxPct: 70,
-  sunriseEndWarmthK: 6500, // Blue-enriched morning daylight capped at comfortable 70% max
+  sunriseMaxPct: 85,
+  sunriseEndWarmthK: 5000, // Crisp natural morning sunlight (strong 480nm melanopic peak without harsh 6500K glare)
+  liveLightBriPct: 85,
+  liveLightWarmthPct: 85,
+  dawnChorusEnabled: true,
+  dawnChorusMaxVolPct: 68,
+  wakeChimeEnabled: true,
+  wakeChimeVolumePct: 55,
+  morningVolumeBoostPct: 20,
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Room ALREADY Warm BY Wake-Up Time)
   heatEnabled: true,
@@ -113,7 +120,7 @@ export const DEFAULT_SETTINGS = {
   rokuTvMorningRestore: true,
   rokuTvOnlyRestoreIfUsed: true,
   rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
-  rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info',
   rokuTvStepDelayMs: 650,
 
   // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (5-Min Post-Wake Delay on Bose Speaker)
@@ -227,7 +234,7 @@ export function mergeWithDefaults(raw = {}) {
   merged.weekendExtraHours = Math.min(6, Math.max(0.5, Number(merged.weekendExtraHours ?? 3)));
   merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, Number(merged.allNightWhisperFloorPct ?? 55)));
   merged.syncedPacerDepthPct = Math.min(75, Math.max(10, Number(merged.syncedPacerDepthPct ?? 36)));
-  merged.sunriseMaxPct = Math.min(70, Math.max(20, Number(merged.sunriseMaxPct ?? 70)));
+  merged.sunriseMaxPct = Math.min(100, Math.max(20, Number(merged.sunriseMaxPct ?? 70)));
   merged.masterAllOffTargets = {
     ...DEFAULT_SETTINGS.masterAllOffTargets,
     ...((raw && raw.masterAllOffTargets) || {}),
