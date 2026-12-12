@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""
+SolaceSleep.exe - Silent Windowless Windows Launcher for Solace Sleep.
+- Ensures SolaceHub.exe is running silently in the background (zero black console window).
+- Opens https://solacesleep.us as a clean standalone app window.
+- Pass --stop to cleanly shut down SolaceHub.exe.
+"""
+
 import json
 import os
 import shutil
@@ -80,6 +87,7 @@ def _start_hub_silent() -> None:
 
 
 def _open_app_window(url: str) -> None:
+    fresh_url = f"{url}/?t={int(time.time())}"
     candidates = [
         shutil.which("msedge"),
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -92,7 +100,7 @@ def _open_app_window(url: str) -> None:
         if browser and os.path.exists(browser):
             try:
                 subprocess.Popen(
-                    [browser, f"--app={url}"],
+                    [browser, f"--app={fresh_url}"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=CREATE_NO_WINDOW,
