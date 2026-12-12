@@ -70,7 +70,7 @@ SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121201
+HUB_BUILD = 2026121202
 
 
 def _get_local_lan_ip() -> Optional[str]:
@@ -1050,6 +1050,31 @@ try {{
     $duckPath = "HKCU:\Software\Microsoft\Multimedia\Audio"
     if (-not (Test-Path $duckPath)) {{ New-Item -Path $duckPath -Force | Out-Null }}
     Set-ItemProperty -Path $duckPath -Name "UserDuckingPreference" -Type DWord -Value 3 -Force -ErrorAction SilentlyContinue
+
+    # Kill the Windows volume-slider DING & system beep wav events at the Windows Sound Scheme level (and restore cleanly on wake!)
+    $appsBase = "HKCU:\AppEvents\Schemes\Apps\.Default"
+    $soundEvents = @(".Default", "SystemAsterisk", "SystemExclamation", "SystemHand", "SystemNotification", "Notification.Default", "Notification.IM", "Notification.Mail", "Notification.Reminder", "WindowsUAC")
+    foreach ($ev in $soundEvents) {{
+        $curKey = Join-Path $appsBase "$ev\.Current"
+        $bakKey = Join-Path $appsBase "$ev\.SolaceSaved"
+        if (Test-Path $curKey) {{
+            if ({flag}) {{
+                $curVal = (Get-ItemProperty -Path $curKey -Name "(default)" -ErrorAction SilentlyContinue)."(default)"
+                if ($curVal -and $curVal.Length -gt 0) {{
+                    if (-not (Test-Path $bakKey)) {{ New-Item -Path $bakKey -Force | Out-Null }}
+                    Set-ItemProperty -Path $bakKey -Name "(default)" -Value $curVal -Force -ErrorAction SilentlyContinue
+                }}
+                Set-ItemProperty -Path $curKey -Name "(default)" -Value "" -Force -ErrorAction SilentlyContinue
+            }} else {{
+                if (Test-Path $bakKey) {{
+                    $savedVal = (Get-ItemProperty -Path $bakKey -Name "(default)" -ErrorAction SilentlyContinue)."(default)"
+                    if ($savedVal) {{
+                        Set-ItemProperty -Path $curKey -Name "(default)" -Value $savedVal -Force -ErrorAction SilentlyContinue
+                    }}
+                }}
+            }}
+        }}
+    }}
 }} catch {{}}
 
 $cs = @"
@@ -1111,7 +1136,13 @@ public class WinQuietCtrl {{
             if (pid > 0) {{
                 try {{ pname = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }} catch {{}}
             }}
-            bool isBrowser = (pname == "msedge" || pname == "chrome" || pname == "solacesleep");
+            bool isBrowser = (pname == "msedge" || pname == "msedgewebview2" || pname == "chrome" || pname == "firefox" || pname == "brave" || pname == "opera" || pname == "vivaldi" || pname == "arc" || pname == "solacesleep");
+            if (isBrowser && !isSys) {{
+                // Guarantee browser sleep audio session is 100% unmuted & full mixer volume!
+                vol.SetMute(false, ref empty);
+                vol.SetMasterVolume(1.0f, ref empty);
+                continue;
+            }}
             if (isSys || (!isBrowser && pname != "")) {{
                 if (isSys) {{
                     vol.SetMasterVolume(muteOthers ? 0.0f : 0.25f, ref empty);
