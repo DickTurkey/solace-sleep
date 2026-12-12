@@ -331,7 +331,7 @@ export class OvernightSleepEngine {
       };
     }
 
-    if (minsUntilBed <= 1 && minsUntilBed >= -360) {
+    if (minsUntilBed <= 1 && minsUntilBed >= -600) {
       return {
         stage: 'post_bedtime',
         nowMin,
@@ -511,7 +511,7 @@ export class OvernightSleepEngine {
           this._logEvent(
             `Dimming bedside light slowly over ${sunsetDur} min so it reaches barely-visible 1% zero-blue sleep red right at ${this._formatClock(bedMin)}.`
           );
-        } else if (minsUntilBed < 2 && minsUntilBed >= -300) {
+        } else if (minsUntilBed < 2 && minsUntilBed >= -600) {
           this.activeSunsetDurationMin = 1;
           this.didSunsetHoldLog = true;
           this._roomAction('light_barely_visible_red', { pct: 1 });
