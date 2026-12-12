@@ -166,6 +166,17 @@ export const DEFAULT_SETTINGS = {
   dawnChorusEnabled: true,
   dawnChorusMaxVolPct: 48,
 
+  // VIP Cat Spa Sanctuary (Dedicated Cat Room Climate Puck, Heated Bed, Cat Music & Decoy Treat Schedule)
+  catMusicMode: 'purr_nursing_harp', // 'purr_nursing_harp' | 'pure_mother_purr' | 'hearth_window_birds'
+  catMusicVolumePct: 28,
+  catMusicAutoBedtime: true,
+  catPuckIp: '',
+  catClimateTarget: 'cozy_73', // 'cozy_73' | 'summer_74'
+  catDecoySnackEnabled: true,
+  catDecoySnackTime: '03:00',
+  catBreakfastTime: '09:20',
+  catTreatsLogged: 0,
+
   // Local Bedroom Hub URL (instant LAN control when on Surface Pro / Mac)
   localHubUrl: 'http://localhost:8765',
 };
