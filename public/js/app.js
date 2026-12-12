@@ -9,13 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211g';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211g';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211g';
-import { BleArmbandManager } from './ble-armband.js?v=20261211g';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211g';
-import { OvernightSimulator } from './simulator.js?v=20261211g';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211g';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261211h';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261211h';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261211h';
+import { BleArmbandManager } from './ble-armband.js?v=20261211h';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261211h';
+import { OvernightSimulator } from './simulator.js?v=20261211h';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261211h';
+
+const LATEST_HUB_BUILD = 2026121102;
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -212,7 +214,15 @@ class SolaceApp {
     $('btnOledMode').addEventListener('click', () => this._enterOledMode());
     $('btnCalmRescueHero').addEventListener('click', () => this._toggleManualCalmRescue());
     $('btnReloadApp').addEventListener('click', async () => {
+      const btn = $('btnReloadApp');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Updating...';
+      }
       try {
+        if (this.lastHubStatus?.hubBuild && Number(this.lastHubStatus.hubBuild) < LATEST_HUB_BUILD) {
+          await this.api.sendHubCommand('self_update', {}, this.settings.localHubUrl).catch(() => {});
+        }
         if ('caches' in window) {
           const keys = await caches.keys();
           await Promise.all(keys.map((k) => caches.delete(k)));
@@ -1634,6 +1644,10 @@ class SolaceApp {
       quickBadge.textContent = info.mode === 'local' ? 'Live Direct' : 'Live Cloud';
 
       const st = info.status || {};
+      this.lastHubStatus = st;
+      this.lastHubMode = info.mode;
+      if ($('btnTopDownload')) $('btnTopDownload').style.display = info.mode === 'local' ? 'none' : '';
+      if ($('btnSideDownload')) $('btnSideDownload').style.display = info.mode === 'local' ? 'none' : '';
 
       // Automatic Zero-Paste Cloud Pairing: if signed in on Bedside PC & local Hub isn't paired yet, pair automatically!
       if (
@@ -1840,6 +1854,10 @@ class SolaceApp {
         }
       }
     } else {
+      this.lastHubStatus = null;
+      this.lastHubMode = 'offline';
+      if ($('btnTopDownload')) $('btnTopDownload').style.display = '';
+      if ($('btnSideDownload')) $('btnSideDownload').style.display = '';
       if ($('hubInstallCardWrap')) $('hubInstallCardWrap').style.display = '';
       if ($('hubConnectedCompactWrap')) $('hubConnectedCompactWrap').style.display = 'none';
       dot.className = 'status-dot';
