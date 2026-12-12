@@ -165,7 +165,7 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Tonight's Sleep Timeline</h2>
-                <p class="card-desc">Adjust your bedtime and wake window anytime. Every step recalculates automatically.</p>
+                <p class="card-desc">Same evening bedtime every night, with automatic extra sleep on Saturday and Sunday mornings.</p>
               </div>
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex-shrink:0;">
                 <label class="field-stack" style="gap:2px;">
@@ -173,15 +173,28 @@
                   <input type="time" id="inpBedtime" value="22:30" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Wake Time (70% Max Sun)</span>
+                  <span style="font-size:0.72rem;color:var(--text-soft);">Weekday Wake</span>
                   <input type="time" id="inpWakeStart" value="06:20" />
                 </label>
                 <label class="field-stack" style="gap:2px;">
                   <span style="font-size:0.72rem;color:var(--text-soft);">Latest Wake</span>
                   <input type="time" id="inpWakeEnd" value="06:35" />
                 </label>
+                <div class="field-stack" style="gap:2px;">
+                  <span style="font-size:0.72rem;color:var(--text-soft);">Weekend Extra Sleep</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <select id="selWeekendExtraHours" style="padding:6px 8px;border-radius:10px;">
+                      <option value="1">+1 hr (Sat/Sun)</option>
+                      <option value="2">+2 hrs (Sat/Sun)</option>
+                      <option value="3" selected>+3 hrs (Sat/Sun)</option>
+                      <option value="4">+4 hrs (Sat/Sun)</option>
+                    </select>
+                    <label class="switch"><input type="checkbox" id="chkWeekendSleepIn" checked /><span class="switch-track"></span></label>
+                  </div>
+                </div>
               </div>
             </div>
+            <div class="muted-note" id="weekendModeNote" style="margin-bottom:10px;"></div>
             <div class="timeline-strip" id="timelineStrip"></div>
           </div>
 
@@ -1646,6 +1659,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261211f"></script>
+  <script type="module" src="/js/app.js?v=20261211g"></script>
 </body>
 </html>
