@@ -55,8 +55,8 @@ export const DEFAULT_SETTINGS = {
   sunriseEnabled: true,
   sunriseDurationMin: 45,
   sunriseStartPct: 1,
-  sunriseMaxPct: 70,
-  sunriseEndWarmthK: 6500,
+  sunriseMaxPct: 85,
+  sunriseEndWarmthK: 5000,
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost — Room ALREADY Warm BY Wake-Up Time!)
   heatEnabled: true,
@@ -102,7 +102,7 @@ export const DEFAULT_SETTINGS = {
   rokuTvMorningRestore: true,
   rokuTvOnlyRestoreIfUsed: true,
   rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
-  rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info',
   rokuTvStepDelayMs: 650,
 
   // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (5-Min Post-Wake Delay on Bose Speaker!)
@@ -150,9 +150,12 @@ export const DEFAULT_SETTINGS = {
     pandora: { enabled: false, onTime: '06:45', offTime: '07:20', days: 'all' },
   },
 
-  // Wake Chime Backup
+  // Wake Chime Backup (+20% boosted McFarlane 108 BPM ~500 Hz anti-inertia melody)
   wakeChimeEnabled: true,
-  wakeChimeVolumePct: 32,
+  wakeChimeVolumePct: 55,
+  dawnChorusEnabled: true,
+  dawnChorusMaxVolPct: 68,
+  morningVolumeBoostPct: 20,
 
   // VIP Cat Spa Sanctuary (Dedicated Cat Room Climate Puck, Heated Bed, Cat Music & Decoy Treat Schedule)
   catMusicMode: 'purr_nursing_harp',
@@ -1300,7 +1303,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121203,
+          latestHubBuild: 2026121204,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: (pending || []).map((c) => ({
