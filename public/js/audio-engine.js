@@ -279,8 +279,8 @@ export class SolaceAudioEngine {
       }
     }
 
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      try { await this.ctx.resume(); } catch {}
     }
     return this.ctx;
   }
@@ -405,7 +405,8 @@ export class SolaceAudioEngine {
 
   _percentToDb(pct) {
     const c = Math.max(1, Math.min(100, pct));
-    return -44 + ((c - 1) / 99) * 38;
+    // Calibrated for rich, clearly audible bedside Bose speaker playback (-24 dBFS at 1% -> -14 dBFS at 48% -> -3 dBFS at 100%)
+    return -24 + ((c - 1) / 99) * 21;
   }
 
   _percentToLinear(pct) {
@@ -423,7 +424,10 @@ export class SolaceAudioEngine {
       this.studioAudioEl.volume = Math.max(0.02, Math.min(1.0, pct / 100));
     }
     if (this.ctx && this.onsetGain && this.onsetModeRunning) {
-      this.onsetGain.gain.setTargetAtTime(this._percentToLinear(pct), this.ctx.currentTime, 0.08);
+      const now = this.ctx.currentTime;
+      this.onsetGain.gain.cancelScheduledValues(now);
+      this.onsetGain.gain.setValueAtTime(Math.max(0.0002, this.onsetGain.gain.value), now);
+      this.onsetGain.gain.setTargetAtTime(this._percentToLinear(pct), now, 0.12);
     }
   }
 
@@ -477,8 +481,8 @@ export class SolaceAudioEngine {
 
     const targetGain = this._percentToLinear(this.onsetVolumePct);
     this.onsetGain.gain.cancelScheduledValues(now);
-    this.onsetGain.gain.setValueAtTime(0.0001, now);
-    this.onsetGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, targetGain), now + 2.8);
+    this.onsetGain.gain.setValueAtTime(Math.max(0.0005, targetGain * 0.25), now);
+    this.onsetGain.gain.exponentialRampToValueAtTime(Math.max(0.001, targetGain), now + 1.1);
 
     if (resolvedMode === 'biometric_rem_hum') {
       // ALL-NIGHT BIOMETRIC SLOW HUM (REM-SAFE CLOSED-LOOP):
@@ -494,62 +498,72 @@ export class SolaceAudioEngine {
       stageGain.gain.setValueAtTime(1.0, now);
       stageGain.connect(this.onsetGain);
 
+      const isSpeaker = this.outputDevice !== 'headphones';
+      const initCutoff = isSpeaker ? 380 : 315;
+
       const lpf1 = this.ctx.createBiquadFilter();
       lpf1.type = 'lowpass';
-      lpf1.frequency.setValueAtTime(315, now);
+      lpf1.frequency.setValueAtTime(initCutoff, now);
       lpf1.Q.value = 0.707;
 
       const lpf2 = this.ctx.createBiquadFilter();
       lpf2.type = 'lowpass';
-      lpf2.frequency.setValueAtTime(315, now);
+      lpf2.frequency.setValueAtTime(initCutoff, now);
       lpf2.Q.value = 0.707;
 
       lpf1.connect(lpf2);
       lpf2.connect(stageGain);
 
       const envNode = this.ctx.createGain();
-      envNode.gain.setValueAtTime(0.72, now);
+      envNode.gain.setValueAtTime(isSpeaker ? 0.92 : 0.76, now);
       envNode.connect(lpf1);
 
       const osc1 = this.ctx.createOscillator();
       const osc2 = this.ctx.createOscillator();
       const osc3 = this.ctx.createOscillator();
+      const osc4 = this.ctx.createOscillator();
       osc1.type = 'sine';
       osc2.type = 'sine';
       osc3.type = 'triangle';
+      osc4.type = 'sine';
 
       const initF0 = 72.0;
       osc1.frequency.setValueAtTime(initF0, now);
-      osc2.frequency.setValueAtTime(initF0 * 2.0, now);
-      osc3.frequency.setValueAtTime(initF0 * 3.0, now);
+      osc2.frequency.setValueAtTime(initF0 * 2.0, now); // 144 Hz warm Bose chest resonance
+      osc3.frequency.setValueAtTime(initF0 * 3.0, now); // 216 Hz rich cello fifth body
+      osc4.frequency.setValueAtTime(initF0 * 1.5, now); // 108 Hz warm acoustic fifth
 
       const g1 = this.ctx.createGain();
       const g2 = this.ctx.createGain();
       const g3 = this.ctx.createGain();
-      g1.gain.setValueAtTime(0.58, now);
-      g2.gain.setValueAtTime(0.22, now); // ~ -8.5 dB missing-fundamental Bose warmth
-      g3.gain.setValueAtTime(0.095, now); // ~ -15.7 dB soft fifth overtone
+      const g4 = this.ctx.createGain();
+      g1.gain.setValueAtTime(0.55, now);
+      g2.gain.setValueAtTime(isSpeaker ? 0.52 : 0.28, now); // Rich 116-148 Hz speaker projection so portable Bluetooth speakers never drop out!
+      g3.gain.setValueAtTime(isSpeaker ? 0.26 : 0.13, now); // Warm 174-222 Hz velvet harmonic
+      g4.gain.setValueAtTime(isSpeaker ? 0.34 : 0.16, now); // Warm 87-110 Hz A2 cello fundamental
 
       osc1.connect(g1); g1.connect(envNode);
       osc2.connect(g2); g2.connect(envNode);
       osc3.connect(g3); g3.connect(envNode);
+      osc4.connect(g4); g4.connect(envNode);
       osc1.start(now);
       osc2.start(now);
       osc3.start(now);
+      osc4.start(now);
 
-      // Subtle <160 Hz organic brown velvet cushion (-21 dB below fundamental so it feels warm & living, never synthetic)
-      const velvetSrc = this._createContinuousNoiseNode('brown', now);
+      // Warm <380 Hz pink-velvet sleep cushion so Bose speaker has soothing audible body alongside harmonic hum
+      const velvetSrc = this._createContinuousNoiseNode('pink', now);
       const velvetLpf = this.ctx.createBiquadFilter();
       velvetLpf.type = 'lowpass';
-      velvetLpf.frequency.setValueAtTime(155, now);
+      velvetLpf.frequency.setValueAtTime(isSpeaker ? 360 : 220, now);
       velvetLpf.Q.value = 0.65;
       const velvetGain = this.ctx.createGain();
-      velvetGain.gain.setValueAtTime(0.085, now);
+      velvetGain.gain.setValueAtTime(isSpeaker ? 0.24 : 0.14, now);
       velvetSrc.connect(velvetLpf);
       velvetLpf.connect(velvetGain);
       velvetGain.connect(lpf1);
 
-      this.onsetNodes = [osc1, osc2, osc3, g1, g2, g3, velvetSrc, velvetLpf, velvetGain, envNode, lpf1, lpf2, stageGain];
+      this.onsetNodes = [osc1, osc2, osc3, osc4, g1, g2, g3, g4, velvetSrc, velvetLpf, velvetGain, envNode, lpf1, lpf2, stageGain];
       this.overnightLpfNodes = [lpf1, lpf2];
 
       let curF0 = initF0;
@@ -597,9 +611,9 @@ export class SolaceAudioEngine {
           tgtPulseDepth = 0.34;
           tgtMayerHz = 0.10;
           tgtMayerDepth = 0.16;
-          tgtLpf = 315 - driftFrac * 45;
-          tgtG2 = 0.22;
-          tgtG3 = 0.095;
+          tgtLpf = (isSpeaker ? 380 : 315) - driftFrac * 45;
+          tgtG2 = isSpeaker ? 0.52 : 0.26;
+          tgtG3 = isSpeaker ? 0.28 : 0.12;
           tgtScale = 1.0;
         } else if (st.stage === 'nrem_deep') {
           tgtF0 = 58.0;
@@ -697,6 +711,7 @@ export class SolaceAudioEngine {
         osc1.frequency.setTargetAtTime(curF0, ct, 0.06);
         osc2.frequency.setTargetAtTime(curF0 * 2.0, ct, 0.06);
         osc3.frequency.setTargetAtTime(curF0 * 3.0, ct, 0.06);
+        osc4.frequency.setTargetAtTime(curF0 * 1.5, ct, 0.06);
         g2.gain.setTargetAtTime(curG2, ct, 0.08);
         g3.gain.setTargetAtTime(curG3, ct, 0.08);
         lpf1.frequency.setTargetAtTime(curLpf, ct, 0.08);
@@ -742,10 +757,23 @@ export class SolaceAudioEngine {
       }
 
       const padMaster = this.ctx.createGain();
-      padMaster.gain.value = 0.44;
+      padMaster.gain.value = 0.78;
       padMaster.connect(darknessLpf1);
       if (hallConvolver) padMaster.connect(hallConvolver);
       created.push(padMaster);
+
+      // Continuous, seamless warm filtered pink-noise sleep cushion beneath the relaxing slow chords
+      const pinkBedSrc = this._createContinuousNoiseNode('pink', now);
+      const pinkBedLpf = this.ctx.createBiquadFilter();
+      pinkBedLpf.type = 'lowpass';
+      pinkBedLpf.frequency.setValueAtTime(520, now);
+      pinkBedLpf.Q.value = 0.65;
+      const pinkBedGain = this.ctx.createGain();
+      pinkBedGain.setValueAtTime ? pinkBedGain.setValueAtTime(0.22, now) : (pinkBedGain.gain.value = 0.22);
+      pinkBedSrc.connect(pinkBedLpf);
+      pinkBedLpf.connect(pinkBedGain);
+      pinkBedGain.connect(darknessLpf1);
+      created.push(pinkBedSrc, pinkBedLpf, pinkBedGain);
 
       const voiceOscs = [];
       let chordIdx = 0;
@@ -756,7 +784,7 @@ export class SolaceAudioEngine {
         osc.detune.value = (idx % 2 === 0 ? 1 : -1) * (3.5 + idx);
 
         const g = this.ctx.createGain();
-        g.gain.value = idx === 0 ? 0.36 : 0.17;
+        g.gain.value = idx === 0 ? 0.42 : 0.24;
         osc.connect(g);
         g.connect(padMaster);
         osc.start(now);
@@ -791,7 +819,7 @@ export class SolaceAudioEngine {
         const depth = elapsedMin < 18 ? 0.18 * (1 - Math.max(0, elapsedMin - 12) / 8) : 0.0;
         pulsePhase = (pulsePhase + 2 * Math.PI * (bpm / 60) * dt) % (2 * Math.PI);
         const norm = (1.0 + depth * Math.sin(pulsePhase)) / Math.sqrt(1.0 + 0.5 * depth * depth);
-        padMaster.gain.setTargetAtTime(0.44 * norm, this.ctx.currentTime, 0.06);
+        padMaster.gain.setTargetAtTime(0.78 * norm, this.ctx.currentTime, 0.06);
       }, 50);
 
       this.onsetNodes = created;
