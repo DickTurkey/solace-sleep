@@ -1,5 +1,9 @@
+; Solace Sleep - Native Windows PC Installer (Inno Setup 6)
+; Automatically stops & removes any previous Solace Hub batch/zip/exe installation,
+; installs a 100% silent background hub (zero black box), and launches Solace cleanly.
+
 #define MyAppName "Solace Sleep"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "Solace Sleep"
 #define MyAppURL "https://solacesleep.us"
 #define MyAppExeName "SolaceSleep.exe"
@@ -23,8 +27,9 @@ Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+SetupIconFile=hub\solace.ico
 UninstallDisplayName={#MyAppName}
-UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayIcon={app}\solace.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -36,12 +41,13 @@ Name: "startup"; Description: "Start Solace Hub silently in the background when 
 [Files]
 Source: "dist\SolaceHub.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\SolaceSleep.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "hub\solace.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Solace Sleep"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\Stop Background Hub"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--stop"
+Name: "{group}\Solace Sleep"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\solace.ico"
+Name: "{group}\Stop Background Hub"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--stop"; IconFilename: "{app}\solace.ico"
 Name: "{group}\Uninstall Solace Sleep"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\Solace Sleep"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{userdesktop}\Solace Sleep"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\solace.ico"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SolaceSleepHub"; ValueData: """{app}\{#MyHubExeName}"""; Flags: uninsdeletevalue; Tasks: startup
@@ -59,6 +65,8 @@ var
   ResultCode: Integer;
   PsCmd: String;
 begin
+  // Stop any running older SolaceHub.exe, Python solace_hub.py, or process on port 8765,
+  // and remove old batch/zip shortcuts & extracted Solace-Bedroom-Hub folders cleanly.
   PsCmd :=
     '-NoProfile -WindowStyle Hidden -Command "' +
     'Stop-Process -Name SolaceHub,SolaceSleep -Force -ErrorAction SilentlyContinue; ' +
@@ -75,9 +83,15 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  RefreshCode: Integer;
 begin
   if CurStep = ssInstall then
   begin
     CleanupPreviousVersions();
+  end;
+  if CurStep = ssPostInstall then
+  begin
+    Exec('ie4uinit.exe', '-show', '', SW_HIDE, ewWaitUntilTerminated, RefreshCode);
   end;
 end;
