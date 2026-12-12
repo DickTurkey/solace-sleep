@@ -9,17 +9,18 @@ export const DEFAULT_SETTINGS = {
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
   weekendSleepInEnabled: true,
-  weekendExtraHours: 3,
+  weekendWakeStart: '10:30',
+  weekendExtraHours: 4.1667,
   smartLightSleepWake: true,
   autoDailySunAndHeat: true,
 
   // Falling Asleep & All-Night Biometric REM-Safe Audio (Sandler 2016; Ngo 2013; Ermis 2010; Basner 2026; Osorio-Forero 2025)
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'biometric_rem_hum', // 'biometric_rem_hum' | 'studio_hypnotic_master' | 'cello_harmonic_drone' | 'stereo_sleep_tones' | 'steady_rain' | 'pink_masking' | 'brown_masking' | 'studio_file_master' | 'custom_track' | 'off'
+  onsetSoundMode: 'pink_masking', // 'pink_masking' | 'biometric_rem_hum' | 'studio_hypnotic_master' | 'cello_harmonic_drone' | 'stereo_sleep_tones' | 'steady_rain' | 'brown_masking' | 'studio_file_master' | 'custom_track' | 'off'
   onsetVolumePct: 24,
   allNightAudioEnabled: true,
   allNightWhisperFloorPct: 55,
-  syncedPacerEnabled: true,
+  syncedPacerEnabled: false,
   syncedPacerStyle: 'vagal_harmonic_tide', // 'vagal_harmonic_tide' | 'cardiac_pendulum'
   syncedPacerDepthPct: 36,
   syncedPacerKeepSteadyInDeep: true,
@@ -111,9 +112,9 @@ export const DEFAULT_SETTINGS = {
   rokuTvAutoOffOnSleep: true,
   rokuTvMorningRestore: true,
   rokuTvOnlyRestoreIfUsed: true,
-  rokuTvNightMacro: 'Info,Down,Select,Down,Right,Back',
-  rokuTvNormalMacro: 'Info,Down,Select,Down,Left,Back',
-  rokuTvStepDelayMs: 600,
+  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvStepDelayMs: 650,
 
   // Morning Up-and-Moving Pandora Auto-Play & Mobile Cloud Remote (5-Min Post-Wake Delay on Bose Speaker)
   pandoraEnabled: true,
