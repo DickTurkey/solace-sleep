@@ -64,12 +64,13 @@ else:
 CONFIG_FILE = BASE_DIR / "hub_config.json"
 IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
 PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
+LIFX_CACHE_FILE = BASE_DIR / "lifx_bulbs_local.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121102
+HUB_BUILD = 2026121201
 
 
 def _get_local_lan_ip() -> Optional[str]:
@@ -94,10 +95,36 @@ class LifxLanController:
     """Pure-Python LIFX LAN binary protocol (zero cloud, zero LIFX app needed)."""
 
     def __init__(self):
-        self.lights: Dict[str, Dict[str, Any]] = {}  # mac_hex -> {ip, mac_bytes, label}
+        self.lights: Dict[str, Dict[str, Any]] = {}  # mac_hex -> {ip, mac, target, label}
         self._source_id = 0x534F4C43  # 'SOLC'
         self._seq = 1
         self._active_ramp_task: Optional[asyncio.Task] = None
+        self._load_cached_lights()
+
+    def _load_cached_lights(self):
+        if LIFX_CACHE_FILE.exists():
+            try:
+                rows = json.loads(LIFX_CACHE_FILE.read_text("utf-8"))
+                for r in rows if isinstance(rows, list) else []:
+                    ip = str(r.get("ip", "")).strip()
+                    mac = str(r.get("mac", "")).strip()
+                    if ip and mac:
+                        raw_bytes = bytes(int(x, 16) for x in mac.split(":")[:6]) + b"\x00\x00"
+                        self.lights[mac] = {
+                            "ip": ip,
+                            "mac": mac,
+                            "target": raw_bytes,
+                            "label": str(r.get("label") or f"LIFX ({ip})"),
+                        }
+            except Exception:
+                pass
+
+    def _save_cached_lights(self):
+        try:
+            rows = [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
+            LIFX_CACHE_FILE.write_text(json.dumps(rows, indent=2), "utf-8")
+        except Exception:
+            pass
 
     def _next_seq(self) -> int:
         self._seq = (self._seq + 1) % 256
@@ -127,7 +154,21 @@ class LifxLanController:
             except Exception:
                 sock.bind(("", 0))
             pkt = self._build_packet(2, b"", tagged=True)  # GetService (2)
-            sock.sendto(pkt, ("255.255.255.255", LIFX_PORT))
+            bcast_targets = ["255.255.255.255"]
+            if lan_ip and lan_ip.count(".") == 3:
+                sub_bcast = ".".join(lan_ip.split(".")[:3]) + ".255"
+                if sub_bcast not in bcast_targets:
+                    bcast_targets.insert(0, sub_bcast)
+            for bt in bcast_targets:
+                try:
+                    sock.sendto(pkt, (bt, LIFX_PORT))
+                except Exception:
+                    pass
+            for cached_light in list(self.lights.values()):
+                try:
+                    sock.sendto(pkt, (cached_light["ip"], LIFX_PORT))
+                except Exception:
+                    pass
             deadline = time.time() + timeout
             while time.time() < deadline:
                 try:
@@ -151,20 +192,30 @@ class LifxLanController:
             sock.close()
 
         if found:
-            self.lights = found
+            self.lights.update(found)
+            self._save_cached_lights()
         return [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
 
     def _send_to_all(self, msg_type: int, payload: bytes):
+        if not self.lights:
+            self.discover_sync(1.1)
+        lan_ip = _get_local_lan_ip() or ""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try:
+            if lan_ip:
+                try:
+                    sock.bind((lan_ip, 0))
+                except Exception:
+                    pass
             if self.lights:
                 for light in self.lights.values():
                     pkt = self._build_packet(msg_type, payload, target=light["target"], tagged=False)
                     sock.sendto(pkt, (light["ip"], LIFX_PORT))
             else:
-                # Broadcast fallback so bulbs respond even before manual scan
                 pkt = self._build_packet(msg_type, payload, tagged=True)
+                if lan_ip and lan_ip.count(".") == 3:
+                    sock.sendto(pkt, (".".join(lan_ip.split(".")[:3]) + ".255", LIFX_PORT))
                 sock.sendto(pkt, ("255.255.255.255", LIFX_PORT))
         finally:
             sock.close()
@@ -309,6 +360,7 @@ class BestConPuckController:
         self.ip: Optional[str] = None
         self.pucks: Dict[str, Any] = {}  # ip -> broadlink device
         self.downstairs_ip: Optional[str] = None
+        self.cat_puck_ip: Optional[str] = None
         self.codes: Dict[str, Dict[str, Any]] = {}
         self._load_local_codes()
 
@@ -375,13 +427,19 @@ class BestConPuckController:
                 if not self.ip or self.ip not in self.pucks:
                     self.ip = found_ips[0]
                     self.device = self.pucks[self.ip]
-                # Automatically assign a 2nd detected puck as the Downstairs puck!
+                # Automatically assign 2nd / 3rd detected pucks (Downstairs + Cat Room Puck!)
                 other_ips = [x for x in found_ips if x != self.ip]
                 if other_ips and (not self.downstairs_ip or self.downstairs_ip not in self.pucks):
                     self.downstairs_ip = other_ips[0]
+                rem_ips = [x for x in other_ips if x != self.downstairs_ip]
+                if rem_ips and (not self.cat_puck_ip or self.cat_puck_ip not in self.pucks):
+                    self.cat_puck_ip = rem_ips[0]
+                elif other_ips and not self.cat_puck_ip:
+                    self.cat_puck_ip = other_ips[-1]
                 return {
                     "ip": self.ip,
                     "downstairsIp": self.downstairs_ip,
+                    "catPuckIp": self.cat_puck_ip,
                     "allPucks": found_ips,
                     "model": str(getattr(self.device, "model", "BestCon RM4C Mini")),
                 }
@@ -389,7 +447,13 @@ class BestConPuckController:
             print(f"[Puck] Discovery note: {exc}")
         return None
 
-    def _pick_device_for_slot(self, slot_key: str, device_group: str = ""):
+    def _pick_device_for_slot(self, slot_key: str, device_group: str = "", explicit_ip: str = ""):
+        exp = str(explicit_ip or "").strip()
+        if exp and exp in self.pucks:
+            return self.pucks[exp]
+        is_cat = slot_key.startswith("cat_") or device_group == "cat"
+        if is_cat and self.cat_puck_ip and self.cat_puck_ip in self.pucks:
+            return self.pucks[self.cat_puck_ip]
         is_downstairs = slot_key.startswith("downstairs_") or device_group == "downstairs"
         if is_downstairs and self.downstairs_ip and self.downstairs_ip in self.pucks:
             return self.pucks[self.downstairs_ip]
@@ -1527,6 +1591,8 @@ class SolaceBedroomHub:
             "puckConnected": self.puck.device is not None,
             "puckIp": self.puck.ip,
             "downstairsPuckIp": self.puck.downstairs_ip,
+            "catPuckIp": self.puck.cat_puck_ip,
+            "allPuckIps": list(self.puck.pucks.keys()),
             "puckCount": len(self.puck.pucks),
             "kasaPlugs": list(self.kasa.plugs.values()),
             "catPlugIp": self.kasa.cat_plug_ip,
@@ -1726,7 +1792,16 @@ class SolaceBedroomHub:
         if command_type == "downstairs_heat_off":
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "downstairs_heat_off")
 
-        # --- Cat Heated Bed (TP-Link Kasa Wi-Fi Smart Plug in Cat's Room!) ---
+        # --- Cat Heated Bed & VIP Cat Spa Room Climate (Cat Room BestCon Puck + Kasa Smart Plug!) ---
+        if command_type in ("cat_ac_warm", "cat_ac_cool", "cat_ac_off", "cat_ac_display_off"):
+            explicit_cat_puck = str(payload.get("puckIp", "") or self.settings.get("catPuckIp", "")).strip()
+            if explicit_cat_puck:
+                self.puck.cat_puck_ip = explicit_cat_puck
+            if command_type in ("cat_ac_warm", "cat_ac_cool") and "cat_ac_display_off" in self.puck.codes:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "cat_ac_display_off")
+                await asyncio.sleep(0.75)
+            return await loop.run_in_executor(None, self.puck.send_slot_sync, command_type)
+
         if command_type == "discover_plugs":
             plugs = await self.kasa.discover()
             return {"ok": True, "plugs": plugs, "catPlugIp": self.kasa.cat_plug_ip}
@@ -2056,6 +2131,23 @@ class SolaceBedroomHub:
                 except Exception:
                     pass
 
+    async def hardware_watchdog_loop(self):
+        """Automatically re-discovers LIFX bulbs, BestCon pucks, or Roku TV if switched on after PC boot."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(45.0)
+            try:
+                if not self.lifx.lights:
+                    await loop.run_in_executor(None, self.lifx.discover_sync, 1.5)
+                if self.puck.device is None:
+                    await loop.run_in_executor(None, self.puck.discover_sync, 2)
+                if not self.roku.ip:
+                    ips = await loop.run_in_executor(None, self.roku.discover_sync, 1.5)
+                    if ips:
+                        await self.roku.get_device_info(ips[0])
+            except Exception:
+                pass
+
     async def start(self):
         loop = asyncio.get_running_loop()
         print("==================================================")
@@ -2077,6 +2169,7 @@ class SolaceBedroomHub:
         self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
         asyncio.create_task(self.scheduler.run_forever())
         asyncio.create_task(self.windows_quiet_watchdog_loop())
+        asyncio.create_task(self.hardware_watchdog_loop())
 
         runner = web.AppRunner(self.build_http_app())
         await runner.setup()
