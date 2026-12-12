@@ -188,7 +188,7 @@ export class OvernightSleepEngine {
       }
       const now = new Date();
       const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-      const wakeMin = this._parseClockMinutes(this.settings.wakeWindowStart, '06:20');
+      const wakeMin = this.getEffectiveWakeMinutes(this.settings, now);
       const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 20));
       let minsUntilWake = wakeMin - nowMin;
       if (minsUntilWake > 720) minsUntilWake -= 1440;
@@ -258,12 +258,34 @@ export class OvernightSleepEngine {
     }
   }
 
+  getUpcomingWakeDayIndex(nowDate = new Date()) {
+    const d = nowDate.getDay(); // 0=Sun .. 5=Fri, 6=Sat
+    return nowDate.getHours() >= 12 ? (d + 1) % 7 : d;
+  }
+
+  isUpcomingWakeWeekend(settings = this.settings, nowDate = new Date()) {
+    if (!settings || settings.weekendSleepInEnabled === false) return false;
+    const wakeDay = this.getUpcomingWakeDayIndex(nowDate);
+    return wakeDay === 0 || wakeDay === 6; // Saturday (6) or Sunday (0) morning
+  }
+
+  getWeekendShiftMinutes(settings = this.settings, nowDate = new Date()) {
+    if (!this.isUpcomingWakeWeekend(settings, nowDate)) return 0;
+    const hrs = Math.min(6, Math.max(0.5, Number(settings?.weekendExtraHours ?? 3)));
+    return Math.round(hrs * 60);
+  }
+
+  getEffectiveWakeMinutes(settings = this.settings, nowDate = new Date()) {
+    const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
+    return (baseWake + this.getWeekendShiftMinutes(settings, nowDate)) % 1440;
+  }
+
   computeSchedulePosition(settings = this.settings, nowDate = new Date()) {
     const s = settings || {};
     const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes() + nowDate.getSeconds() / 60;
     const bedMin = this._parseClockMinutes(s.bedtime, '22:30');
     const sunsetDur = Math.max(15, Number(s.sunsetDurationMin) || 120);
-    const wakeMin = this._parseClockMinutes(s.wakeWindowStart, '06:20');
+    const wakeMin = this.getEffectiveWakeMinutes(s, nowDate);
     const sunriseDur = Math.max(10, Number(s.sunriseDurationMin) || 20);
     const startVol = Math.max(5, Math.min(75, Number(s.onsetStartVolumePct ?? 12)));
     const peakVol = Math.max(startVol, Math.min(100, Number(s.onsetPeakVolumePct ?? 75)));
@@ -654,10 +676,10 @@ export class OvernightSleepEngine {
   _computeNightDurationHours() {
     const now = new Date();
     const nowMin = now.getHours() * 60 + now.getMinutes();
-    const wakeStart = this._parseClockMinutes(this.settings?.wakeWindowStart, '06:30');
+    const wakeStart = this.getEffectiveWakeMinutes(this.settings, now);
     let diff = wakeStart - nowMin;
     if (diff <= 30) diff += 1440;
-    return Math.max(1.5, Math.min(11, diff / 60));
+    return Math.max(1.5, Math.min(16, diff / 60));
   }
 
   /**
