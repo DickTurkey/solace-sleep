@@ -48,6 +48,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch Solace Sleep right now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyHubExeName}"; Flags: nowait runhidden postinstall; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopSolaceHub"
