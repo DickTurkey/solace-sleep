@@ -63,7 +63,7 @@
           <span class="status-dot" id="sideSyncDot"></span>
         </div>
         <div id="sideAccountSub">Sign in to sync settings across iPhone, Mac, Android &amp; Surface Pro.</div>
-        <a href="/download" class="btn btn-sm btn-primary" style="width:100%;text-decoration:none;justify-content:center;">Download PC Hub &amp; Mobile App</a>
+        <a href="/download" id="btnSideDownload" class="btn btn-sm btn-primary" style="width:100%;text-decoration:none;justify-content:center;">Download PC Hub &amp; Mobile App</a>
         <button class="btn btn-sm" id="btnInstallApp" style="display:none;width:100%;">Install App on Device</button>
       </div>
     </aside>
@@ -84,8 +84,8 @@
             <span class="status-dot" id="dotHub"></span>
             <span id="txtHub">Bedroom Hub Offline</span>
           </div>
-          <a href="/download" class="btn btn-sm" style="text-decoration:none;">Download App</a>
-          <button class="btn btn-sm" type="button" id="btnReloadApp">Refresh App</button>
+          <a href="/download" id="btnTopDownload" class="btn btn-sm" style="text-decoration:none;">Download App</a>
+          <button class="btn btn-sm btn-primary" type="button" id="btnReloadApp">Live Update</button>
           <button class="btn btn-sm" id="btnTopAccount">Sign In</button>
         </div>
       </header>
@@ -1659,6 +1659,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261211g"></script>
+  <script type="module" src="/js/app.js?v=20261211h"></script>
 </body>
 </html>
