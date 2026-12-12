@@ -71,7 +71,7 @@ RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121203
+HUB_BUILD = 2026121204
 
 
 def _hold_windows_background_awake_allow_screen_off():
@@ -365,7 +365,7 @@ class LifxLanController:
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
-    def start_sunrise(self, duration_min: float = 45, start_pct: float = 1, max_pct: float = 100, end_warmth_k: int = 6500):
+    def start_sunrise(self, duration_min: float = 20, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5000):
         self.cancel_ramp()
 
         async def _runner():
@@ -374,34 +374,41 @@ class LifxLanController:
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
-            # Start at barely-perceptible 1% ~630nm deep crimson horizon glow BEFORE turning power on
-            self.set_hsbk(0, 100, max(1.0, start_pct), 1500, duration_ms=400)
+            # Phase 0: Start at barely-perceptible deep pre-dawn twilight violet-crimson BEFORE turning power on
+            self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500, duration_ms=400)
             await asyncio.sleep(0.45)
             self.set_power(True, duration_ms=2500)
 
             for i in range(1, steps + 1):
                 t = i / steps
-                # Ultra-slow perceptual dawn curve (t^2.6 stays gentle early through closed eyelids, reaching full blast 100% AT wake time!)
-                bri = start_pct + (max_pct - start_pct) * (t ** 2.6)
+                # Perceptual natural dawn brightness curve (gentle through closed eyelids early, peaking cleanly at wake time)
+                bri = start_pct + (max_pct - start_pct) * (t ** 2.3)
 
-                if t < 0.30:
-                    # Deep ~630nm horizon red -> warm dawn ember orange
-                    u = t / 0.30
-                    hue = 0 + 18 * u
-                    sat = 100
+                if t < 0.22:
+                    # Phase 1: Pre-dawn twilight purple-violet -> deep magenta-crimson horizon (Walmsley 2015 twilight color signal)
+                    u = t / 0.22
+                    hue = (335.0 + 28.0 * u) % 360.0  # 335 deg twilight violet -> 3 deg crimson horizon
+                    sat = 92.0 + 6.0 * u
                     kel = 1500
-                elif t < 0.65:
-                    # Dawn orange -> golden morning sun
-                    u = (t - 0.30) / 0.35
-                    hue = 18 + 20 * u
-                    sat = 100 - 65 * u
-                    kel = int(1500 + 1700 * u)
+                elif t < 0.55:
+                    # Phase 2: Rich sunrise coral-orange -> warm golden dawn
+                    u = (t - 0.22) / 0.33
+                    hue = 4.0 + 24.0 * u  # 4 deg coral -> 28 deg warm sunrise orange
+                    sat = 96.0 - 34.0 * u
+                    kel = int(1600 + 1100 * u)
+                elif t < 0.82:
+                    # Phase 3: Warm golden morning sun (melatonin suppression begins smoothly)
+                    u = (t - 0.55) / 0.27
+                    hue = 28.0 + 10.0 * u
+                    sat = 62.0 - 44.0 * u
+                    kel = int(2700 + 1300 * u)
                 else:
-                    # Golden sun -> full-blast 6500K blue-enriched crisp morning daylight (~480nm melanopic wake peak; Hilditch 2022)
-                    u = (t - 0.65) / 0.35
-                    hue = 38
-                    sat = max(0, 35 * (1 - u))
-                    kel = int(3200 + (end_warmth_k - 3200) * u)
+                    # Phase 4: Crisp 5000K Natural Morning Sunlight (rich 480nm melanopic wake peak without harsh 6500K hospital glare)
+                    u = (t - 0.82) / 0.18
+                    hue = 38.0
+                    sat = max(0.0, 18.0 * (1.0 - u))
+                    target_k = max(4200, min(6500, int(end_warmth_k or 5000)))
+                    kel = int(4000 + (target_k - 4000) * u)
 
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
                 await asyncio.sleep(step_sec)
@@ -833,9 +840,10 @@ class RokuTvController:
                 await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
             macro_res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
             await asyncio.sleep(1.5)
-            await self._send_ecp_key(ip, "PowerOff")
-            self.last_power_mode = "DisplayOff"
-            return {"ok": macro_res.get("ok", True), "ip": ip, "mode": "wifi", "restoredAndTurnedOff": True}
+            if not was_on:
+                await self._send_ecp_key(ip, "PowerOff")
+                self.last_power_mode = "DisplayOff"
+            return {"ok": macro_res.get("ok", True), "ip": ip, "mode": "wifi", "restoredAndTurnedOff": not was_on}
         if ir_puck and loop and "tv_power" in ir_puck.codes and "tv_options_star" in ir_puck.codes:
             await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
             await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
@@ -1370,7 +1378,7 @@ class HubClockScheduler:
                 fk = f"{today}:auto_sunrise:{sunrise_start}"
                 if fk not in self._fired_keys:
                     self._fired_keys.add(fk)
-                    max_pct = min(70, int(s.get("sunriseMaxPct", 70)))
+                    max_pct = min(100, max(10, int(s.get("sunriseMaxPct", 70))))
                     self.last_action = f"Slow {sunrise_dur}-min dawn sunrise started at {self._fmt_12h(hhmm)} ({max_pct}% max daylight by {self._fmt_12h(wake_time)})"
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("sunrise_start", {
@@ -1792,8 +1800,35 @@ class SolaceBedroomHub:
 
         if command_type == "light_off":
             self.lifx.cancel_ramp()
-            self.lifx.set_power(False, duration_ms=2000)
+            self.lifx.set_power(False, duration_ms=1200)
             return {"ok": True}
+
+        if command_type == "light_set":
+            bri = max(0.0, min(100.0, float(payload.get("brightnessPct", 70))))
+            warmth = max(0.0, min(100.0, float(payload.get("warmthPct", 85))))
+            dur_ms = max(150, min(5000, int(payload.get("durationMs", 450))))
+            self.lifx.cancel_ramp()
+            if bri <= 0.5 or payload.get("power") is False:
+                self.lifx.set_power(False, duration_ms=dur_ms)
+                return {"ok": True, "brightnessPct": 0, "power": False}
+            if warmth <= 25.0:
+                u = warmth / 25.0
+                hue = 12.0 * u
+                sat = 100.0 - 15.0 * u
+                kel = int(1500 + 300 * u)
+            elif warmth <= 60.0:
+                u = (warmth - 25.0) / 35.0
+                hue = 12.0 + 24.0 * u
+                sat = 85.0 - 70.0 * u
+                kel = int(1800 + 1400 * u)
+            else:
+                u = (warmth - 60.0) / 40.0
+                hue = 38.0
+                sat = max(0.0, 15.0 * (1.0 - u))
+                kel = int(3200 + 3300 * u)
+            self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
+            self.lifx.set_power(True, duration_ms=dur_ms)
+            return {"ok": True, "brightnessPct": round(bri), "warmthPct": round(warmth), "kelvin": kel}
 
         # --- BestCon IR Puck Setup & Learning ---
         if command_type == "discover_puck":
@@ -1991,7 +2026,13 @@ class SolaceBedroomHub:
             if payload.get("volumePct") is not None:
                 await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, int(payload["volumePct"]))
             self._emit_pc_ui_event("stop_sleep_audio", {"reason": "Starting Pandora"})
-            return self.pandora.play_station(url)
+            res = self.pandora.play_station(url)
+            if res.get("ok") and sys.platform.startswith("win"):
+                async def _auto_press_play():
+                    await asyncio.sleep(5.0)
+                    await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "play_pause")
+                asyncio.create_task(_auto_press_play())
+            return res
 
         if command_type == "pandora_stop":
             self.pandora.active = False
@@ -2048,9 +2089,11 @@ class SolaceBedroomHub:
             )
             ps_upd = (
                 "$ProgressPreference = 'SilentlyContinue'; "
+                "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
                 "$tmp = Join-Path $env:TEMP 'SolaceSleepSetup_AutoUpdate.exe'; "
                 f"Invoke-WebRequest -Uri '{upd_url}' -OutFile $tmp -UseBasicParsing; "
                 "if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 1000000)) { "
+                "Unblock-File -Path $tmp -ErrorAction SilentlyContinue; "
                 "Start-Sleep -Milliseconds 600; "
                 "Start-Process -FilePath $tmp -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' "
                 "}"
@@ -2058,7 +2101,7 @@ class SolaceBedroomHub:
             try:
                 subprocess.Popen(
                     ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_upd],
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     close_fds=True,
                 )
                 return {"ok": True, "updating": True, "hubBuild": HUB_BUILD}
