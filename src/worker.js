@@ -11,8 +11,11 @@
 export const DEFAULT_SETTINGS = {
   // Schedule & Wake Window
   bedtime: '22:30',
-  wakeWindowStart: '06:30',
-  wakeWindowEnd: '06:45',
+  wakeWindowStart: '06:20',
+  wakeWindowEnd: '06:35',
+  weekendSleepInEnabled: true,
+  weekendExtraHours: 3,
+  timeZone: 'America/Denver',
   smartLightSleepWake: true,
   autoDailySunAndHeat: true,
 
@@ -368,6 +371,78 @@ function buildSessionCookie(token, req, maxAgeSec = SESSION_DAYS * 86400) {
   ];
   if (isHttps) parts.push('Secure');
   return parts.join('; ');
+}
+
+function shiftClockHHMM(hhmm, deltaMin) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return hhmm;
+  const total = (((Number(m[1]) * 60 + Number(m[2]) + Math.round(deltaMin)) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(total / 60)).padStart(2, '0');
+  const mm = String(total % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function isMorningHHMM(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return false;
+  const h = Number(m[1]);
+  return h >= 3 && h < 12;
+}
+
+function buildHubEffectiveSettings(settings, hubStatus) {
+  // Newer PC Hubs (hubBuild >= 2026121102) apply weekend shifts locally;
+  // pre-installed PC Hubs receive the exact cloud-shifted times automatically with zero download!
+  if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
+    return settings;
+  }
+  if (!settings || settings.weekendSleepInEnabled === false) {
+    return settings;
+  }
+  let isWeekendMorning = false;
+  try {
+    const tz = String(settings.timeZone || 'America/Denver');
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date());
+    const wday = parts.find((p) => p.type === 'weekday')?.value || '';
+    const hr = (Number(parts.find((p) => p.type === 'hour')?.value || 0) || 0) % 24;
+    // Upcoming wake morning is Sat or Sun from Friday 12:00 PM through Sunday 11:59 AM
+    isWeekendMorning =
+      (wday === 'Fri' && hr >= 12) ||
+      wday === 'Sat' ||
+      (wday === 'Sun' && hr < 12);
+  } catch {
+    isWeekendMorning = false;
+  }
+  if (!isWeekendMorning) {
+    return settings;
+  }
+  const extraHrs = Math.min(6, Math.max(0.5, Number(settings.weekendExtraHours ?? 3)));
+  const shiftMin = Math.round(extraHrs * 60);
+  const eff = {
+    ...settings,
+    wakeWindowStart: shiftClockHHMM(settings.wakeWindowStart || '06:20', shiftMin),
+    wakeWindowEnd: shiftClockHHMM(settings.wakeWindowEnd || '06:35', shiftMin),
+  };
+  if (isMorningHHMM(settings.masterAllOffTime || '07:20')) {
+    eff.masterAllOffTime = shiftClockHHMM(settings.masterAllOffTime || '07:20', shiftMin);
+  }
+  if (settings.deviceSchedules && typeof settings.deviceSchedules === 'object') {
+    const nextSched = {};
+    for (const [k, cfg] of Object.entries(settings.deviceSchedules)) {
+      if (!cfg || typeof cfg !== 'object') continue;
+      nextSched[k] = {
+        ...cfg,
+        onTime: cfg.onTime && isMorningHHMM(cfg.onTime) ? shiftClockHHMM(cfg.onTime, shiftMin) : cfg.onTime,
+        offTime: cfg.offTime && isMorningHHMM(cfg.offTime) ? shiftClockHHMM(cfg.offTime, shiftMin) : cfg.offTime,
+      };
+    }
+    eff.deviceSchedules = nextSched;
+  }
+  return eff;
 }
 
 function mergeSettings(rawJson) {
@@ -1193,9 +1268,15 @@ export default {
           .bind(user.id)
           .first();
 
+        const mergedForHub = buildHubEffectiveSettings(
+          mergeSettings(settingsRow?.settings_json),
+          body?.status || {}
+        );
+
         return json({
           ok: true,
-          settings: mergeSettings(settingsRow?.settings_json),
+          latestHubBuild: 2026121102,
+          settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: (pending || []).map((c) => ({
             id: c.id,
