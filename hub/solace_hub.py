@@ -66,11 +66,71 @@ IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
 PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
 LIFX_CACHE_FILE = BASE_DIR / "lifx_bulbs_local.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
+RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121202
+HUB_BUILD = 2026121203
+
+
+def _hold_windows_background_awake_allow_screen_off():
+    """Keeps CPU, Wi-Fi, Bluetooth Bose speaker, and Armband awake during screen-off Modern Standby while NEVER keeping the LCD screen lit."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+        # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001) | ES_AWAYMODE_REQUIRED (0x00000040)
+        # Deliberately omits ES_DISPLAY_REQUIRED (0x00000002) so the PC screen turns pitch-black!
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000041)
+
+        class REASON_CONTEXT(ctypes.Structure):
+            _fields_ = [
+                ("Version", ctypes.c_ulong),
+                ("Flags", ctypes.c_ulong),
+                ("SimpleReasonString", ctypes.c_wchar_p),
+            ]
+
+        ctx = REASON_CONTEXT(0, 1, "Solace Sleep Overnight Bedroom Guardian")
+        k32 = ctypes.windll.kernel32
+        k32.PowerCreateRequest.argtypes = [ctypes.POINTER(REASON_CONTEXT)]
+        k32.PowerCreateRequest.restype = ctypes.c_void_p
+        k32.PowerSetRequest.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        k32.PowerSetRequest.restype = ctypes.c_int
+        handle = k32.PowerCreateRequest(ctypes.byref(ctx))
+        if handle and handle != ctypes.c_void_p(-1).value:
+            k32.PowerSetRequest(handle, 0)  # PowerRequestSystemRequired
+            k32.PowerSetRequest(handle, 3)  # PowerRequestExecutionRequired (Surface Pro Modern Standby S0ix)
+    except Exception:
+        pass
+
+
+def _turn_windows_display_off_sync(minimize_solace: bool = False) -> Dict[str, Any]:
+    """Turns the physical PC / Surface Pro LCD panel 100% pitch-black off while background audio & Hub keep running."""
+    if not sys.platform.startswith("win"):
+        return {"ok": True, "platform": sys.platform}
+    try:
+        if minimize_solace:
+            ps_min = (
+                '$cs = \'using System; using System.Runtime.InteropServices; '
+                'public class WinMin { [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); }\'; '
+                'Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction SilentlyContinue; '
+                'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*Solace*" } | '
+                'ForEach-Object { [WinMin]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null }'
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_min],
+                capture_output=True, text=True, timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            time.sleep(0.35)
+        import ctypes
+        _hold_windows_background_awake_allow_screen_off()
+        # HWND_BROADCAST = 0xFFFF, WM_SYSCOMMAND = 0x0112, SC_MONITORPOWER = 0xF170, 2 = Display Power Off
+        ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        return {"ok": True, "screenOff": True, "minimizedSolace": minimize_solace}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
 
 
 def _get_local_lan_ip() -> Optional[str]:
@@ -1136,19 +1196,15 @@ public class WinQuietCtrl {{
             if (pid > 0) {{
                 try {{ pname = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }} catch {{}}
             }}
-            bool isBrowser = (pname == "msedge" || pname == "msedgewebview2" || pname == "chrome" || pname == "firefox" || pname == "brave" || pname == "opera" || pname == "vivaldi" || pname == "arc" || pname == "solacesleep");
-            if (isBrowser && !isSys) {{
-                // Guarantee browser sleep audio session is 100% unmuted & full mixer volume!
-                vol.SetMute(false, ref empty);
-                vol.SetMasterVolume(1.0f, ref empty);
-                continue;
-            }}
-            if (isSys || (!isBrowser && pname != "")) {{
-                if (isSys) {{
-                    vol.SetMasterVolume(muteOthers ? 0.0f : 0.25f, ref empty);
-                }}
+            if (isSys) {{
+                // Mute ONLY the Windows System Sounds session (notifications, beeps, dings).
+                // NEVER mute any browser/app session and NEVER override master/Bose Bluetooth volume!
+                vol.SetMasterVolume(muteOthers ? 0.0f : 0.25f, ref empty);
                 vol.SetMute(muteOthers, ref empty);
                 changed++;
+            }} else if (muteOthers) {{
+                // Guarantee sleep audio sessions stay unmuted without touching their volume level!
+                vol.SetMute(false, ref empty);
             }}
         }}
         return changed;
@@ -1214,10 +1270,18 @@ class HubClockScheduler:
         if not s.get("weekendSleepInEnabled", True):
             return 0
         if weekday_idx in (5, 6):
+            wknd_str = str(s.get("weekendWakeStart", "") or "").strip()
+            base_str = str(s.get("wakeWindowStart", "06:20") or "06:20").strip()
+            mw = re.match(r"^(\d{1,2}):(\d{2})$", wknd_str)
+            mb = re.match(r"^(\d{1,2}):(\d{2})$", base_str)
+            if mw and mb:
+                wk_min = int(mw.group(1)) * 60 + int(mw.group(2))
+                bs_min = int(mb.group(1)) * 60 + int(mb.group(2))
+                return (wk_min - bs_min) % 1440
             try:
-                hrs = float(s.get("weekendExtraHours", 3.0))
+                hrs = float(s.get("weekendExtraHours", 4.1667))
             except Exception:
-                hrs = 3.0
+                hrs = 4.1667
             return max(0, min(480, int(round(hrs * 60))))
         return 0
 
@@ -1229,7 +1293,9 @@ class HubClockScheduler:
             shift = self._weekend_shift_minutes(s, upcoming_wday)
             base_t = str(s.get("masterAllOffTime", "07:20")).strip()
             eff_t = self._shift_hhmm(base_t, shift) or base_t
-            tag = " (Weekend +3h sleep-in)" if shift > 0 else ""
+            base_wake = str(s.get("wakeWindowStart", "06:20")).strip()
+            eff_wake = self._shift_hhmm(base_wake, shift) or base_wake
+            tag = f" (Weekend {self._fmt_12h(eff_wake)} wake)" if shift > 0 else ""
             return f"Master All-Off armed for {self._fmt_12h(eff_t)}{tag}"
         return "Master All-Off paused"
 
@@ -1561,8 +1627,36 @@ class SolaceBedroomHub:
         self._ui_event_seq: int = 0
         self.last_ui_event: Optional[Dict[str, Any]] = None
         self._cloud_sync_task: Optional[asyncio.Task] = None
-        self.ac_led_silenced: bool = False
-        self.windows_quiet_active: bool = False
+        rt = self._load_runtime_state()
+        default_night_silenced = datetime.now().hour >= 21 or datetime.now().hour < 8
+        self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", default_night_silenced))
+        self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False))
+        self._night_auto_dark_date: str = str(rt.get("night_auto_dark_date", ""))
+
+    def _load_runtime_state(self) -> Dict[str, Any]:
+        if RUNTIME_STATE_FILE.exists():
+            try:
+                return json.loads(RUNTIME_STATE_FILE.read_text("utf-8"))
+            except Exception:
+                pass
+        return {}
+
+    def _save_runtime_state(self):
+        try:
+            RUNTIME_STATE_FILE.write_text(
+                json.dumps(
+                    {
+                        "ac_led_silenced": self.ac_led_silenced,
+                        "windows_quiet_active": self.windows_quiet_active,
+                        "night_auto_dark_date": self._night_auto_dark_date,
+                        "updated_at": time.time(),
+                    },
+                    indent=2,
+                ),
+                "utf-8",
+            )
+        except Exception:
+            pass
 
     def _load_cached_settings(self) -> Dict[str, Any]:
         if SETTINGS_CACHE_FILE.exists():
@@ -1731,9 +1825,16 @@ class SolaceBedroomHub:
             res = await loop.run_in_executor(None, self.puck.send_slot_sync, slot_key)
             if res.get("ok") and slot_key == "ac_display_off":
                 self.ac_led_silenced = not self.ac_led_silenced
+                self._save_runtime_state()
             elif res.get("ok") and slot_key == "ac_off":
                 self.ac_led_silenced = False
+                self._save_runtime_state()
             return res
+
+        if command_type == "set_ac_led_state":
+            self.ac_led_silenced = bool(payload.get("silenced", True))
+            self._save_runtime_state()
+            return {"ok": True, "acLedSilenced": self.ac_led_silenced}
 
         # --- Compound Overnight Room Actions (Wall AC with LED Silent-First Guard, Fireplace Heat, Water Bed Pad) ---
         if command_type == "ac_quiet_arm":
@@ -1741,6 +1842,7 @@ class SolaceBedroomHub:
                 res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
                 if res.get("ok"):
                     self.ac_led_silenced = True
+                    self._save_runtime_state()
                 return res
             return {"ok": True, "alreadySilenced": True}
 
@@ -1915,11 +2017,27 @@ class SolaceBedroomHub:
 
         if command_type == "windows_quiet_on":
             self.windows_quiet_active = True
+            self._save_runtime_state()
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, True)
 
         if command_type == "windows_quiet_off":
             self.windows_quiet_active = False
+            self._save_runtime_state()
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
+
+        if command_type == "turn_screen_off":
+            delay_sec = max(0.0, min(60.0, float(payload.get("delaySec", 1.0))))
+            minimize_solace = bool(payload.get("minimizeSolace", False))
+
+            async def _delayed_off():
+                if delay_sec > 0:
+                    await asyncio.sleep(delay_sec)
+                await loop.run_in_executor(None, _turn_windows_display_off_sync, minimize_solace)
+
+            if delay_sec <= 1.5:
+                return await loop.run_in_executor(None, _turn_windows_display_off_sync, minimize_solace)
+            asyncio.create_task(_delayed_off())
+            return {"ok": True, "scheduledScreenOffSec": delay_sec}
 
         if command_type == "self_update":
             if not sys.platform.startswith("win"):
@@ -2179,7 +2297,59 @@ class SolaceBedroomHub:
             except Exception:
                 pass
 
+    async def overnight_sleep_guardian_loop(self):
+        """Hardware-level sleep detector via Coospo armband: turns LIFX 0% off & Roku TV off once steadily asleep."""
+        baseline_samples: List[int] = []
+        baseline_hr: Optional[float] = None
+        calm_sleep_sec: float = 0.0
+        while True:
+            await asyncio.sleep(5.0)
+            try:
+                now = datetime.now()
+                in_sleep_hours = now.hour >= 22 or now.hour < 8
+                if not in_sleep_hours:
+                    baseline_samples.clear()
+                    baseline_hr = None
+                    calm_sleep_sec = 0.0
+                    continue
+                night_key = (now.strftime("%Y-%m-%d") if now.hour >= 12 else f"am-{now.strftime('%Y-%m-%d')}")
+                if self._night_auto_dark_date == night_key:
+                    continue
+                if not (self.armband.connected and self.armband.present and self.armband.hr and self.armband.hr > 35):
+                    continue
+                hr = self.armband.hr
+                if baseline_hr is None:
+                    baseline_samples.append(hr)
+                    if len(baseline_samples) >= 6:
+                        baseline_hr = sum(baseline_samples) / len(baseline_samples)
+                    continue
+                # Gentle adaptive ceiling if user started slightly elevated
+                if hr > baseline_hr and len(baseline_samples) < 24:
+                    baseline_samples.append(hr)
+                    baseline_hr = sum(baseline_samples) / len(baseline_samples)
+                is_still_and_calm = (self.armband.movement <= 12.0) and (
+                    hr <= baseline_hr - 3.0 or hr <= 64 or (self.armband.rmssd is not None and self.armband.rmssd >= 38 and hr <= baseline_hr - 1.5)
+                )
+                if is_still_and_calm:
+                    calm_sleep_sec += 5.0
+                else:
+                    calm_sleep_sec = max(0.0, calm_sleep_sec - 10.0)
+
+                # Once 9 minutes of continuous calm stillness & lowered HR confirm sleep: turn off 1% red bulb & Roku TV!
+                if calm_sleep_sec >= 540.0:
+                    self._night_auto_dark_date = night_key
+                    self._save_runtime_state()
+                    s = self.settings or {}
+                    print(f"[SleepGuardian] Armband confirmed steady sleep — turning off bedside light & Roku TV.")
+                    if s.get("lightEnabled", True) and s.get("sunsetAutoOffOnSleep", True):
+                        await self.execute_command("light_off", {})
+                    if s.get("rokuTvEnabled", True) and s.get("rokuTvAutoOffOnSleep", True):
+                        await self.execute_command("tv_power_off", {"ip": s.get("rokuTvIp", "")})
+            except Exception as exc:
+                print(f"[SleepGuardian] Note: {exc}")
+
     async def start(self):
+        _hold_windows_background_awake_allow_screen_off()
         loop = asyncio.get_running_loop()
         print("==================================================")
         print("  SOLACE BEDROOM HUB — Running Locally on Port", self.config["port"])
@@ -2201,6 +2371,7 @@ class SolaceBedroomHub:
         asyncio.create_task(self.scheduler.run_forever())
         asyncio.create_task(self.windows_quiet_watchdog_loop())
         asyncio.create_task(self.hardware_watchdog_loop())
+        asyncio.create_task(self.overnight_sleep_guardian_loop())
 
         runner = web.AppRunner(self.build_http_app())
         await runner.setup()
