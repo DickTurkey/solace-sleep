@@ -408,9 +408,9 @@ function parseClockMin(hhmm, fallbackMin) {
 }
 
 function buildHubEffectiveSettings(settings, hubStatus) {
-  // Newer PC Hubs (hubBuild >= 2026121203) compute exact weekendWakeStart shifts locally;
+  // Newer PC Hubs (hubBuild >= 2026121102) apply weekend shifts locally via weekendWakeStart / weekendExtraHours;
   // older PC Hubs receive exact cloud-shifted times automatically with zero download!
-  if (Number(hubStatus?.hubBuild || 0) >= 2026121203) {
+  if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
     return settings;
   }
   if (!settings || settings.weekendSleepInEnabled === false) {
