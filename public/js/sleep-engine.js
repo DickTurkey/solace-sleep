@@ -271,7 +271,12 @@ export class OvernightSleepEngine {
 
   getWeekendShiftMinutes(settings = this.settings, nowDate = new Date()) {
     if (!this.isUpcomingWakeWeekend(settings, nowDate)) return 0;
-    const hrs = Math.min(6, Math.max(0.5, Number(settings?.weekendExtraHours ?? 3)));
+    if (settings?.weekendWakeStart && /^\d{1,2}:\d{2}$/.test(String(settings.weekendWakeStart).trim())) {
+      const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
+      const wkndWake = this._parseClockMinutes(settings.weekendWakeStart, '10:30');
+      return ((wkndWake - baseWake) % 1440 + 1440) % 1440;
+    }
+    const hrs = Math.min(6, Math.max(0.5, Number(settings?.weekendExtraHours ?? 4.1667)));
     return Math.round(hrs * 60);
   }
 
