@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212d';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212d';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212d';
-import { BleArmbandManager } from './ble-armband.js?v=20261212d';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212d';
-import { OvernightSimulator } from './simulator.js?v=20261212d';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212d';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212e';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212e';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212e';
+import { BleArmbandManager } from './ble-armband.js?v=20261212e';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212e';
+import { OvernightSimulator } from './simulator.js?v=20261212e';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212e';
 
-const LATEST_HUB_BUILD = 2026121203;
+const LATEST_HUB_BUILD = 2026121204;
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -151,12 +151,17 @@ class SolaceApp {
     await this._refreshSessions();
     await this._refreshIrCodes();
 
-    // Poll Bedroom Hub (1.5s when direct on Bedside PC, 3s when remote over Cloud Sync!)
+    // Poll Bedroom Hub (1.5s direct on Bedside PC; 8s remote Cloud Sync, paused when tab is hidden in background)
     const scheduleNextPoll = async () => {
-      await this._pollHubStatus();
-      const delayMs = this.api.localHubReachable ? 1500 : 3000;
+      if (!document.hidden || this.sleepEngine.running || this.api.localHubReachable) {
+        await this._pollHubStatus();
+      }
+      const delayMs = this.api.localHubReachable ? 1500 : (document.hidden ? 30000 : 8000);
       this.hubPollTimer = setTimeout(scheduleNextPoll, delayMs);
     };
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this._pollHubStatus();
+    });
     await scheduleNextPoll();
   }
 
@@ -373,6 +378,86 @@ class SolaceApp {
       btn.addEventListener('click', () => this._handleQuickControl(btn.dataset.quick));
     });
 
+    // Live Bedside Light Brightness, Light Color/Warmth & Sleep Sound Volume Sliders on Tonight Screen
+    const sendLiveLight = (briPct, warmthPct, immediate = false) => {
+      const bri = Math.max(0, Math.min(100, Math.round(Number(briPct) || 0)));
+      const warmth = Math.max(0, Math.min(100, Math.round(Number(warmthPct) || 0)));
+      this.settings.liveLightBriPct = bri;
+      this.settings.liveLightWarmthPct = warmth;
+      if ($('rngLiveLightBri')) $('rngLiveLightBri').value = String(bri);
+      if ($('valLiveLightBri')) $('valLiveLightBri').textContent = bri <= 0 ? 'Off' : `${bri}%`;
+      if ($('rngLiveLightWarmth')) $('rngLiveLightWarmth').value = String(warmth);
+      if ($('valLiveLightWarmth')) {
+        $('valLiveLightWarmth').textContent =
+          warmth <= 20 ? 'Pure Sleep Red' : warmth <= 55 ? 'Warm Amber' : warmth <= 80 ? 'Soft Morning' : 'Crisp Daylight';
+      }
+      clearTimeout(this._lightSliderDebounce);
+      const runSend = async () => {
+        this._scheduleSave();
+        const hubBuild = Number(this.lastHubStatus?.hubBuild || 0);
+        if (hubBuild >= 2026121204) {
+          await this.api.sendHubCommand('light_set', { brightnessPct: bri, warmthPct: warmth, durationMs: 400 }, this.settings.localHubUrl);
+        } else if (bri <= 0) {
+          await this.api.sendHubCommand('light_off', {}, this.settings.localHubUrl);
+        } else if (bri <= 2 && warmth <= 25) {
+          await this.api.sendHubCommand('light_barely_visible_red', {}, this.settings.localHubUrl);
+        } else if (bri <= 10 && warmth <= 25) {
+          await this.api.sendHubCommand('light_zero_blue', {}, this.settings.localHubUrl);
+        } else {
+          const kel = warmth <= 25 ? 1500 : warmth <= 60 ? 2700 : 6500;
+          await this.api.sendHubCommand(
+            'sunrise_start',
+            { durationMin: 0.25, startPct: bri, maxPct: bri, endWarmthK: kel },
+            this.settings.localHubUrl
+          );
+        }
+      };
+      if (immediate) runSend();
+      else this._lightSliderDebounce = setTimeout(runSend, 180);
+    };
+
+    if ($('rngLiveLightBri')) {
+      $('rngLiveLightBri').addEventListener('input', (e) => {
+        sendLiveLight(e.target.value, $('rngLiveLightWarmth')?.value ?? this.settings.liveLightWarmthPct ?? 85);
+      });
+    }
+    if ($('rngLiveLightWarmth')) {
+      $('rngLiveLightWarmth').addEventListener('input', (e) => {
+        const curBri = Math.max(1, Number($('rngLiveLightBri')?.value ?? this.settings.liveLightBriPct ?? 70));
+        sendLiveLight(curBri, e.target.value);
+      });
+    }
+    document.querySelectorAll('[data-light-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [b, w] = String(btn.dataset.lightPreset || '70,85').split(',').map(Number);
+        sendLiveLight(b, w, true);
+        this._toast(b <= 0 ? 'Turned bedside lamp off.' : `Set bedside lamp to ${b}%.`);
+      });
+    });
+
+    if ($('rngLiveSleepVol')) {
+      $('rngLiveSleepVol').addEventListener('input', (e) => {
+        const v = Math.max(1, Math.min(100, Number(e.target.value) || 24));
+        this.settings.onsetVolumePct = v;
+        if ($('valLiveSleepVol')) $('valLiveSleepVol').textContent = `${v}%`;
+        if ($('rngOnsetVol')) $('rngOnsetVol').value = String(v);
+        if ($('valOnsetVol')) $('valOnsetVol').textContent = `${v}%`;
+        this.audio.setOnsetVolume(v);
+        this.sleepEngine.setManualOnsetVolumeOverride(v);
+        this._scheduleSave();
+      });
+    }
+
+    if ($('btnSaveQuickPandora')) {
+      $('btnSaveQuickPandora').addEventListener('click', async () => {
+        const url = ($('inpQuickPandoraUrl')?.value || '').trim();
+        this.settings.pandoraStationUrl = url;
+        if ($('inpPandoraUrl')) $('inpPandoraUrl').value = url;
+        this._scheduleSave();
+        await this._handleQuickControl('pandora_play');
+      });
+    }
+
     // Mobile Cloud Remote: PC / Bose Speaker Volume Slider & +/- Buttons
     $('rngPcVolume').addEventListener('input', (e) => {
       const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
@@ -528,6 +613,11 @@ class SolaceApp {
         this.dbMonitor.setCalibrationOffset(this.settings.micCalibrationOffsetDb ?? 0);
         this.dbMonitor.start(false);
       }
+      this._sleepSavedPcVolumePct =
+        typeof this.lastHubStatus?.pcVolumePct === 'number'
+          ? this.lastHubStatus.pcVolumePct
+          : (this.settings.pcSpeakerVolumePct ?? 46);
+      this._morningVolumeBoostApplied = false;
       this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
       this._releaseWakeLock();
       this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
@@ -541,6 +631,12 @@ class SolaceApp {
       this.dbMonitor.stop();
     }
     this.audio.stopAll();
+    if (this._morningVolumeBoostApplied && typeof this._sleepSavedPcVolumePct === 'number') {
+      this._morningVolumeBoostApplied = false;
+      this.settings.pcSpeakerVolumePct = this._sleepSavedPcVolumePct;
+      this._renderPcVolumeUI(this._sleepSavedPcVolumePct, false);
+      this.api.sendHubCommand('volume_set', { volumePct: this._sleepSavedPcVolumePct }, this.settings.localHubUrl).catch(() => {});
+    }
     this.api.sendHubCommand('windows_quiet_off', {}, this.settings.localHubUrl).catch(() => {});
     this.pacerPreviewPlaying = false;
     if ($('btnPreviewPacer')) $('btnPreviewPacer').textContent = 'Test Pacer Layer';
@@ -643,6 +739,8 @@ class SolaceApp {
       this.audio.setOnsetVolume(vol);
       if ($('rngOnsetVol')) $('rngOnsetVol').value = vol;
       if ($('valOnsetVol')) $('valOnsetVol').textContent = `${vol}%`;
+      if ($('rngLiveSleepVol')) $('rngLiveSleepVol').value = vol;
+      if ($('valLiveSleepVol')) $('valLiveSleepVol').textContent = `${vol}%`;
       return;
     }
     if (action === 'onset_audio_fade_off') {
@@ -660,6 +758,32 @@ class SolaceApp {
     }
     if (action === 'biometric_audio_update') {
       this.audio.updateBiometricHumState(payload);
+      return;
+    }
+    if (action === 'morning_volume_boost') {
+      if (!this.sleepEngine.simulatedMode && !this._morningVolumeBoostApplied) {
+        const baseVol =
+          typeof this._sleepSavedPcVolumePct === 'number'
+            ? this._sleepSavedPcVolumePct
+            : (this.lastHubStatus?.pcVolumePct ?? this.settings.pcSpeakerVolumePct ?? 46);
+        this._sleepSavedPcVolumePct = baseVol;
+        this._morningVolumeBoostApplied = true;
+        const delta = Math.max(5, Math.min(35, Number(payload.deltaPct ?? 20)));
+        const boosted = Math.min(85, Math.round(baseVol + delta));
+        this.settings.pcSpeakerVolumePct = boosted;
+        this._renderPcVolumeUI(boosted, false);
+        this.api.sendHubCommand('volume_set', { volumePct: boosted }, this.settings.localHubUrl).catch(() => {});
+      }
+      return;
+    }
+    if (action === 'revert_sleep_volume') {
+      if (!this.sleepEngine.simulatedMode && this._morningVolumeBoostApplied && typeof this._sleepSavedPcVolumePct === 'number') {
+        const restoreVol = this._sleepSavedPcVolumePct;
+        this._morningVolumeBoostApplied = false;
+        this.settings.pcSpeakerVolumePct = restoreVol;
+        this._renderPcVolumeUI(restoreVol, false);
+        this.api.sendHubCommand('volume_set', { volumePct: restoreVol }, this.settings.localHubUrl).catch(() => {});
+      }
       return;
     }
     if (action === 'dawn_chorus_start') {
@@ -726,7 +850,7 @@ class SolaceApp {
       payload = {
         durationMin: this.settings.sunriseDurationMin,
         startPct: this.settings.sunriseStartPct,
-        maxPct: Math.min(70, this.settings.sunriseMaxPct || 70),
+        maxPct: Math.min(100, this.settings.sunriseMaxPct || 70),
         endWarmthK: this.settings.sunriseEndWarmthK,
       };
     } else if (action === 'preheat_start') {
@@ -2429,6 +2553,23 @@ class SolaceApp {
       $(valId).textContent = fmt(val);
     };
     setRange('rngOnsetVol', 'valOnsetVol', s.onsetVolumePct, (v) => `${v}%`);
+    if ($('rngLiveSleepVol')) {
+      $('rngLiveSleepVol').value = s.onsetVolumePct;
+      if ($('valLiveSleepVol')) $('valLiveSleepVol').textContent = `${s.onsetVolumePct}%`;
+    }
+    if ($('rngLiveLightBri')) {
+      const lb = Number(s.liveLightBriPct ?? s.sunriseMaxPct ?? 70);
+      $('rngLiveLightBri').value = String(lb);
+      if ($('valLiveLightBri')) $('valLiveLightBri').textContent = lb <= 0 ? 'Off' : `${lb}%`;
+    }
+    if ($('rngLiveLightWarmth')) {
+      const lw = Number(s.liveLightWarmthPct ?? 85);
+      $('rngLiveLightWarmth').value = String(lw);
+      if ($('valLiveLightWarmth')) {
+        $('valLiveLightWarmth').textContent =
+          lw <= 20 ? 'Pure Sleep Red' : lw <= 55 ? 'Warm Amber' : lw <= 80 ? 'Soft Morning' : 'Crisp Daylight';
+      }
+    }
     setRange('rngAllNightFloor', 'valAllNightFloor', s.allNightWhisperFloorPct ?? 55, (v) => `${v}%`);
     setRange('rngPacerDepth', 'valPacerDepth', s.syncedPacerDepthPct ?? 36, (v) => `${v}%`);
     setRange('rngOnsetStartVol', 'valOnsetStartVol', s.onsetStartVolumePct ?? 12, (v) => `${v}%`);
@@ -2459,7 +2600,7 @@ class SolaceApp {
       Number(v) <= 1600 ? `${v}K Pure Red` : Number(v) <= 2000 ? `${v}K Deep Red-Amber` : `${v}K Warm Sunset`
     );
     setRange('rngSunriseMin', 'valSunriseMin', s.sunriseDurationMin, (v) => `${v} min`);
-    setRange('rngSunriseMax', 'valSunriseMax', Math.min(70, s.sunriseMaxPct || 70), (v) => `${v}%`);
+    setRange('rngSunriseMax', 'valSunriseMax', Math.min(100, s.sunriseMaxPct || 70), (v) => `${v}%`);
     setRange('rngHeatLead', 'valHeatLead', s.heatLeadTimeMin, (v) => `${v} min early`);
     setRange('rngAcBoostOff', 'valAcBoostOff', s.heatAcBoostShutoffMin, (v) => `${v} min`);
     setRange('rngHeatAutoOff', 'valHeatAutoOff', s.heatAutoOffAfterWakeMin, (v) => `${v} min after`);
@@ -2520,6 +2661,7 @@ class SolaceApp {
     $('inpRokuNormalMacro').value = s.rokuTvNormalMacro || 'Info,Down,Select,Down,Left,Back';
     $('chkPandoraEnabled').checked = s.pandoraEnabled !== false;
     $('inpPandoraUrl').value = s.pandoraStationUrl || '';
+    if ($('inpQuickPandoraUrl')) $('inpQuickPandoraUrl').value = s.pandoraStationUrl || '';
     $('chkPandoraOnMoving').checked = s.pandoraTriggerOnMoving !== false;
     $('chkPandoraOnBandOff').checked = s.pandoraTriggerOnBandOff !== false;
 
@@ -2639,7 +2781,7 @@ class SolaceApp {
       {
         time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
         name: 'Slow Dawn & Warm Room',
-        note: `${s.sunriseDurationMin}m dawn to ${Math.min(70, s.sunriseMaxPct || 70)}% max + ${s.heatLeadTimeMin}m pre-heat`,
+        note: `${s.sunriseDurationMin}m dawn to ${Math.min(100, s.sunriseMaxPct || 70)}% max + ${s.heatLeadTimeMin}m pre-heat`,
         active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
