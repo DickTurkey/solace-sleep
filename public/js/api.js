@@ -8,6 +8,8 @@ export const DEFAULT_SETTINGS = {
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
+  weekendSleepInEnabled: true,
+  weekendExtraHours: 3,
   smartLightSleepWake: true,
   autoDailySunAndHeat: true,
 
@@ -210,6 +212,7 @@ export function mergeWithDefaults(raw = {}) {
     merged.onsetSoundMode = 'steady_rain';
     if (raw && raw.syncedPacerEnabled === undefined) merged.syncedPacerEnabled = true;
   }
+  merged.weekendExtraHours = Math.min(6, Math.max(0.5, Number(merged.weekendExtraHours ?? 3)));
   merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, Number(merged.allNightWhisperFloorPct ?? 55)));
   merged.syncedPacerDepthPct = Math.min(75, Math.max(10, Number(merged.syncedPacerDepthPct ?? 36)));
   merged.sunriseMaxPct = Math.min(70, Math.max(20, Number(merged.sunriseMaxPct ?? 70)));
