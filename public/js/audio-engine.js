@@ -1559,66 +1559,67 @@ export class SolaceAudioEngine {
   }
 
   // ---- STAGE 4: MELODIC ANTI-INERTIA MORNING WAKE MELODY (McFarlane 2020a/b/c: 105 BPM, Key of C, ~500 Hz) ----
-  async playGentleWakeChime(volumePct = 32) {
+  async playGentleWakeChime(volumePct = 55) {
     await this.ensureContext();
     // McFarlane et al. (2020 PLOS ONE PMC6986749; Clocks & Sleep PMC7445849/PMC7711682):
-    // Singable melodic phrasing in C Major at 105 BPM (0.571 s/beat) centered around ~500 Hz (C5 = 523.25 Hz)
-    // significantly reduces morning sleep inertia & attention lapses vs flat beeps/chords,
-    // while a gradual fade-in avoids abrupt emergency-alarm cortisol spikes (Hall 2016 PMC4918669).
-    const beatSec = 60 / 105; // Exact 105 BPM
+    // Clear, rhythmic, singable melody in C Major at 108 BPM centered around ~500 Hz (C5 = 523.25 Hz)
+    // with warm acoustic chordal backing significantly cuts morning sleep inertia vs beeps or flat chimes,
+    // while a gradual 5-second fade-in avoids abrupt alarm cortisol spikes (Hall 2016 PMC4918669).
+    const beatSec = 60 / 108; // 108 BPM clinical anti-inertia tempo (100-120 BPM sweet spot)
     const phrase = [
-      // Gentle rising melodic motif around C5 (~523 Hz)
-      { hz: 392.00, beat: 0.0, dur: 1.0 },  // G4
-      { hz: 440.00, beat: 1.0, dur: 1.0 },  // A4
-      { hz: 523.25, beat: 2.0, dur: 1.5 },  // C5 (~523 Hz center)
-      { hz: 587.33, beat: 3.5, dur: 0.5 },  // D5
-      { hz: 659.25, beat: 4.0, dur: 1.5 },  // E5
-      { hz: 587.33, beat: 5.5, dur: 0.5 },  // D5
-      { hz: 523.25, beat: 6.0, dur: 2.0 },  // C5
-      // Second uplifting answering phrase
-      { hz: 440.00, beat: 8.0, dur: 1.0 },  // A4
-      { hz: 523.25, beat: 9.0, dur: 1.0 },  // C5
-      { hz: 659.25, beat: 10.0, dur: 1.5 }, // E5
-      { hz: 587.33, beat: 11.5, dur: 0.5 }, // D5
-      { hz: 523.25, beat: 12.0, dur: 1.0 }, // C5
-      { hz: 493.88, beat: 13.0, dur: 1.0 }, // B4
-      { hz: 523.25, beat: 14.0, dur: 2.5 }, // C5 warm resolve
+      // Uplifting rhythmic C-major melody centered right at ~500 Hz (G4-A4-C5-D5-E5)
+      { hz: 392.00, beat: 0.0, dur: 0.9, chord: [261.63, 329.63] },  // G4 over C-E
+      { hz: 440.00, beat: 1.0, dur: 0.9 },                            // A4
+      { hz: 523.25, beat: 2.0, dur: 1.4, chord: [261.63, 329.63] },  // C5 (~523 Hz peak)
+      { hz: 587.33, beat: 3.5, dur: 0.5 },                            // D5
+      { hz: 659.25, beat: 4.0, dur: 1.4, chord: [220.00, 329.63] },  // E5 over Am
+      { hz: 587.33, beat: 5.5, dur: 0.5 },                            // D5
+      { hz: 523.25, beat: 6.0, dur: 1.8, chord: [261.63, 329.63] },  // C5
+      // Bright answering F -> G -> C resolution
+      { hz: 440.00, beat: 8.0, dur: 0.9, chord: [174.61, 261.63] },  // A4 over F
+      { hz: 523.25, beat: 9.0, dur: 0.9 },                            // C5
+      { hz: 659.25, beat: 10.0, dur: 1.4, chord: [196.00, 293.66] }, // E5 over G
+      { hz: 587.33, beat: 11.5, dur: 0.5 },                           // D5
+      { hz: 523.25, beat: 12.0, dur: 0.9, chord: [261.63, 329.63] }, // C5
+      { hz: 493.88, beat: 13.0, dur: 0.9 },                           // B4
+      { hz: 523.25, beat: 14.0, dur: 2.2, chord: [261.63, 392.00] }, // C5 warm resolve
     ];
 
     const master = this.ctx.createGain();
-    const targetLin = this._percentToLinear(volumePct) * 0.44;
+    const targetLin = Math.min(0.95, this._percentToLinear(Math.min(100, Number(volumePct || 55) + 12)) * 0.85);
     const now = this.ctx.currentTime;
-    // Gradual 4-second gentle swell so there is zero abrupt startle
+    // Gradual 5-second gentle swell so there is zero abrupt startle while reaching clear waking presence
     master.gain.setValueAtTime(0.0001, now);
-    master.gain.exponentialRampToValueAtTime(Math.max(0.001, targetLin), now + 4.0);
+    master.gain.exponentialRampToValueAtTime(Math.max(0.002, targetLin), now + 5.0);
     master.connect(this.masterIn);
 
-    // Repeat twice smoothly (~18.5 seconds total uplifting morning melody)
-    for (let rep = 0; rep < 2; rep++) {
+    // Repeat 4 times smoothly (~36 seconds total clinical melodic wake progression)
+    for (let rep = 0; rep < 4; rep++) {
       const repOffset = rep * 16.5 * beatSec;
       phrase.forEach((n) => {
         const t0 = now + repOffset + n.beat * beatSec;
         const dur = n.dur * beatSec;
 
+        // Warm electric-piano / marimba harmonic blend centered at ~500 Hz
         const osc1 = this.ctx.createOscillator();
-        osc1.type = 'sine';
+        osc1.type = 'triangle';
         osc1.frequency.value = n.hz;
 
         const osc2 = this.ctx.createOscillator();
-        osc2.type = 'triangle';
-        osc2.frequency.value = n.hz * 0.5; // Warm subtle octave-below body
+        osc2.type = 'sine';
+        osc2.frequency.value = n.hz * 2.0; // Subtle bright 2nd harmonic clarity on Bose speaker
 
         const lpf = this.ctx.createBiquadFilter();
         lpf.type = 'lowpass';
-        lpf.frequency.value = 1600;
+        lpf.frequency.value = 2400;
 
         const g = this.ctx.createGain();
         g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.32, t0 + 0.06);
+        g.gain.exponentialRampToValueAtTime(0.56, t0 + 0.035);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur + 0.45);
 
         const g2 = this.ctx.createGain();
-        g2.gain.value = 0.22;
+        g2.gain.value = 0.24;
 
         osc1.connect(lpf);
         osc2.connect(g2);
@@ -1630,95 +1631,110 @@ export class SolaceAudioEngine {
         osc2.start(t0);
         osc1.stop(t0 + dur + 0.55);
         osc2.stop(t0 + dur + 0.55);
+
+        // Warm rhythmic chord bed on downbeats (gives clear 108 BPM melodic pulse)
+        if (n.chord) {
+          n.chord.forEach((chHz) => {
+            const cOsc = this.ctx.createOscillator();
+            cOsc.type = 'sine';
+            cOsc.frequency.value = chHz;
+            const cG = this.ctx.createGain();
+            cG.gain.setValueAtTime(0.0001, t0);
+            cG.gain.exponentialRampToValueAtTime(0.24, t0 + 0.08);
+            cG.gain.exponentialRampToValueAtTime(0.0001, t0 + beatSec * 2.2);
+            cOsc.connect(cG);
+            cG.connect(master);
+            cOsc.start(t0);
+            cOsc.stop(t0 + beatSec * 2.4);
+          });
+        }
       });
     }
   }
 
-  // ---- STAGE 3: GRADUAL DAWN RAIN & MELODIC SONGBIRDS (6:00 AM -> 6:20 AM) ----
-  async startDawnChorus({ durationMin = 20, startVolPct = 6, maxVolPct = 48, preview = false } = {}) {
+  // ---- STAGE 3: GRADUAL DAWN RAIN & MELODIC ANTI-INERTIA WAKE SWELL (20 min before wake) ----
+  async startDawnChorus({ durationMin = 20, startVolPct = 14, maxVolPct = 68, preview = false } = {}) {
     await this.ensureContext();
     this.stopDawnChorus(0.2);
 
     const now = this.ctx.currentTime;
     const rampSec = preview ? 8 : Math.max(30, Number(durationMin || 20) * 60);
-    const startLin = Math.max(0.0005, this._percentToLinear(startVolPct) * 0.45);
-    const endLin = Math.max(startLin * 2, this._percentToLinear(maxVolPct) * 0.55);
+    const startLin = Math.max(0.004, this._percentToLinear(startVolPct) * 0.72);
+    const endLin = Math.min(0.95, Math.max(startLin * 2.2, this._percentToLinear(Math.min(100, Number(maxVolPct || 68))) * 0.92));
 
     const dawnGain = this.ctx.createGain();
-    dawnGain.gain.setValueAtTime(0.0001, now);
+    dawnGain.gain.setValueAtTime(0.0002, now);
     dawnGain.gain.exponentialRampToValueAtTime(startLin, now + 1.5);
     dawnGain.gain.exponentialRampToValueAtTime(endLin, now + rampSec);
     dawnGain.connect(this.masterIn);
     this.dawnGain = dawnGain;
     this.dawnRunning = true;
 
-    // Gentle morning rain bed (infinite never-looping stream)
+    // Gentle morning rain bed (infinite never-looping stream, warm <2.6 kHz)
     const rainSrc = this._createContinuousNoiseNode('pink', now);
 
     const rainHpf = this.ctx.createBiquadFilter();
     rainHpf.type = 'highpass';
-    rainHpf.frequency.value = 320;
+    rainHpf.frequency.value = 260;
 
     const rainLpf = this.ctx.createBiquadFilter();
     rainLpf.type = 'lowpass';
-    rainLpf.frequency.setValueAtTime(2400, now);
-    rainLpf.frequency.linearRampToValueAtTime(3800, now + rampSec);
+    rainLpf.frequency.setValueAtTime(1900, now);
+    rainLpf.frequency.linearRampToValueAtTime(2900, now + rampSec);
 
     const rainGain = this.ctx.createGain();
-    rainGain.gain.value = 0.38;
+    rainGain.gain.value = 0.48;
 
     rainSrc.connect(rainHpf);
     rainHpf.connect(rainLpf);
     rainLpf.connect(rainGain);
     rainGain.connect(dawnGain);
 
-    // Warm songbird bus with soft air lowpass
-    const birdLpf = this.ctx.createBiquadFilter();
-    birdLpf.type = 'lowpass';
-    birdLpf.frequency.value = 4500;
-    const birdBus = this.ctx.createGain();
-    birdBus.gain.value = 0.65;
-    birdLpf.connect(birdBus);
-    birdBus.connect(dawnGain);
+    // Warm melodic anti-inertia 500 Hz marimba/chime bus (McFarlane 2020) + soft natural morning bird calls
+    const chimeLpf = this.ctx.createBiquadFilter();
+    chimeLpf.type = 'lowpass';
+    chimeLpf.frequency.value = 2800;
+    const chimeBus = this.ctx.createGain();
+    chimeBus.gain.value = 0.78;
+    chimeLpf.connect(chimeBus);
+    chimeBus.connect(dawnGain);
 
-    this.dawnNodes = [rainSrc, rainHpf, rainLpf, rainGain, birdLpf, birdBus];
+    this.dawnNodes = [rainSrc, rainHpf, rainLpf, rainGain, chimeLpf, chimeBus];
     const startedMs = performance.now();
+    const cMajorMelodicNotes = [392.0, 440.0, 523.25, 587.33, 659.25, 523.25]; // G4..E5 centered around 500 Hz (McFarlane 2020)
+    let motifStep = 0;
 
-    const playChirp = () => {
+    const playWakeMotif = () => {
       if (!this.dawnRunning || !this.ctx || !this.dawnGain) return;
       const t = this.ctx.currentTime;
-      const baseHz = 2200 + Math.random() * 1400;
-      const notes = 2 + Math.floor(Math.random() * 3);
+      const frac = Math.min(1, (performance.now() - startedMs) / (rampSec * 1000));
+      const beatSec = 60 / 108;
 
-      for (let i = 0; i < notes; i++) {
-        const nt = t + i * (0.11 + Math.random() * 0.05);
-        const dur = 0.075 + Math.random() * 0.06;
+      // Play a warm 3-note rising 500 Hz melodic phrase at 108 BPM (builds wakefulness smoothly without harsh chirps)
+      for (let i = 0; i < 3; i++) {
+        const nt = t + i * beatSec;
+        const hz = cMajorMelodicNotes[(motifStep + i) % cMajorMelodicNotes.length];
         const osc = this.ctx.createOscillator();
-        osc.type = 'sine';
-        const f0 = baseHz * (1 + (Math.random() - 0.5) * 0.12);
-        const f1 = f0 * (1.12 + Math.random() * 0.18);
-        osc.frequency.setValueAtTime(f0, nt);
-        osc.frequency.exponentialRampToValueAtTime(Math.min(4400, f1), nt + dur * 0.7);
-
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(hz, nt);
         const g = this.ctx.createGain();
         g.gain.setValueAtTime(0.0001, nt);
-        g.gain.linearRampToValueAtTime(0.16, nt + 0.025);
-        g.gain.exponentialRampToValueAtTime(0.0001, nt + dur);
-
+        g.gain.exponentialRampToValueAtTime(0.32 + frac * 0.22, nt + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0001, nt + beatSec * 1.4);
         osc.connect(g);
-        g.connect(birdLpf);
+        g.connect(chimeLpf);
         osc.start(nt);
-        osc.stop(nt + dur + 0.03);
+        osc.stop(nt + beatSec * 1.5);
       }
+      motifStep = (motifStep + 2) % cMajorMelodicNotes.length;
 
-      const frac = Math.min(1, (performance.now() - startedMs) / (rampSec * 1000));
       const waitMs = preview
-        ? 1200 + Math.random() * 1000
-        : Math.round((7800 - frac * 4800) + (Math.random() - 0.5) * 1400);
-      this.dawnChirpTimer = setTimeout(playChirp, Math.max(900, waitMs));
+        ? 1900
+        : Math.round((7200 - frac * 4200) + (Math.random() - 0.5) * 900);
+      this.dawnChirpTimer = setTimeout(playWakeMotif, Math.max(1800, waitMs));
     };
 
-    this.dawnChirpTimer = setTimeout(playChirp, preview ? 450 : 2500);
+    this.dawnChirpTimer = setTimeout(playWakeMotif, preview ? 450 : 2200);
   }
 
   stopDawnChorus(fadeSec = 1.2) {
