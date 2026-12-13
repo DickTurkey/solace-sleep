@@ -875,20 +875,10 @@ export class OvernightSleepEngine {
       if (this.settings.acEnabled && this.settings.heatSource !== 'both_boost' && this.settings.heatSource !== 'ac_heat_only') {
         this._roomAction('ac_off', { reason: 'Switching to pre-wake heat' });
       }
-      if (!this.simulatedMode && this.settings.heatSource === 'fireplace_only') {
-        this._logEvent('24/7 PC Hub Scheduler handles single morning Fireplace Heat ON toggle (no double-toggle).');
-      } else if (!this.simulatedMode && this.settings.heatSource === 'both_boost') {
-        this._roomAction('preheat_start', {
-          source: 'ac_heat_only',
-          leadTimeMin: this.settings.heatLeadTimeMin,
-        });
-        this._logEvent('Pre-heating Carrier Wall AC Heat while 24/7 PC Hub Scheduler handles single Fireplace Heat ON toggle.');
-      } else {
-        this._roomAction('preheat_start', {
-          source: this.settings.heatSource,
-          leadTimeMin: this.settings.heatLeadTimeMin,
-        });
-      }
+      this._roomAction('preheat_start', {
+        source: this.settings.heatSource,
+        leadTimeMin: this.settings.heatLeadTimeMin,
+      });
       if (this.phase !== PHASES.SUNRISE_WAKE) {
         const srcName =
           this.settings.heatSource === 'both_boost'
@@ -974,20 +964,8 @@ export class OvernightSleepEngine {
       }
       if (!this.didHeatAutoOff && this.settings.heatEnabled && sinceSunriseMin >= sunriseDur + this.settings.heatAutoOffAfterWakeMin) {
         this.didHeatAutoOff = true;
-        if (!this.simulatedMode && this.settings.masterAllOffEnabled && this.settings.masterAllOffTargets?.heat !== false) {
-          if (this.settings.heatSource === 'fireplace_only') {
-            this._logEvent('Skipping early fireplace toggle so 7:20 AM Master All-Off turns it off once cleanly.');
-          } else if (this.settings.heatSource === 'both_boost') {
-            this._roomAction('preheat_off', { source: 'ac_heat_only' });
-            this._logEvent('Turned off Carrier Wall AC morning heat; 7:20 AM Master All-Off handles single Fireplace Off toggle.');
-          } else {
-            this._roomAction('preheat_off', { source: this.settings.heatSource });
-            this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
-          }
-        } else {
-          this._roomAction('preheat_off', { source: this.settings.heatSource });
-          this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
-        }
+        this._roomAction('preheat_off', { source: this.settings.heatSource });
+        this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
       }
       if (!this.didCatPadOff && this.settings.catPadEnabled && this.settings.catPadAutoOffAtWake && sinceSunriseMin >= sunriseDur + 15) {
         this.didCatPadOff = true;
