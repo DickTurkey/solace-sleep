@@ -61,11 +61,13 @@ export class BleArmbandManager {
     this.characteristic.addEventListener('characteristicvaluechanged', (e) => this._parsePacket(e));
     await this.characteristic.startNotifications();
     this.connected = true;
+    this._reconnecting = false;
     this._emit('connected', `Connected to ${this.device.name || 'Coospo Armband'}`);
   }
 
   disconnect() {
     this.manualDisconnect = true;
+    this._reconnecting = false;
     this.connected = false;
     if (this.device?.gatt?.connected) {
       try { this.device.gatt.disconnect(); } catch {}
@@ -78,16 +80,21 @@ export class BleArmbandManager {
 
   async _handleDisconnect() {
     this.connected = false;
-    if (this.manualDisconnect) return;
-    this._emit('reconnecting', 'Armband signal paused — reconnecting...');
-    for (let attempt = 1; attempt <= 6; attempt++) {
-      if (this.manualDisconnect || !this.device) return;
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
+    if (this.manualDisconnect || this._reconnecting) return;
+    this._reconnecting = true;
+    this._emit('reconnecting', 'Armband signal paused: holding your sleep spot and reconnecting automatically...');
+    let attempt = 0;
+    while (!this.manualDisconnect && this.device) {
+      attempt++;
+      const waitMs = attempt <= 10 ? 3000 : 8000;
+      await new Promise((r) => setTimeout(r, waitMs));
+      if (this.manualDisconnect || !this.device) break;
       try {
         await this._connectGatt();
         return;
       } catch {}
     }
+    this._reconnecting = false;
     this._emit('disconnected', 'Armband disconnected. Tap Connect Armband to resume.');
   }
 
@@ -130,7 +137,7 @@ export class BleArmbandManager {
     }
     this.lastHr = hr;
 
-    const present = hr > 30;
+    const present = hr > 30 && (!contactSupported || contactDetected);
     const rmssd = this._computeRmssd();
     const rsa = this._estimateBreathingFromRR(hr, present, now);
 
