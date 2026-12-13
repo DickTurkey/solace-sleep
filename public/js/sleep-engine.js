@@ -72,6 +72,8 @@ export class OvernightSleepEngine {
     this.hrBaseline = null;
     this.awakeHrBaseline = null;
     this._awakeHrSamples = [];
+    this.awakeRmssdBaseline = null;
+    this._awakeRmssdSamples = [];
     this.deepDropCalmSec = 0;
     this.lowestHr = null;
     this.rmssdBaseline = null;
@@ -83,6 +85,13 @@ export class OvernightSleepEngine {
     this._hrWindow12 = [];
     this._hrWindow60 = [];
     this._hrWindow180 = [];
+    this._epoch30Samples = [];
+    this._epochs30 = [];
+    this._lastEpochCloseSec = 0;
+    this.unbrokenQuietSec = 0;
+    this.sleepConfidencePct = 0;
+    this.biometricSleepVerified = false;
+    this.didNoArmbandLampCourtesyOff = false;
     this.timeline = [];
     this.events = [];
 
@@ -149,6 +158,9 @@ export class OvernightSleepEngine {
     this.didCatPadOff = false;
     this.didTvNightMode = false;
     this.didTvSleepOff = false;
+    this._hadWakeStirSinceTvOff = false;
+    this._reSleepCalmSec = 0;
+    this._lastTvReoffSec = -9999;
     this.didTvMorningRestore = false;
     this.didPandoraScheduled = false;
     this.didPandoraMorning = false;
@@ -876,7 +888,7 @@ export class OvernightSleepEngine {
       typeof reading.simDtSec === 'number'
         ? reading.simDtSec
         : this.lastTickMs
-          ? Math.min(6.0, Math.max(0.05, (now - this.lastTickMs) / 1000))
+          ? Math.min(15.0, Math.max(0.05, (now - this.lastTickMs) / 1000))
           : 0.2;
     this.lastTickMs = now;
     this.simElapsedSec += dtSec;
@@ -887,12 +899,34 @@ export class OvernightSleepEngine {
 
     // 1. Ephemeral in-RAM autonomic state tracking (never stored or displayed as BPM)
     if (reading.present !== false && typeof reading.hr === 'number' && !Number.isNaN(reading.hr) && reading.hr > 35) {
-      if (!this.asleepConfirmed && (this.simElapsedSec < 90 || this._awakeHrSamples.length < 20)) {
+      if (!this.asleepConfirmed && (this.simElapsedSec < 120 || this._awakeHrSamples.length < 24)) {
         this._awakeHrSamples.push(reading.hr);
-        if (this._awakeHrSamples.length >= 6) {
+        if (this._awakeHrSamples.length >= 5) {
           const sorted = [...this._awakeHrSamples].sort((a, b) => a - b);
-          this.awakeHrBaseline = sorted[Math.floor(sorted.length / 2)];
+          this.awakeHrBaseline = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
         }
+      }
+
+      // Rolling 30-second epoch analyzer (averages out 6-8 RSA breath cycles per epoch to separate true N2 sleep from awake TV watching)
+      this._epoch30Samples.push(reading.hr);
+      if (this.simElapsedSec - this._lastEpochCloseSec >= 30) {
+        if (this._epoch30Samples.length >= 4) {
+          const eMean = this._epoch30Samples.reduce((a, b) => a + b, 0) / this._epoch30Samples.length;
+          const eStd = Math.sqrt(
+            this._epoch30Samples.reduce((a, b) => a + (b - eMean) ** 2, 0) / this._epoch30Samples.length
+          );
+          const prevEpoch = this._epochs30.length ? this._epochs30[this._epochs30.length - 1] : null;
+          const epochJump = prevEpoch ? eMean - prevEpoch.meanHr : 0;
+          this._epochs30.push({
+            t: this.simElapsedSec,
+            meanHr: eMean,
+            stdHr: eStd,
+            epochJump,
+          });
+          if (this._epochs30.length > 18) this._epochs30.shift();
+        }
+        this._epoch30Samples = [];
+        this._lastEpochCloseSec = this.simElapsedSec;
       }
       if (this.hrBaseline === null) this.hrBaseline = reading.hr;
       this._hrSteadinessBuf.push({ t: this.simElapsedSec, hr: reading.hr });
@@ -922,6 +956,13 @@ export class OvernightSleepEngine {
       this.nightmareSurgeSec = 0;
     }
     if (typeof reading.rmssd === 'number' && !Number.isNaN(reading.rmssd)) {
+      if (!this.asleepConfirmed && reading.present !== false && this._awakeRmssdSamples.length < 20) {
+        this._awakeRmssdSamples.push(reading.rmssd);
+        if (this._awakeRmssdSamples.length >= 4) {
+          const sr = [...this._awakeRmssdSamples].sort((a, b) => a - b);
+          this.awakeRmssdBaseline = sr[Math.floor(sr.length / 2)];
+        }
+      }
       if (this.asleepConfirmed && reading.movement < this.settings.movementCutoffPct) {
         this.rmssdBaseline = this.rmssdBaseline === null ? reading.rmssd : this.rmssdBaseline * 0.985 + reading.rmssd * 0.015;
         this.tonicRmssdAvg = this.tonicRmssdAvg === null ? reading.rmssd : this.tonicRmssdAvg * 0.995 + reading.rmssd * 0.005;
@@ -952,15 +993,81 @@ export class OvernightSleepEngine {
       this._logEvent('Evening wind-down reached barely-visible 1% zero-blue sleep red. Light turns completely off once you fall asleep.');
     }
 
-    // 2. Sleep-onset detection (Stage 1 -> Stage 2)
-    //    Requires either a real sleep-onset pulse drop (>= 6% / 4+ BPM below awake resting baseline)
-    //    sustained while motionless, or prolonged complete stillness (prevents false shutoff while awake watching TV).
-    const reqDropBpm = this.awakeHrBaseline !== null ? Math.max(4, Math.round(this.awakeHrBaseline * 0.06)) : 4;
+    // 2. Clinical 4-Gate Consolidated Stage N2 Biometric Sleep Verification
+    //    NEVER fakes sleep on a blind timer, NEVER shuts off the TV while awake watching a show,
+    //    and NEVER triggers any bursts. Waits until 4 simultaneous autonomic markers prove solid Stage N2 sleep:
+    //      Gate 1: Unbroken surge-free quiet window (zero sympathetic orienting reactions to TV or posture shifts)
+    //      Gate 2: Multi-epoch non-bouncing HR trajectory across 7-9 consecutive 30-sec epochs (3.5 to 4.5 min)
+    //      Gate 3: Parasympathetic shift (sustained >=5.5% / >=3.5 BPM drop + vagal rise, OR rock-steady near-floor supine rhythm)
+    //      Gate 4: Brainstem respiratory & beat-to-beat steadiness
+    const hrSlope12s =
+      reading.present !== false && typeof reading.hr === 'number' && this._hrWindow12.length >= 2
+        ? reading.hr - this._hrWindow12[0].hr
+        : 0;
+    let onsetHrMean60 = typeof reading.hr === 'number' ? reading.hr : null;
+    let onsetHrStd60 = 1.4;
+    if (this._hrWindow60.length >= 6) {
+      const wVals = this._hrWindow60.map((x) => x.hr);
+      onsetHrMean60 = wVals.reduce((a, b) => a + b, 0) / wVals.length;
+      onsetHrStd60 = Math.sqrt(wVals.reduce((a, b) => a + (b - onsetHrMean60) ** 2, 0) / wVals.length);
+    }
+    let onsetBrCv = 0.08;
+    if (this.breathHistory.length >= 5) {
+      const bVals = this.breathHistory.map((x) => x.br);
+      const bMean = bVals.reduce((a, b) => a + b, 0) / bVals.length;
+      if (bMean > 0) {
+        onsetBrCv = Math.sqrt(bVals.reduce((a, b) => a + (b - bMean) ** 2, 0) / bVals.length) / bMean;
+      }
+    }
+
+    const lastEpoch = this._epochs30.length ? this._epochs30[this._epochs30.length - 1] : null;
+    const recentEpochJump =
+      lastEpoch && this.simElapsedSec - lastEpoch.t <= 32 ? lastEpoch.epochJump : 0;
+    const bodyShift = (reading.movement ?? 0) >= 13.5;
+    const phasicOrientingSpike = hrSlope12s >= 4.8 || recentEpochJump >= 3.2;
+
+    // If unmistakable waking activity/reaction happens before sleep, update waking baseline upward accurately
+    if (
+      !this.asleepConfirmed &&
+      reading.present !== false &&
+      typeof reading.hr === 'number' &&
+      this.awakeHrBaseline !== null &&
+      (bodyShift || phasicOrientingSpike || this.unbrokenQuietSec < 75) &&
+      reading.hr > this.awakeHrBaseline &&
+      reading.hr < 122
+    ) {
+      this.awakeHrBaseline = this.awakeHrBaseline * 0.90 + reading.hr * 0.10;
+    }
+
+    const reqDropBpm = this.awakeHrBaseline !== null ? Math.max(3.5, Number((this.awakeHrBaseline * 0.055).toFixed(1))) : 3.5;
+    const hasVagalRise =
+      typeof reading.rmssd === 'number' &&
+      this.awakeRmssdBaseline !== null &&
+      reading.rmssd >= this.awakeRmssdBaseline * 1.20 &&
+      (this.awakeHrBaseline === null || (onsetHrMean60 !== null && onsetHrMean60 <= this.awakeHrBaseline - 2.0));
     const hasSleepHrDrop =
-      reading.hr !== null && this.awakeHrBaseline !== null && reading.hr <= this.awakeHrBaseline - reqDropBpm;
-    const pulseSettled = reading.hr !== null && this.hrBaseline !== null && reading.hr <= this.hrBaseline + 1;
-    const isStill = reading.present !== false && (reading.movement ?? 0) < Math.min(12, this.settings.movementCutoffPct);
-    const brSlow = reading.br === null || reading.br <= this.settings.maxBreathRate + 1.5;
+      (onsetHrMean60 !== null && this.awakeHrBaseline !== null && onsetHrMean60 <= this.awakeHrBaseline - reqDropBpm) ||
+      hasVagalRise;
+    const nearRestingFloor =
+      onsetHrMean60 !== null &&
+      this.awakeHrBaseline !== null &&
+      onsetHrMean60 <= 68 &&
+      (onsetHrMean60 <= this.awakeHrBaseline - 1.2 || onsetHrMean60 <= 62);
+    const pulseSettled =
+      reading.hr !== null &&
+      this.hrBaseline !== null &&
+      reading.hr <= this.hrBaseline + 3.5 &&
+      hrSlope12s < 4.8 &&
+      onsetHrStd60 <= 3.1;
+    const isStill =
+      reading.present !== false &&
+      !bodyShift &&
+      (reading.movement ?? 0) < Math.max(14, this.settings.movementCutoffPct) &&
+      hrSlope12s < 4.8;
+    const brSlow =
+      reading.br === null ||
+      reading.brMeasured === false ||
+      reading.br <= Math.max(18.5, this.settings.maxBreathRate + 3.0);
 
     const sensorContactLost = reading.present === false || reading.hr === null || reading.hr <= 35;
     if (sensorContactLost) {
@@ -979,62 +1086,120 @@ export class OvernightSleepEngine {
       if (sensorContactLost) {
         // Armband slipped or briefly lost skin contact: FREEZE progress so it picks right back up where it left off!
       } else {
-        if (isStill && hasSleepHrDrop && brSlow && steadiness >= 70) {
-          this.deepDropCalmSec += dtSec;
-        } else {
+        if (bodyShift || hrSlope12s >= 6.5) {
+          this.unbrokenQuietSec = 0;
+          this.deepDropCalmSec = Math.max(0, this.deepDropCalmSec - 90);
+          this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - 120);
+        } else if (phasicOrientingSpike) {
+          this.unbrokenQuietSec = Math.max(0, this.unbrokenQuietSec - dtSec * 4.5);
           this.deepDropCalmSec = Math.max(0, this.deepDropCalmSec - dtSec * 1.5);
+          this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - dtSec * 1.8);
+        } else {
+          this.unbrokenQuietSec += dtSec;
         }
 
-        if (isStill && pulseSettled && brSlow && steadiness >= 72) {
-          this.calmForAsleepSec += dtSec;
+        if (isStill && !phasicOrientingSpike && hasSleepHrDrop && brSlow && steadiness >= 66) {
+          this.deepDropCalmSec += dtSec;
+        } else if (!isStill || phasicOrientingSpike) {
+          this.deepDropCalmSec = Math.max(0, this.deepDropCalmSec - dtSec * 0.9);
         } else {
-          this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - dtSec * 2.0);
+          this.deepDropCalmSec = Math.max(0, this.deepDropCalmSec - dtSec * 0.2);
+        }
+
+        if (isStill && !phasicOrientingSpike && pulseSettled && (nearRestingFloor || this.simulatedMode) && brSlow && steadiness >= 70) {
+          this.calmForAsleepSec += dtSec;
+        } else if (!isStill || phasicOrientingSpike) {
+          this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - dtSec * 1.0);
+        } else {
+          this.calmForAsleepSec = Math.max(0, this.calmForAsleepSec - dtSec * 0.25);
         }
       }
 
+      const epochCheck7 = this._evaluateEpochTrajectory(7);
+      const epochCheck9 = this._evaluateEpochTrajectory(9);
+
+      const path1Confirmed =
+        !this.simulatedMode &&
+        !sensorContactLost &&
+        this.deepDropCalmSec >= 450 &&
+        this.unbrokenQuietSec >= 300 &&
+        epochCheck7.ready &&
+        epochCheck7.maxBounce <= 2.6 &&
+        epochCheck7.netDrift <= 1.5;
+
+      const path2Confirmed =
+        !this.simulatedMode &&
+        !sensorContactLost &&
+        this.calmForAsleepSec >= 690 &&
+        this.unbrokenQuietSec >= 450 &&
+        steadiness >= 72 &&
+        (reading.brMeasured === false || onsetBrCv <= 0.135) &&
+        epochCheck9.ready &&
+        epochCheck9.maxBounce <= 2.2 &&
+        epochCheck9.netDrift <= 1.0;
+
+      const simConfirmed = this.simulatedMode && this.calmForAsleepSec >= 150;
+      const sleepReady = simConfirmed || path1Confirmed || path2Confirmed;
+
+      const p1Pct = Math.min(
+        99,
+        Math.round(
+          Math.min(1, this.deepDropCalmSec / 450) * 55 +
+            Math.min(1, this.unbrokenQuietSec / 300) * 30 +
+            (epochCheck7.ready && epochCheck7.maxBounce <= 2.6 ? 15 : Math.min(12, this._epochs30.length * 2))
+        )
+      );
+      const p2Pct = Math.min(
+        99,
+        Math.round(
+          Math.min(1, this.calmForAsleepSec / 690) * 55 +
+            Math.min(1, this.unbrokenQuietSec / 450) * 30 +
+            (epochCheck9.ready && epochCheck9.maxBounce <= 2.2 ? 15 : Math.min(12, this._epochs30.length * 1.5))
+        )
+      );
+      this.sleepConfidencePct = sleepReady ? 100 : Math.max(0, p1Pct, p2Pct);
+
+      // Courtesy lamp-only dim-off ONLY if no armband was ever worn for 90+ min past bedtime (NEVER fakes sleep or shuts off TV!)
       const inPreBedWindow = !this.simulatedMode && (liveScheduleStage === 'winddown' || liveScheduleStage === 'pre_winddown');
       const postBedElapsedMin = this.simulatedMode
         ? elapsedMin
         : (this.bedtimeReachedAtMs ? Math.max(0, (Date.now() - this.bedtimeReachedAtMs) / 60000) : 0);
-      const hasActiveLiveArmband = this.hrBaseline !== null && this.sensorContactLostSec < 240;
-      const fallbackTriggered =
-        !inPreBedWindow &&
-        postBedElapsedMin >= this.settings.onsetFallbackTimerMin &&
-        (!hasActiveLiveArmband || this.calmForAsleepSec >= 420);
-
-      const tvReady = this.simulatedMode
-        ? this.calmForAsleepSec >= 110
-        : this.deepDropCalmSec >= 420 || this.calmForAsleepSec >= 960;
-      const sleepReady = this.simulatedMode
-        ? this.calmForAsleepSec >= 180
-        : this.deepDropCalmSec >= 540 || this.calmForAsleepSec >= 1080;
-
+      const neverConnectedArmband = this.hrBaseline === null;
       if (
-        !this.didTvSleepOff &&
-        this.settings.rokuTvEnabled &&
-        this.settings.rokuTvAutoOffOnSleep &&
-        tvReady
+        !inPreBedWindow &&
+        neverConnectedArmband &&
+        !this.didNoArmbandLampCourtesyOff &&
+        postBedElapsedMin >= Math.max(90, Number(this.settings.onsetFallbackTimerMin || 35) * 2.5)
       ) {
-        this.didTvSleepOff = true;
-        this._roomAction('tv_power_off', {
-          ip: this.settings.rokuTvIp || '',
-          usedNightMode: this.didTvNightMode,
-        });
-        this._logEvent('Armband shows genuine sleep-onset pulse drop and stillness: automatically turning your Roku TV off.');
+        this.didNoArmbandLampCourtesyOff = true;
+        if (this.settings.lightEnabled && this.settings.sunsetAutoOffOnSleep) {
+          this._roomAction('light_off', { reason: 'No-armband late-night lamp courtesy off' });
+          this._logEvent('90+ minutes past bedtime with no armband connected: dimmed 1% red lamp off quietly (Roku TV untouched).');
+        }
       }
 
-      if (sleepReady || fallbackTriggered) {
+      if (sleepReady) {
         this.asleepConfirmed = true;
+        this.biometricSleepVerified = !this.simulatedMode;
+        this.sleepConfidencePct = 100;
         this.asleepAtElapsedSec = this.simElapsedSec;
         const allNight = this._isAllNightAudioMode();
+        if (
+          !this.didTvSleepOff &&
+          this.settings.rokuTvEnabled &&
+          this.settings.rokuTvAutoOffOnSleep
+        ) {
+          this.didTvSleepOff = true;
+          this._roomAction('tv_power_off', {
+            ip: this.settings.rokuTvIp || '',
+            usedNightMode: this.didTvNightMode,
+          });
+          this._logEvent('Armband verified consolidated Stage N2 sleep: automatically powering your Roku TV off over Wi-Fi.');
+        }
         this._transitionToAsleep(
-          fallbackTriggered
-            ? (allNight
-                ? 'Backup sleep timer reached: turning bedside light off and shifting audio into whisper-quiet REM-safe sleep horizon.'
-                : 'Backup sleep timer reached: turning bedside light off and fading bedtime audio silent.')
-            : (allNight
-                ? 'Sleep confirmed: turning bedside light 100% off and shifting audio into whisper-quiet biometric REM-safe sleep mode.'
-                : 'Sleep confirmed: turning bedside light 100% off and smoothly fading bedtime audio silent.')
+          allNight
+            ? 'Consolidated Stage N2 sleep verified by armband: turning bedside light 100% off, powering Roku TV off, and gliding audio into whisper-quiet REM-safe sleep mode.'
+            : 'Consolidated Stage N2 sleep verified by armband: turning bedside light 100% off, powering Roku TV off, and smoothly fading bedtime audio silent.'
         );
       } else {
         // Keep bedtime biometric slow hum & synced pacer tuned live to your relaxing pulse and breathing
@@ -1381,6 +1546,30 @@ export class OvernightSleepEngine {
         (reading.movement ?? 0) >= this.settings.movementCutoffPct;
       if (acuteArousal) {
         this.arousalRefractorySec = Math.max(this.arousalRefractorySec, this.simulatedMode ? 24 : 180);
+        this._hadWakeStirSinceTvOff = true;
+        this._reSleepCalmSec = 0;
+      } else if (
+        this.settings.rokuTvEnabled &&
+        this.settings.rokuTvAutoOffOnSleep &&
+        this._hadWakeStirSinceTvOff &&
+        !sensorContactLost
+      ) {
+        // If user woke briefly overnight, turned the Roku TV back on, and fell back asleep: shut TV off again cleanly via discrete Wi-Fi PowerOff!
+        if (isStill && pulseSettled && !moving) {
+          this._reSleepCalmSec += dtSec;
+          if (this._reSleepCalmSec >= (this.simulatedMode ? 45 : 360) && this.simElapsedSec - this._lastTvReoffSec >= 600) {
+            this._hadWakeStirSinceTvOff = false;
+            this._reSleepCalmSec = 0;
+            this._lastTvReoffSec = this.simElapsedSec;
+            this._roomAction('tv_power_off', {
+              ip: this.settings.rokuTvIp || '',
+              usedNightMode: false,
+              silentRecheck: true,
+            });
+          }
+        } else {
+          this._reSleepCalmSec = Math.max(0, this._reSleepCalmSec - dtSec * 0.5);
+        }
       }
 
       // Motionless REM tachycardia / nightmare detection (strictly on-wrist & motionless, never triggered by removing band!)
@@ -1419,13 +1608,14 @@ export class OvernightSleepEngine {
         }
       }
 
-      // 6b. Optional Standalone Calm Rescue (with armband take-off guard so sliding off band never false-triggers!)
-      if (this.settings.calmRescueEnabled === true) {
+      // 6b. Optional Standalone Calm Rescue (strictly requires verified biometric sleep + motionless on-wrist pulse so it NEVER fires while awake or removing band!)
+      if (this.settings.calmRescueEnabled === true && (this.biometricSleepVerified || this.simulatedMode)) {
         const spikeDelta = reading.hr !== null && this.hrBaseline !== null ? reading.hr - this.hrBaseline : 0;
         const isBigSpike =
           reading.present !== false &&
-          (reading.movement ?? 0) < 28 &&
-          Math.abs(hrSlope8s) < 22 &&
+          this.sensorContactLostSec === 0 &&
+          (reading.movement ?? 0) < 14 &&
+          Math.abs(hrSlope8s) < 18 &&
           spikeDelta >= (this.settings.calmRescueSpikeThreshold ?? 14);
         if (!this.calmRescueActive) {
           if (isBigSpike && (this.simElapsedSec - this.lastCalmRescueEndedSec) >= 720) {
@@ -1547,6 +1737,7 @@ export class OvernightSleepEngine {
         if (this.cooldownSec > 0) {
           this.cooldownSec = Math.max(0, this.cooldownSec - dtSec);
         } else if (
+          (this.simulatedMode || (hasLiveHr && this.biometricSleepVerified)) &&
           !isRemCandidate &&
           nearNightlyNadir &&
           this.arousalRefractorySec <= 0 &&
@@ -1554,7 +1745,7 @@ export class OvernightSleepEngine {
           isStill &&
           pulseSettled &&
           steadiness >= 74 &&
-          (reading.br === null || reading.br <= this.settings.maxBreathRate)
+          (reading.br === null || reading.brMeasured === false || reading.br <= this.settings.maxBreathRate)
         ) {
           this.deepStableSec += dtSec;
           const reqSec = this.simulatedMode
@@ -1627,6 +1818,8 @@ export class OvernightSleepEngine {
             ? Math.min(1, (this.simElapsedSec - this.sunriseElapsedSec) / 60 / Math.max(1, this.settings.sunriseDurationMin))
             : 0,
         preHeatActive: this.didPreHeat && !this.didHeatAutoOff,
+        sleepConfidencePct: this.sleepConfidencePct || 0,
+        biometricSleepVerified: !!this.biometricSleepVerified,
       });
     }
   }
@@ -1664,7 +1857,31 @@ export class OvernightSleepEngine {
     }
   }
 
+  _evaluateEpochTrajectory(count = 7) {
+    if (!this._epochs30 || this._epochs30.length < count) {
+      return { ready: false, maxBounce: 99, netDrift: 99 };
+    }
+    const slice = this._epochs30.slice(-count);
+    let minSeen = slice[0].meanHr;
+    let maxBounce = 0;
+    for (let i = 1; i < slice.length; i++) {
+      const m = slice[i].meanHr;
+      if (m < minSeen) {
+        minSeen = m;
+      } else if (m - minSeen > maxBounce) {
+        maxBounce = m - minSeen;
+      }
+    }
+    const netDrift = slice[slice.length - 1].meanHr - slice[0].meanHr;
+    return { ready: true, maxBounce, netDrift };
+  }
+
   _maybeScheduleBurst(now, reading) {
+    // Hard triple-lock: NEVER play pink-noise bursts unless explicitly enabled AND biometric sleep is verified AND live pulse is on-wrist!
+    if (this.settings.deepPinkEnabled !== true) return;
+    if (!this.simulatedMode && (!this.biometricSleepVerified || reading.present === false || typeof reading.hr !== 'number' || reading.hr <= 35)) {
+      return;
+    }
     if (this.settings.burstMode === 'breath' && reading.hasWaveform && typeof reading.phase === 'number') {
       const br = reading.br || 12;
       const radPerSec = (br / 60) * Math.PI * 2;
