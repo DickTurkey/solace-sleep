@@ -71,7 +71,7 @@ RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121204
+HUB_BUILD = 2026121205
 
 
 def _hold_windows_background_awake_allow_screen_off():
@@ -1388,7 +1388,7 @@ class HubClockScheduler:
                         "endWarmthK": s.get("sunriseEndWarmthK", 6500),
                     })
 
-            heat_lead = int(s.get("heatLeadTimeMin", 25))
+            heat_lead = int(s.get("heatLeadTimeMin", 10))
             heat_start = self._shift_hhmm(wake_time, -heat_lead)
             if s.get("heatEnabled", True) and heat_start == hhmm:
                 fk = f"{today}:auto_preheat:{heat_start}"
@@ -1397,6 +1397,16 @@ class HubClockScheduler:
                     self.last_action = f"Pre-wake room heat started at {self._fmt_12h(hhmm)} (warm by {self._fmt_12h(wake_time)})"
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
+
+            heat_off_after = max(5, int(s.get("heatAutoOffAfterWakeMin", 10)))
+            heat_end = self._shift_hhmm(wake_time, heat_off_after)
+            if s.get("heatEnabled", True) and heat_end == hhmm:
+                fk_off = f"{today}:auto_preheat_off:{heat_end}"
+                if fk_off not in self._fired_keys:
+                    self._fired_keys.add(fk_off)
+                    self.last_action = f"Post-wake room heat auto-off at {self._fmt_12h(hhmm)}"
+                    print(f"[Scheduler] {self.last_action}")
+                    await self.hub.execute_command("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
 
         # 1. Master Daily All-Off Shutoff (default: 07:20 AM weekdays / +3h 10:20 AM weekends!)
         weekend_shift = self._weekend_shift_minutes(s, wday)
@@ -1639,6 +1649,7 @@ class SolaceBedroomHub:
         default_night_silenced = datetime.now().hour >= 21 or datetime.now().hour < 8
         self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", default_night_silenced))
         self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False))
+        self.fireplace_heat_active: bool = bool(rt.get("fireplace_heat_active", False))
         self._night_auto_dark_date: str = str(rt.get("night_auto_dark_date", ""))
 
     def _load_runtime_state(self) -> Dict[str, Any]:
@@ -1656,6 +1667,7 @@ class SolaceBedroomHub:
                     {
                         "ac_led_silenced": self.ac_led_silenced,
                         "windows_quiet_active": self.windows_quiet_active,
+                        "fireplace_heat_active": self.fireplace_heat_active,
                         "night_auto_dark_date": self._night_auto_dark_date,
                         "updated_at": time.time(),
                     },
@@ -1864,6 +1876,9 @@ class SolaceBedroomHub:
             elif res.get("ok") and slot_key == "ac_off":
                 self.ac_led_silenced = False
                 self._save_runtime_state()
+            elif res.get("ok") and slot_key in ("fireplace_heat_on", "fireplace_heat_off"):
+                self.fireplace_heat_active = not self.fireplace_heat_active
+                self._save_runtime_state()
             return res
 
         if command_type == "set_ac_led_state":
@@ -1906,8 +1921,15 @@ class SolaceBedroomHub:
             source = payload.get("source", "fireplace_only")
             results = []
             if source in ("fireplace_only", "both_boost"):
-                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on"))
-                await asyncio.sleep(0.8)
+                if not self.fireplace_heat_active or payload.get("force"):
+                    r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
+                    if r_fp.get("ok"):
+                        self.fireplace_heat_active = True
+                        self._save_runtime_state()
+                    results.append(r_fp)
+                    await asyncio.sleep(0.8)
+                else:
+                    results.append({"ok": True, "alreadyActive": True})
             if source in ("ac_heat_only", "both_boost"):
                 results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on"))
             return {"ok": any(r.get("ok") for r in results), "results": results}
@@ -1919,28 +1941,51 @@ class SolaceBedroomHub:
             source = payload.get("source", "fireplace_only")
             results = []
             if source in ("fireplace_only", "both_boost"):
-                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off"))
-                await asyncio.sleep(0.8)
+                if self.fireplace_heat_active or payload.get("force"):
+                    r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                    if r_fp.get("ok"):
+                        self.fireplace_heat_active = False
+                        self._save_runtime_state()
+                    results.append(r_fp)
+                    await asyncio.sleep(0.8)
+                else:
+                    results.append({"ok": True, "alreadyOff": True})
             if source in ("ac_heat_only", "both_boost"):
                 results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off"))
             return {"ok": any(r.get("ok") for r in results), "results": results}
 
         if command_type == "cold_rescue_heat":
             # Automatic armband-triggered heat pulse when sleeper shows cold stress!
-            pulse_min = max(3, min(30, int(payload.get("pulseMin", 12))))
-            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
-            if not res.get("ok"):
-                res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on")
+            pulse_min = max(3, min(30, int(payload.get("pulseMin", 10))))
+            if not self.fireplace_heat_active:
+                res = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
+                if res.get("ok"):
+                    self.fireplace_heat_active = True
+                    self._save_runtime_state()
+                else:
+                    res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on")
+            else:
+                res = {"ok": True, "alreadyActive": True}
 
             async def _auto_off_rescue():
                 await asyncio.sleep(pulse_min * 60)
-                await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                if self.fireplace_heat_active:
+                    r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                    if r_off.get("ok"):
+                        self.fireplace_heat_active = False
+                        self._save_runtime_state()
 
             asyncio.create_task(_auto_off_rescue())
             return {"ok": res.get("ok", False), "pulseMin": pulse_min}
 
         if command_type == "cold_rescue_heat_off":
-            return await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+            if self.fireplace_heat_active:
+                r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                if r_off.get("ok"):
+                    self.fireplace_heat_active = False
+                    self._save_runtime_state()
+                return r_off
+            return {"ok": True, "alreadyOff": True}
 
         if command_type == "bed_pad_precool":
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_high")
@@ -2127,8 +2172,11 @@ class SolaceBedroomHub:
                 "music": raw_targets.get("music", True),
             }
             done = []
-            if t["heat"]:
-                await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+            if (t["heat"] or self.fireplace_heat_active) and self.fireplace_heat_active:
+                r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                if r_fp.get("ok"):
+                    self.fireplace_heat_active = False
+                    self._save_runtime_state()
                 await asyncio.sleep(0.4)
                 done.append("heat")
             if t["ac"]:
