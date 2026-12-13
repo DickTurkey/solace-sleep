@@ -1147,6 +1147,7 @@ export class OvernightSleepEngine {
       this.settings.acEnabled &&
       this.settings.acSeasonMode !== 'winter_heat_hold' &&
       this.settings.acColdGuardEnabled &&
+      !this.didHeatStressGuard &&
       !this.didColdGuard &&
       !this.didPreHeat &&
       elapsedHours >= this.settings.acColdGuardAfterHours
