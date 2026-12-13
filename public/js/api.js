@@ -76,30 +76,30 @@ export const DEFAULT_SETTINGS = {
   wakeChimeVolumePct: 55,
   morningVolumeBoostPct: 20,
 
-  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Room ALREADY Warm BY Wake-Up Time)
+  // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Light 10-Min Morning Warm-Up)
   heatEnabled: true,
-  heatLeadTimeMin: 25,
+  heatLeadTimeMin: 10,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
-  heatAutoOffAfterWakeMin: 30,
-  heatAcBoostShutoffMin: 15,
+  heatAutoOffAfterWakeMin: 10,
+  heatAcBoostShutoffMin: 10,
 
   // Wall-Mounted AC Nighttime Cooling / Winter Cracked-Window Heat Hold
   acEnabled: true,
   acSeasonMode: 'summer_cool', // 'summer_cool' | 'winter_heat_hold'
   acCoolOnSleep: false,
   acDisplayLightOff: true,
-  acColdGuardEnabled: true,
+  acColdGuardEnabled: false,
   acColdGuardAction: 'step_up', // 'step_up' | 'turn_off'
   acColdGuardAfterHours: 4.5,
-  acColdGuardOnRestless: true,
+  acColdGuardOnRestless: false,
 
   // Future Water-Cooled Bed Pad (HydroSnooze or any IR water mattress cooler)
   bedPadEnabled: false,
   bedPadModel: 'HydroSnooze (Closed-Loop Water Pad)',
   bedPadPreCoolEnabled: true,
-  bedPadPreCoolBeforeMin: 20,
-  bedPadDeepLevel: 'medium', // 'low' | 'medium' | 'high'
-  bedPadAutoOffBeforeWakeMin: 45,
+  bedPadPreCoolBeforeMin: 30,
+  bedPadDeepLevel: 'high', // 'low' | 'medium' | 'high'
+  bedPadAutoOffBeforeWakeMin: 20,
 
   // Cat Heated Bed (TP-Link Kasa Wi-Fi Smart Plug in Cat's Room)
   catPadEnabled: true,
@@ -109,8 +109,8 @@ export const DEFAULT_SETTINGS = {
 
   // Downstairs Morning Coffee Pre-Heat (2nd BestCon Wireless Puck Downstairs)
   downstairsHeatEnabled: true,
-  downstairsHeatLeadTimeMin: 30,
-  downstairsHeatAutoOffAfterWakeMin: 60,
+  downstairsHeatLeadTimeMin: 10,
+  downstairsHeatAutoOffAfterWakeMin: 20,
 
   // Bedtime Roku TV (No-Blue Picture Mode, Auto-Off on Sleep & Awake-and-Moving Morning Restore)
   rokuTvEnabled: true,
@@ -143,10 +143,10 @@ export const DEFAULT_SETTINGS = {
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler - default 7:20 AM)
   masterAllOffEnabled: true,
-  masterAllOffTime: '07:20',
+  masterAllOffTime: '07:00',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
   masterAllOffTargets: {
-    heat: true,
+    heat: false,
     ac: true,
     downstairs: true,
     bedPad: true,
@@ -158,14 +158,14 @@ export const DEFAULT_SETTINGS = {
 
   // Individual 24/7 Device Schedules (PC Hub runs these by local clock)
   deviceSchedules: {
-    light: { enabled: false, onTime: '22:30', offTime: '07:20', days: 'all' },
-    heat: { enabled: false, onTime: '05:50', offTime: '07:20', days: 'all' },
-    ac: { enabled: false, onTime: '23:00', offTime: '07:20', days: 'all' },
-    downstairs: { enabled: true, onTime: '05:50', offTime: '07:20', days: 'all' },
-    catPad: { enabled: true, onTime: '22:30', offTime: '07:20', days: 'all' },
-    bedPad: { enabled: false, onTime: '22:10', offTime: '07:20', days: 'all' },
-    tv: { enabled: false, onTime: '22:30', offTime: '07:20', days: 'all' },
-    pandora: { enabled: false, onTime: '06:45', offTime: '07:20', days: 'all' },
+    light: { enabled: false, onTime: '22:30', offTime: '07:00', days: 'all' },
+    heat: { enabled: false, onTime: '06:10', offTime: '06:30', days: 'all' },
+    ac: { enabled: false, onTime: '23:00', offTime: '07:00', days: 'all' },
+    downstairs: { enabled: true, onTime: '06:10', offTime: '06:35', days: 'all' },
+    catPad: { enabled: true, onTime: '22:30', offTime: '07:00', days: 'all' },
+    bedPad: { enabled: false, onTime: '22:00', offTime: '06:00', days: 'all' },
+    tv: { enabled: false, onTime: '22:30', offTime: '07:00', days: 'all' },
+    pandora: { enabled: false, onTime: '06:45', offTime: '07:00', days: 'all' },
   },
 
   // Gentle Morning Chime Backup & Dawn Rain/Birdsong
