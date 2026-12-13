@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261212e" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261212f" />
   <script>
     (function () {
-      var VER = '20261212e';
+      var VER = '20261212f';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -434,6 +434,8 @@
               <button class="btn btn-sm" id="btnVolDown">Vol -5%</button>
               <button class="btn btn-sm" id="btnVolUp">Vol +5%</button>
               <button class="btn btn-sm" data-quick="volume_mute_toggle" id="btnPcMute">Mute</button>
+              <button class="btn btn-sm" data-quick="ac_sleep_cool">Cool Room Now</button>
+              <button class="btn btn-sm" data-quick="ac_off">Wall AC Off</button>
               <button class="btn btn-sm btn-warm" data-quick="pc_start_sleep">Start Sleep on PC</button>
               <button class="btn btn-sm" data-quick="pc_stop_sleep">Stop Sleep on PC</button>
             </div>
@@ -1088,9 +1090,9 @@
             <div class="slider-group">
               <div class="slider-head">
                 <span class="control-label">Start Heating BEFORE Wake Time (so room is warm when you wake)</span>
-                <span class="control-val" id="valHeatLead">25 min early</span>
+                <span class="control-val" id="valHeatLead">10 min early</span>
               </div>
-              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="25" />
+              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="10" />
             </div>
 
             <div style="margin:14px 0 8px;font-size:0.88rem;font-weight:600;">Choose Your Morning Heat Source</div>
@@ -1129,9 +1131,9 @@
               <div class="slider-group">
                 <div class="slider-head">
                   <span class="control-label">Turn Heat Off After Wake-Up</span>
-                  <span class="control-val" id="valHeatAutoOff">30 min after</span>
+                  <span class="control-val" id="valHeatAutoOff">10 min after</span>
                 </div>
-                <input type="range" id="rngHeatAutoOff" min="10" max="90" step="5" value="30" />
+                <input type="range" id="rngHeatAutoOff" min="10" max="90" step="5" value="10" />
               </div>
             </div>
 
@@ -1180,7 +1182,7 @@
                   <div class="control-label">Automatic Cold Rescue</div>
                   <div class="control-help">Automatically warms your room up the instant your armband catches cold-restlessness signs, in both Winter and Summer.</div>
                 </div>
-                <label class="switch"><input type="checkbox" id="chkColdGuard" checked /><span class="switch-track"></span></label>
+                <label class="switch"><input type="checkbox" id="chkColdGuard" /><span class="switch-track"></span></label>
               </div>
               <div class="control-row">
                 <div>
@@ -1204,7 +1206,7 @@
                   <div class="control-label">Cold-Sleep Restlessness Auto-Warmup</div>
                   <div class="control-help">When late-night cold restlessness appears, pulses Fireplace Heat gently for 10 minutes and turns it back off so you stay cool without waking up shivering.</div>
                 </div>
-                <label class="switch"><input type="checkbox" id="chkColdGuardRestless" checked /><span class="switch-track"></span></label>
+                <label class="switch"><input type="checkbox" id="chkColdGuardRestless" /><span class="switch-track"></span></label>
               </div>
             </div>
 
@@ -1241,8 +1243,8 @@
                 </div>
                 <select id="selBedPadLevel">
                   <option value="low">Low (Gentle Cool)</option>
-                  <option value="medium" selected>Medium (Crisp Cool)</option>
-                  <option value="high">High (Maximum Cold)</option>
+                  <option value="medium">Medium (Crisp Cool)</option>
+                  <option value="high" selected>High (Maximum Cold)</option>
                 </select>
               </div>
 
@@ -2043,6 +2045,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261212e"></script>
+  <script type="module" src="/js/app.js?v=20261212f"></script>
 </body>
 </html>
