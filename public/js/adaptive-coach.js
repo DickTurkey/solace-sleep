@@ -144,7 +144,7 @@ export const AdaptiveSleepCoach = {
         settings.onsetBreathOutSec = nextOut;
         changes.push(`lengthened calming exhale wave to ${nextOut.toFixed(1)}s`);
       }
-      const nextSunset = clamp((settings.sunsetDurationMin || 150) + 5, 60, 180);
+      const nextSunset = clamp((settings.sunsetDurationMin || 45) + 5, 25, 60);
       if (nextSunset !== settings.sunsetDurationMin) {
         settings.sunsetDurationMin = nextSunset;
         changes.push(`extended pre-bedtime light dim-down to ${nextSunset} min`);
@@ -215,13 +215,13 @@ export const AdaptiveSleepCoach = {
 
     // 5. Adapt Morning Pre-Wake Room Heating Lead Time based on Cold Rescues vs Warm Blocks
     if (coldRescues >= 2) {
-      const warmerLead = clamp((settings.heatLeadTimeMin || 40) + 5, 20, 60);
+      const warmerLead = clamp((settings.heatLeadTimeMin || 10) + 5, 5, 30);
       if (warmerLead !== settings.heatLeadTimeMin) {
         settings.heatLeadTimeMin = warmerLead;
         changes.push(`started morning fireplace heat ${warmerLead} min early after chilly late-night stirs`);
       }
     } else if (overheatBlocks >= 1) {
-      const coolerLead = clamp((settings.heatLeadTimeMin || 40) - 5, 15, 60);
+      const coolerLead = clamp((settings.heatLeadTimeMin || 10) - 5, 5, 30);
       if (coolerLead !== settings.heatLeadTimeMin) {
         settings.heatLeadTimeMin = coolerLead;
         changes.push(`trimmed morning pre-heat lead time to ${coolerLead} min so you stay crisp and cool`);
@@ -256,16 +256,16 @@ export const AdaptiveSleepCoach = {
         settings.sunriseDurationMin = nextSunrise;
         changes.push(`lengthened ultra-slow dawn sunrise to ${nextSunrise} min`);
       }
-      if ((settings.sunriseEndWarmthK || 6500) < 6500) {
-        settings.sunriseEndWarmthK = 6500;
-        changes.push('set full-wake daylight to crisp 6500K');
+      if ((settings.sunriseEndWarmthK || 5000) < 5000) {
+        settings.sunriseEndWarmthK = 5000;
+        changes.push('set wake-time sunlight to crisp 5000K');
       }
-      if ((settings.sunriseMaxPct || 70) < 70) {
-        settings.sunriseMaxPct = 70;
-        changes.push('raised wake-time peak sunrise to your 70% comfort cap');
+      if ((settings.sunriseMaxPct || 85) < 85) {
+        settings.sunriseMaxPct = 85;
+        changes.push('raised wake-time peak sunrise to 85% natural morning sunlight');
       }
       if (changes.length === 0) {
-        const nextHeat = clamp((settings.heatLeadTimeMin || 40) + 5, 20, 60);
+        const nextHeat = clamp((settings.heatLeadTimeMin || 10) + 5, 5, 25);
         if (nextHeat !== settings.heatLeadTimeMin) {
           settings.heatLeadTimeMin = nextHeat;
           changes.push(`moved fireplace warm-up to ${nextHeat} min before wake`);
@@ -277,7 +277,7 @@ export const AdaptiveSleepCoach = {
         pushNote(learner, msg);
         return { changed: true, message: msg };
       }
-      const msg = 'Morning check-in (Groggy): sunrise is already at your 70% maximum comfort brightness.';
+      const msg = 'Morning check-in (Groggy): sunrise is already at maximum 60-min 100% full-daylight ramp.';
       pushNote(learner, msg);
       return { changed: false, message: msg };
     }
