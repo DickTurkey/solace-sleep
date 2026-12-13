@@ -285,6 +285,12 @@ export class SolaceAudioEngine {
     return this.ctx;
   }
 
+  keepContextAwake() {
+    if (this.ctx && (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
   /** Rich dark 4.6-second stereo concert-hall impulse response damped above 1,350 Hz (zero harshness). */
   _createDarkHallIrBuffer(decaySec = 4.6) {
     const sr = this.ctx.sampleRate;
