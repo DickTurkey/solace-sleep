@@ -71,7 +71,7 @@ RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121206
+HUB_BUILD = 2026121207
 
 
 def _hold_windows_background_awake_allow_screen_off():
@@ -1947,6 +1947,7 @@ class SolaceBedroomHub:
 
         if command_type == "preheat_start":
             source = payload.get("source", "fireplace_only")
+            auto_off_min = max(5, min(90, int(payload.get("autoOffMin", 25))))
             results = []
             if source in ("fireplace_only", "both_boost"):
                 if not self.fireplace_heat_active or payload.get("force"):
@@ -1960,12 +1961,30 @@ class SolaceBedroomHub:
                     results.append({"ok": True, "alreadyActive": True})
             if source in ("ac_heat_only", "both_boost"):
                 results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on"))
-            return {"ok": any(r.get("ok") for r in results), "results": results}
+
+            prev_task = getattr(self, "_preheat_auto_off_task", None)
+            if prev_task and not prev_task.done():
+                prev_task.cancel()
+
+            async def _hardware_safety_preheat_off():
+                try:
+                    await asyncio.sleep(auto_off_min * 60)
+                    if self.fireplace_heat_active:
+                        print(f"[SafetyShutoff] Auto-shutting off morning pre-heat after {auto_off_min} min.")
+                        await self.execute_command("preheat_off", {"source": source})
+                except asyncio.CancelledError:
+                    pass
+
+            self._preheat_auto_off_task = asyncio.create_task(_hardware_safety_preheat_off())
+            return {"ok": any(r.get("ok") for r in results), "results": results, "autoOffMin": auto_off_min}
 
         if command_type == "ac_heat_boost_off":
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
 
         if command_type == "preheat_off":
+            prev_task = getattr(self, "_preheat_auto_off_task", None)
+            if prev_task and not prev_task.done():
+                prev_task.cancel()
             source = payload.get("source", "fireplace_only")
             results = []
             if source in ("fireplace_only", "both_boost"):
