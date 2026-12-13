@@ -9,15 +9,16 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212g';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212g';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212g';
-import { BleArmbandManager } from './ble-armband.js?v=20261212g';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212g';
-import { OvernightSimulator } from './simulator.js?v=20261212g';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212g';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212h';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212h';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212h';
+import { BleArmbandManager } from './ble-armband.js?v=20261212h';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212h';
+import { OvernightSimulator } from './simulator.js?v=20261212h';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212h';
 
-const LATEST_HUB_BUILD = 2026121206;
+const LATEST_HUB_BUILD = 2026121207;
+const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -618,15 +619,29 @@ class SolaceApp {
           ? this.lastHubStatus.pcVolumePct
           : (this.settings.pcSpeakerVolumePct ?? 46);
       this._morningVolumeBoostApplied = false;
-      this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
+      clearInterval(this._audioKeepAwakeTimer);
+      this._audioKeepAwakeTimer = setInterval(() => {
+        if (this.sleepEngine.running) {
+          this.audio.keepContextAwake();
+        }
+      }, 25000);
+      const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
       this._releaseWakeLock();
-      this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
-      this._toast('Sleep Sanctuary active. Screen turning pitch-black shortly. Goodnight.');
+      // CRITICAL GUARD: hubBuild < 2026121203 had an old Windows audio session rule that muted browser audio after 1 second!
+      if (hubBuildNum >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
+        this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
+        this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
+        this._toast('Sleep Sanctuary active. Screen turning pitch-black in 20 seconds. Goodnight.');
+      } else {
+        this._toast('Sleep Sanctuary active. Audio and dark-red bedside light running continuously. Goodnight.');
+      }
     }
   }
 
   _stopSleepSession() {
     this.simulator.stop();
+    clearInterval(this._audioKeepAwakeTimer);
+    this._audioKeepAwakeTimer = null;
     if (!this.dbMonitor.manualTest) {
       this.dbMonitor.stop();
     }
@@ -637,7 +652,21 @@ class SolaceApp {
       this._renderPcVolumeUI(this._sleepSavedPcVolumePct, false);
       this.api.sendHubCommand('volume_set', { volumePct: this._sleepSavedPcVolumePct }, this.settings.localHubUrl).catch(() => {});
     }
-    this.api.sendHubCommand('windows_quiet_off', {}, this.settings.localHubUrl).catch(() => {});
+    // Guarantee Fireplace Heat NEVER stays on all day if End Sleep Session is clicked after morning pre-heat turned it on!
+    if (this._fireplaceHeatCurrentlyOn) {
+      clearTimeout(this._preheatSafetyOffTimer);
+      const postWakeKeepMin = Math.max(1, Math.min(10, Number(this.settings.heatAutoOffAfterWakeMin || 10)));
+      this._preheatSafetyOffTimer = setTimeout(() => {
+        this._preheatSafetyOffTimer = null;
+        if (this._fireplaceHeatCurrentlyOn) {
+          this._fireplaceHeatCurrentlyOn = false;
+          this.api.sendHubCommand('preheat_off', { source: this.settings.heatSource || 'fireplace_only' }, this.settings.localHubUrl).catch(() => {});
+        }
+      }, postWakeKeepMin * 60000);
+    }
+    if (Number(this.lastHubStatus?.hubBuild || 0) >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
+      this.api.sendHubCommand('windows_quiet_off', {}, this.settings.localHubUrl).catch(() => {});
+    }
     this.pacerPreviewPlaying = false;
     if ($('btnPreviewPacer')) $('btnPreviewPacer').textContent = 'Test Pacer Layer';
     this.rescuePreviewPlaying = false;
@@ -810,6 +839,41 @@ class SolaceApp {
     // In Fast Sleep Preview, log hardware actions cleanly without blasting real bedroom gear mid-day
     if (this.sleepEngine.simulatedMode) {
       return;
+    }
+
+    // Frontend Single-Toggle Fireplace State Guard (prevents double-toggles even on older PC Hub builds + guarantees auto-shutoff!)
+    if (action === 'preheat_start') {
+      const src = payload.source || this.settings.heatSource || 'fireplace_only';
+      if (src === 'fireplace_only' && this._fireplaceHeatCurrentlyOn) {
+        return;
+      }
+      if (src === 'fireplace_only' || src === 'both_boost') {
+        this._fireplaceHeatCurrentlyOn = true;
+        clearTimeout(this._preheatSafetyOffTimer);
+        const safetyMin = Math.max(8, Number(payload.autoOffMin || ((this.settings.heatLeadTimeMin || 10) + (this.settings.heatAutoOffAfterWakeMin || 10) + 5)));
+        this._preheatSafetyOffTimer = setTimeout(() => {
+          this._preheatSafetyOffTimer = null;
+          if (this._fireplaceHeatCurrentlyOn) {
+            this._fireplaceHeatCurrentlyOn = false;
+            this.api.sendHubCommand('preheat_off', { source: src }, this.settings.localHubUrl).catch(() => {});
+          }
+        }, safetyMin * 60000);
+      }
+    } else if (action === 'preheat_off') {
+      const src = payload.source || this.settings.heatSource || 'fireplace_only';
+      clearTimeout(this._preheatSafetyOffTimer);
+      this._preheatSafetyOffTimer = null;
+      if (src === 'fireplace_only' && !this._fireplaceHeatCurrentlyOn) {
+        return;
+      }
+      this._fireplaceHeatCurrentlyOn = false;
+    } else if (action === 'pandora_play') {
+      if (this._morningVolumeBoostApplied && typeof this._sleepSavedPcVolumePct === 'number') {
+        this._morningVolumeBoostApplied = false;
+        this.settings.pcSpeakerVolumePct = this._sleepSavedPcVolumePct;
+        this._renderPcVolumeUI(this._sleepSavedPcVolumePct, false);
+        payload = { ...payload, volumePct: this._sleepSavedPcVolumePct };
+      }
     }
 
     // Send real bedroom command to Local Hub (or Cloud Relay)
@@ -1865,8 +1929,18 @@ class SolaceApp {
       const st = info.status || {};
       this.lastHubStatus = st;
       this.lastHubMode = info.mode;
-      if ($('btnTopDownload')) $('btnTopDownload').style.display = info.mode === 'local' ? 'none' : '';
-      if ($('btnSideDownload')) $('btnSideDownload').style.display = info.mode === 'local' ? 'none' : '';
+      if (typeof st.fireplaceHeatActive === 'boolean') {
+        this._fireplaceHeatCurrentlyOn = st.fireplaceHeatActive;
+      }
+      const hubOutdated = Number(st.hubBuild || 0) < LATEST_HUB_BUILD;
+      if ($('btnTopDownload')) {
+        $('btnTopDownload').style.display = info.mode === 'local' && !hubOutdated ? 'none' : '';
+        $('btnTopDownload').textContent = hubOutdated ? 'Update PC Helper' : 'Download App';
+      }
+      if ($('btnSideDownload')) {
+        $('btnSideDownload').style.display = info.mode === 'local' && !hubOutdated ? 'none' : '';
+        $('btnSideDownload').textContent = hubOutdated ? 'Update PC Helper (10-Sec Setup)' : 'Download PC Hub & Mobile App';
+      }
 
       // Automatic Background Self-Healing Discovery: if bulb or puck count is 0 while Hub is online, scan automatically!
       const nowAutoMs = Date.now();
@@ -2786,10 +2860,12 @@ class SolaceApp {
       },
       {
         time: `${this._fmtHM(wakeMin)} (+${pandoraDelay}m)`,
-        name: `${Math.min(100, s.sunriseMaxPct || 85)}% Morning Sun, TV Reset & Pandora`,
+        name: s.pandoraEnabled
+          ? `${Math.min(100, s.sunriseMaxPct || 85)}% Morning Sun & Pandora`
+          : `${Math.min(100, s.sunriseMaxPct || 85)}% Natural Morning Sun`,
         note: s.pandoraEnabled
-          ? `5000K morning sun, TV Brighter reset, Pandora +${pandoraDelay}m after wake`
-          : '5000K natural morning sun + TV Brighter reset',
+          ? `5000K morning sun, speaker reverts to normal volume, Pandora +${pandoraDelay}m after armband off`
+          : '5000K natural morning sun + speaker reverts to normal volume',
         active: false,
       },
     ];
@@ -2871,7 +2947,9 @@ class SolaceApp {
     this._updateGreetingAndClock();
     $('oledOverlay').classList.add('active');
     this._releaseWakeLock();
-    this.api.sendHubCommand('turn_screen_off', { delaySec: 2 }, this.settings.localHubUrl).catch(() => {});
+    if (Number(this.lastHubStatus?.hubBuild || 0) >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
+      this.api.sendHubCommand('turn_screen_off', { delaySec: 2 }, this.settings.localHubUrl).catch(() => {});
+    }
   }
 
   async _requestWakeLock() {
