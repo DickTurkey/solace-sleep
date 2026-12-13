@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212h';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212h';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212h';
-import { BleArmbandManager } from './ble-armband.js?v=20261212h';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212h';
-import { OvernightSimulator } from './simulator.js?v=20261212h';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212h';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212i';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212i';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212i';
+import { BleArmbandManager } from './ble-armband.js?v=20261212i';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212i';
+import { OvernightSimulator } from './simulator.js?v=20261212i';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212i';
 
 const LATEST_HUB_BUILD = 2026121207;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -242,9 +242,24 @@ class SolaceApp {
   // TONIGHT VIEW & SESSION LIFECYCLE
   // =========================================================================
   _bindTonightControls() {
-    $('btnStartNight').addEventListener('click', () => this._startSleepSession(false));
+    $('btnStartNight').addEventListener('click', () => this._openPreSleepModal());
     $('btnStopNight').addEventListener('click', () => this._stopSleepSession());
     $('btnRunPreview').addEventListener('click', () => this._startSleepSession(true));
+    if ($('btnCancelPreSleep')) {
+      $('btnCancelPreSleep').addEventListener('click', () => this._closePreSleepModal());
+    }
+    if ($('btnConfirmStartNight')) {
+      $('btnConfirmStartNight').addEventListener('click', () => {
+        const skipAcLedTap = !!$('chkModalAcLedAlreadyOff')?.checked;
+        this._closePreSleepModal();
+        this._startSleepSession(false, { skipAcLedTap });
+      });
+    }
+    if ($('preSleepModal')) {
+      $('preSleepModal').addEventListener('click', (e) => {
+        if (e.target === $('preSleepModal')) this._closePreSleepModal();
+      });
+    }
 
     $('btnConnectArmbandHero').addEventListener('click', () => this._connectDirectArmband());
     if ($('btnQuickConnectArmband')) {
@@ -542,11 +557,70 @@ class SolaceApp {
     });
   }
 
-  async _startSleepSession(simulated = false) {
+  _openPreSleepModal() {
+    const modal = $('preSleepModal');
+    if (!modal) {
+      this._startSleepSession(false);
+      return;
+    }
+    const pos = this.sleepEngine.computeSchedulePosition(this.settings);
+    const wakeLabel = this._fmtHM(pos.wakeMin);
+    const bedLabel = this._fmtHM(pos.bedMin);
+    const windLabel = this._fmtHM(pos.winddownStartMin);
+
+    if ($('chkModalAcLedAlreadyOff')) {
+      $('chkModalAcLedAlreadyOff').checked = !!this.lastHubStatus?.acLedSilenced;
+    }
+    if ($('preSleepStageBadge')) {
+      $('preSleepStageBadge').textContent =
+        pos.stage === 'pre_winddown'
+          ? `Arms for ${windLabel}`
+          : pos.stage === 'winddown'
+            ? 'Mid-Wind-Down Catch-Up'
+            : pos.stage === 'sunrise'
+              ? 'Sunrise Catch-Up'
+              : 'Bedtime Catch-Up';
+    }
+    if ($('preSleepScheduleBanner')) {
+      if (pos.stage === 'pre_winddown') {
+        $('preSleepScheduleBanner').innerHTML = `<strong>Early Schedule Arming:</strong> Nothing changes in your room yet. Your warm sunset fade and sleep audio will start automatically at <strong>${windLabel}</strong>, hit 1% dark red at <strong>${bedLabel}</strong>, and wake you at <strong>${wakeLabel}</strong>.`;
+      } else if (pos.stage === 'winddown') {
+        const pct = Math.round((pos.progress || 0) * 100);
+        $('preSleepScheduleBanner').innerHTML = `<strong>Picking Up Mid-Schedule (${pct}% through wind-down):</strong> Lamp jumps straight to tonight's current sunset dimness (finishing at 1% dark red at <strong>${bedLabel}</strong>) and starts your sleep audio now. Wake time: <strong>${wakeLabel}</strong>.`;
+      } else if (pos.stage === 'sunrise') {
+        $('preSleepScheduleBanner').innerHTML = `<strong>Picking Up in Morning Sunrise:</strong> Jumps straight into your remaining <strong>${pos.remainingSunriseMin} min</strong> dawn light &amp; wake melody for <strong>${wakeLabel}</strong>.`;
+      } else {
+        $('preSleepScheduleBanner').innerHTML = `<strong>Picking Up Past Bedtime:</strong> Lamp goes <strong>straight to 1% dark sleep red</strong> (shutting 100% off + powering off your Roku TV once asleep) and starts your sleep-inducing audio right now. Morning wake: <strong>${wakeLabel}</strong>.`;
+      }
+    }
+
+    const st = this.lastHubStatus || {};
+    if ($('preSleepGearStatus')) {
+      const lifxOk = Number(st.lifxCount || 0) > 0;
+      const puckOk = !!st.puckConnected;
+      const tvOk = !!st.rokuTvIp;
+      $('preSleepGearStatus').textContent = `${lifxOk ? 'LIFX bulb ready' : 'Check lamp wall switch'} • ${puckOk ? 'BestCon IR puck ready' : 'IR puck standby'} • ${tvOk ? 'Roku TV Wi-Fi auto-off ready' : 'Roku TV standby'}.`;
+    }
+    if ($('preSleepArmbandStatus')) {
+      const bandLive = this.ble.connected || !!st.armbandConnected;
+      $('preSleepArmbandStatus').textContent = bandLive
+        ? `Armband connected and streaming! If it slips overnight, Solace freezes your spot and only triggers Pandora after ${wakeLabel}.`
+        : `Slip on your armband (connects automatically). If it slips overnight, Solace freezes your spot and only triggers Pandora after ${wakeLabel}.`;
+    }
+
+    modal.classList.add('active');
+    setTimeout(() => $('btnConfirmStartNight')?.focus(), 40);
+  }
+
+  _closePreSleepModal() {
+    $('preSleepModal')?.classList.remove('active');
+  }
+
+  async _startSleepSession(simulated = false, opts = {}) {
     if (this.onsetPreviewPlaying) this._toggleOnsetPreview(false);
     if (this.pacerPreviewPlaying) this._togglePacerPreview(false);
 
-    // Unlock audio engine immediately on user gesture
+    // Unlock audio engine immediately on user gesture (stays unlocked even if armed early at 5:30 PM!)
     await this.audio.ensureContext();
     this.audio.setOutputDevice(this.settings.audioOutputDevice);
     this.audio.setOnsetVolume(this.settings.onsetVolumePct);
@@ -556,8 +630,7 @@ class SolaceApp {
     this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
 
     const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
-    const startVolPct = this.settings.onsetVolumePct;
-    const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+    const shouldStartAudioImmediately = simulated || (pos && (pos.stage === 'winddown' || pos.stage === 'post_bedtime'));
 
     // Never allow an audio hardware/node error to block sleep session or room lighting!
     try {
@@ -565,38 +638,19 @@ class SolaceApp {
     } catch (err) {
       console.warn('Keep-alive audio warning:', err);
     }
-    if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && (!pos || pos.stage !== 'sunrise')) {
-      try {
-        await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
-          breathInSec: this.settings.onsetBreathInSec,
-          breathOutSec: this.settings.onsetBreathOutSec,
-          volumePct: startVolPct,
-          outputDevice: this.settings.audioOutputDevice,
-          bioStage: 'onset',
-          floorRatio,
-        });
-      } catch (err) {
-        console.warn('Bedtime audio fallback warning:', err);
-      }
+    if (shouldStartAudioImmediately) {
+      await this._startScheduledSleepAudio(this.settings.onsetVolumePct);
     }
-    if (this.settings.syncedPacerEnabled !== false && (!pos || pos.stage !== 'sunrise')) {
-      try {
-        await this.audio.startSyncedPacer({
-          style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
-          depthPct: this.settings.syncedPacerDepthPct ?? 36,
-          keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
-          stage: 'onset',
-          outputDevice: this.settings.audioOutputDevice,
-        });
-      } catch (err) {
-        console.warn('Synced pacer audio warning:', err);
-      }
+
+    if (!simulated && opts.skipAcLedTap) {
+      this.api.sendHubCommand('set_ac_led_state', { silenced: true }, this.settings.localHubUrl).catch(() => {});
     }
 
     $('eventFeed').innerHTML = '';
     this.waveChart.clear();
     this.sleepEngine.start(this.settings, {
       simulated,
+      skipAcLedTap: !!opts.skipAcLedTap,
       targetNightHours: simulated ? 7.75 : undefined,
     });
 
@@ -625,15 +679,50 @@ class SolaceApp {
           this.audio.keepContextAwake();
         }
       }, 25000);
-      const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
       this._releaseWakeLock();
-      // CRITICAL GUARD: hubBuild < 2026121203 had an old Windows audio session rule that muted browser audio after 1 second!
-      if (hubBuildNum >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
-        this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
-        this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
-        this._toast('Sleep Sanctuary active. Screen turning pitch-black in 20 seconds. Goodnight.');
+      if (pos?.stage === 'pre_winddown') {
+        this._toast(`Schedule armed! Wind-down light & sleep audio will start automatically at ${this._fmtHM(pos.winddownStartMin)}.`);
+      } else if (pos?.stage === 'winddown') {
+        this._toast(`Schedule synced! Picked up mid-wind-down (${pos.minsUntilBed} min to ${this._fmtHM(pos.bedMin)} bedtime).`);
       } else {
-        this._toast('Sleep Sanctuary active. Audio and dark-red bedside light running continuously. Goodnight.');
+        const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
+        this._toast(
+          hubBuildNum >= MIN_SAFE_WIN_QUIET_HUB_BUILD
+            ? 'Bedtime active: 1% dark red light & sleep audio running. Screen turning pitch-black in 20 seconds.'
+            : 'Bedtime active: 1% dark red light & sleep audio running continuously. Goodnight.'
+        );
+      }
+    }
+  }
+
+  async _startScheduledSleepAudio(volumePct = null) {
+    const startVolPct = volumePct ?? this.settings.onsetVolumePct;
+    const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+    if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+      try {
+        await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
+          breathInSec: this.settings.onsetBreathInSec,
+          breathOutSec: this.settings.onsetBreathOutSec,
+          volumePct: startVolPct,
+          outputDevice: this.settings.audioOutputDevice,
+          bioStage: 'onset',
+          floorRatio,
+        });
+      } catch (err) {
+        console.warn('Bedtime audio fallback warning:', err);
+      }
+    }
+    if (this.settings.syncedPacerEnabled !== false) {
+      try {
+        await this.audio.startSyncedPacer({
+          style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+          depthPct: this.settings.syncedPacerDepthPct ?? 36,
+          keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+          stage: 'onset',
+          outputDevice: this.settings.audioOutputDevice,
+        });
+      } catch (err) {
+        console.warn('Synced pacer audio warning:', err);
       }
     }
   }
@@ -762,7 +851,24 @@ class SolaceApp {
   }
 
   async _onRoomAction(action, payload = {}) {
-    // Handle local browser audio actions directly
+    // Handle local browser audio & schedule-stage transitions directly
+    if (action === 'winddown_audio_start') {
+      if (!this.audio.isOnsetPlaying) {
+        await this._startScheduledSleepAudio(payload.volumePct ?? this.settings.onsetVolumePct);
+      }
+      return;
+    }
+    if (action === 'bedtime_quiet_lock') {
+      if (!this.sleepEngine.simulatedMode) {
+        this._releaseWakeLock();
+        const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
+        if (hubBuildNum >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
+          this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
+          this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
+        }
+      }
+      return;
+    }
     if (action === 'onset_volume_set') {
       const vol = Math.max(5, Math.min(100, Math.round(Number(payload.volumePct) || 12)));
       this.audio.setOnsetVolume(vol);
@@ -2829,12 +2935,10 @@ class SolaceApp {
 
     const steps = [
       {
-        time: s.sunsetFinishByBedtime !== false ? `${this._fmtHM(sunsetStartMin)} to ${this._fmtHM(bedMin)}` : this._fmtHM(bedMin),
+        time: `${this._fmtHM(sunsetStartMin)} to ${this._fmtHM(bedMin)}`,
         name: '1% Zero-Blue Wind-Down',
-        note: s.rokuTvEnabled && s.rokuTvNightModeAtBedtime
-          ? `Dims to 1% red by ${this._fmtHM(bedMin)} + TV warm mode`
-          : `Dims to barely-visible 1% red by ${this._fmtHM(bedMin)}`,
-        active: activePhase === PHASES.FALLING_ASLEEP,
+        note: `Arms anytime (e.g. 5:30 PM) • fades to 1% dark red by ${this._fmtHM(bedMin)}`,
+        active: activePhase === PHASES.ARMED_STANDBY || activePhase === PHASES.FALLING_ASLEEP,
       },
       {
         time: 'On Sleep',
