@@ -1303,7 +1303,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121206,
+          latestHubBuild: 2026121207,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: (pending || []).map((c) => ({
