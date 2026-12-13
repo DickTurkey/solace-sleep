@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212i';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212i';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212i';
-import { BleArmbandManager } from './ble-armband.js?v=20261212i';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212i';
-import { OvernightSimulator } from './simulator.js?v=20261212i';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212i';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261212j';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212j';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212j';
+import { BleArmbandManager } from './ble-armband.js?v=20261212j';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212j';
+import { OvernightSimulator } from './simulator.js?v=20261212j';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212j';
 
 const LATEST_HUB_BUILD = 2026121207;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -348,12 +348,26 @@ class SolaceApp {
       this._toast('Jumped right before pre-wake room heating and ultra-slow dawn sunrise.');
     });
 
-    // Bedtime, Wake Window & Automatic Weekend +3h Sleep-In pickers
+    // 7-Day Per-Day Bedtime & Wake Schedule Quick Sync Buttons
+    ['btnCopyWorkdays', 'btnCopyWorkdaysTab'].forEach((id) => {
+      if ($(id)) {
+        $(id).addEventListener('click', () => this._syncWeeklyGroup('workdays'));
+      }
+    });
+    ['btnCopyWeekends', 'btnCopyWeekendsTab'].forEach((id) => {
+      if ($(id)) {
+        $(id).addEventListener('click', () => this._syncWeeklyGroup('weekends'));
+      }
+    });
+
+    // Legacy hidden inputs kept safely bound
     ['inpBedtime', 'inpWakeStart', 'inpWakeEnd'].forEach((id) => {
+      if (!$(id)) return;
       $(id).addEventListener('change', () => {
         this.settings.bedtime = $('inpBedtime').value || '22:30';
         this.settings.wakeWindowStart = $('inpWakeStart').value || '06:20';
         this.settings.wakeWindowEnd = $('inpWakeEnd').value || '06:35';
+        this._renderWeeklyScheduleGrid();
         this._renderNightTimeline();
         this._renderPreHeatBanner();
         this._renderMasterAllOffBanner();
@@ -361,20 +375,20 @@ class SolaceApp {
       });
     });
 
-    this._bindSwitch('chkWeekendSleepIn', 'weekendSleepInEnabled', () => {
-      this._renderNightTimeline();
-      this._renderPreHeatBanner();
-      this._renderMasterAllOffBanner();
-    });
+    if ($('chkWeekendSleepIn')) {
+      this._bindSwitch('chkWeekendSleepIn', 'weekendSleepInEnabled', () => {
+        this._renderWeeklyScheduleGrid();
+        this._renderNightTimeline();
+        this._renderPreHeatBanner();
+        this._renderMasterAllOffBanner();
+      });
+    }
     if ($('inpWeekendWake')) {
       $('inpWeekendWake').addEventListener('change', (e) => {
         const val = e.target.value || '10:30';
         this.settings.weekendWakeStart = val;
-        const baseWake = this._parseHM(this.settings.wakeWindowStart, '06:20');
-        const wkndWake = this._parseHM(val, '10:30');
-        const diffMin = ((wkndWake - baseWake) % 1440 + 1440) % 1440;
-        this.settings.weekendExtraHours = Number((diffMin / 60).toFixed(4));
         this.sleepEngine.updateSettings(this.settings);
+        this._renderWeeklyScheduleGrid();
         this._renderNightTimeline();
         this._renderPreHeatBanner();
         this._renderMasterAllOffBanner();
@@ -564,6 +578,7 @@ class SolaceApp {
       return;
     }
     const pos = this.sleepEngine.computeSchedulePosition(this.settings);
+    const activeMeta = WEEKLY_DAY_META.find((d) => d.key === pos.activeDayKey) || WEEKLY_DAY_META[0];
     const wakeLabel = this._fmtHM(pos.wakeMin);
     const bedLabel = this._fmtHM(pos.bedMin);
     const windLabel = this._fmtHM(pos.winddownStartMin);
@@ -574,23 +589,23 @@ class SolaceApp {
     if ($('preSleepStageBadge')) {
       $('preSleepStageBadge').textContent =
         pos.stage === 'pre_winddown'
-          ? `Arms for ${windLabel}`
+          ? `${activeMeta.wakeShort} • Arms ${windLabel}`
           : pos.stage === 'winddown'
-            ? 'Mid-Wind-Down Catch-Up'
+            ? `${activeMeta.wakeShort} • Mid-Wind-Down`
             : pos.stage === 'sunrise'
-              ? 'Sunrise Catch-Up'
-              : 'Bedtime Catch-Up';
+              ? `${activeMeta.wakeShort} • Sunrise`
+              : `${activeMeta.wakeShort} • Bedtime Ready`;
     }
     if ($('preSleepScheduleBanner')) {
       if (pos.stage === 'pre_winddown') {
-        $('preSleepScheduleBanner').innerHTML = `<strong>Early Schedule Arming:</strong> Nothing changes in your room yet. Your warm sunset fade and sleep audio will start automatically at <strong>${windLabel}</strong>, hit 1% dark red at <strong>${bedLabel}</strong>, and wake you at <strong>${wakeLabel}</strong>.`;
+        $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} Armed Early:</strong> Nothing changes yet. Your ${pos.sunsetDur}-min warm sunset fade and slow relaxation audio swell (${pos.startVol}% to ${pos.bedtimeVol}%) start automatically at <strong>${windLabel}</strong>, hit 1% dark red at <strong>${bedLabel}</strong>, and wake you at <strong>${wakeLabel}</strong>.`;
       } else if (pos.stage === 'winddown') {
         const pct = Math.round((pos.progress || 0) * 100);
-        $('preSleepScheduleBanner').innerHTML = `<strong>Picking Up Mid-Schedule (${pct}% through wind-down):</strong> Lamp jumps straight to tonight's current sunset dimness (finishing at 1% dark red at <strong>${bedLabel}</strong>) and starts your sleep audio now. Wake time: <strong>${wakeLabel}</strong>.`;
+        $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} (${pct}% through wind-down):</strong> Lamp jumps straight to tonight's current sunset dimness and starts your relaxation audio at <strong>${pos.initialVolPct}%</strong> (swelling gently to ${pos.bedtimeVol}% by <strong>${bedLabel}</strong>). Wake: <strong>${wakeLabel}</strong>.`;
       } else if (pos.stage === 'sunrise') {
-        $('preSleepScheduleBanner').innerHTML = `<strong>Picking Up in Morning Sunrise:</strong> Jumps straight into your remaining <strong>${pos.remainingSunriseMin} min</strong> dawn light &amp; wake melody for <strong>${wakeLabel}</strong>.`;
+        $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} Sunrise:</strong> Jumps straight into your remaining <strong>${pos.remainingSunriseMin} min</strong> dawn light &amp; wake melody for <strong>${wakeLabel}</strong>.`;
       } else {
-        $('preSleepScheduleBanner').innerHTML = `<strong>Picking Up Past Bedtime:</strong> Lamp goes <strong>straight to 1% dark sleep red</strong> (shutting 100% off + powering off your Roku TV once asleep) and starts your sleep-inducing audio right now. Morning wake: <strong>${wakeLabel}</strong>.`;
+        $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} Bedtime Catch-Up:</strong> Lamp goes <strong>straight to 1% dark sleep red</strong> (shutting 100% off + powering off Roku TV once asleep) and starts your sleep audio at <strong>${pos.bedtimeVol}%</strong> right now. Morning wake: <strong>${wakeLabel}</strong>.`;
       }
     }
 
@@ -639,7 +654,8 @@ class SolaceApp {
       console.warn('Keep-alive audio warning:', err);
     }
     if (shouldStartAudioImmediately) {
-      await this._startScheduledSleepAudio(this.settings.onsetVolumePct);
+      const initVol = simulated ? this.settings.onsetVolumePct : (pos?.initialVolPct ?? this.settings.onsetVolumePct);
+      await this._startScheduledSleepAudio(initVol);
     }
 
     if (!simulated && opts.skipAcLedTap) {
@@ -2029,8 +2045,10 @@ class SolaceApp {
       txt.textContent = info.mode === 'local' ? 'Bedroom Hub Direct' : 'Bedroom Hub Online';
       badge.className = 'badge teal';
       badge.textContent = info.mode === 'local' ? 'Direct LAN Connected' : 'Cloud Sync Connected';
-      quickBadge.className = 'badge teal';
-      quickBadge.textContent = info.mode === 'local' ? 'Live Direct' : 'Live Cloud';
+      if (quickBadge) {
+        quickBadge.className = 'badge teal';
+        quickBadge.textContent = info.mode === 'local' ? 'Live Direct' : 'Live Cloud';
+      }
 
       const st = info.status || {};
       this.lastHubStatus = st;
@@ -2275,8 +2293,10 @@ class SolaceApp {
       txt.textContent = 'Bedroom Hub Offline';
       badge.className = 'badge';
       badge.textContent = 'Offline / Preview';
-      quickBadge.className = 'badge';
-      quickBadge.textContent = 'Preview Mode';
+      if (quickBadge) {
+        quickBadge.className = 'badge';
+        quickBadge.textContent = 'Preview Mode';
+      }
       this._renderHardwareCheckCards(info);
     }
   }
@@ -2716,9 +2736,9 @@ class SolaceApp {
   // =========================================================================
   _applySettingsToUI() {
     const s = this.settings;
-    $('inpBedtime').value = s.bedtime;
-    $('inpWakeStart').value = s.wakeWindowStart;
-    $('inpWakeEnd').value = s.wakeWindowEnd;
+    if ($('inpBedtime')) $('inpBedtime').value = s.bedtime;
+    if ($('inpWakeStart')) $('inpWakeStart').value = s.wakeWindowStart;
+    if ($('inpWakeEnd')) $('inpWakeEnd').value = s.wakeWindowEnd;
     $('inpLocalHubUrl').value = s.localHubUrl || 'http://localhost:8765';
 
     this._applyOutputDeviceUI();
@@ -2798,7 +2818,7 @@ class SolaceApp {
 
     // Switches & Selects
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
-    $('chkWeekendSleepIn').checked = s.weekendSleepInEnabled !== false;
+    if ($('chkWeekendSleepIn')) $('chkWeekendSleepIn').checked = s.weekendSleepInEnabled !== false;
     if ($('inpWeekendWake')) {
       $('inpWeekendWake').value = s.weekendWakeStart || '10:30';
     }
@@ -2861,6 +2881,7 @@ class SolaceApp {
     $('chkAllOffMusic').checked = mt.music !== false;
 
     this.audio.setOutputDevice(s.audioOutputDevice);
+    this._renderWeeklyScheduleGrid();
     this._renderPreHeatBanner();
     this._renderNightTimeline();
     this._renderDeviceSchedules();
@@ -2882,21 +2903,135 @@ class SolaceApp {
         : this.settings.heatSource === 'ac_heat_only'
           ? 'Wall AC heat on'
           : 'Fireplace heat on';
-    $('quickHeatSub').textContent = heatLabel;
-    $('quickPadSub').textContent = this.settings.bedPadEnabled
-      ? `Night level: ${this.settings.bedPadDeepLevel}`
-      : 'Ready when added';
+    if ($('quickHeatSub')) $('quickHeatSub').textContent = heatLabel;
+    if ($('quickPadSub')) {
+      $('quickPadSub').textContent = this.settings.bedPadEnabled
+        ? `Night level: ${this.settings.bedPadDeepLevel}`
+        : 'Ready when added';
+    }
+  }
+
+  _syncWeeklyGroup(group) {
+    const ws = this.settings.weeklySchedule || {};
+    if (group === 'workdays') {
+      const src = ws.mon || { bedtime: '22:30', wakeTime: '06:20' };
+      ['mon', 'tue', 'wed', 'thu', 'fri'].forEach((k) => {
+        ws[k] = { bedtime: src.bedtime, wakeTime: src.wakeTime };
+      });
+      this.settings.bedtime = src.bedtime;
+      this.settings.wakeWindowStart = src.wakeTime;
+      this._toast(`Copied Monday's schedule (${this._fmtHM(this._parseHM(src.bedtime))} bed, ${this._fmtHM(this._parseHM(src.wakeTime))} wake) to all Mon-Fri workdays.`);
+    } else {
+      const src = ws.sat || { bedtime: '22:30', wakeTime: '10:30' };
+      ['sat', 'sun'].forEach((k) => {
+        ws[k] = { bedtime: src.bedtime, wakeTime: src.wakeTime };
+      });
+      this.settings.weekendWakeStart = src.wakeTime;
+      this.settings.weekendSleepInEnabled = true;
+      this._toast(`Copied Saturday's schedule (${this._fmtHM(this._parseHM(src.bedtime))} bed, ${this._fmtHM(this._parseHM(src.wakeTime))} wake) to Sat & Sun.`);
+    }
+    this.settings.weeklySchedule = ws;
+    this.sleepEngine.updateSettings(this.settings);
+    this._renderWeeklyScheduleGrid();
+    this._renderNightTimeline();
+    this._renderPreHeatBanner();
+    this._renderMasterAllOffBanner();
+    this._scheduleSave();
+  }
+
+  _renderWeeklyScheduleGrid() {
+    const containers = [$('weeklyScheduleGrid'), $('weeklyScheduleGridTab')].filter(Boolean);
+    if (!containers.length) return;
+    const s = this.settings;
+    if (!s.weeklySchedule || typeof s.weeklySchedule !== 'object') {
+      s.weeklySchedule = mergeWithDefaults(s).weeklySchedule;
+    }
+    const tonightKey = this.sleepEngine.getActiveWakeDayKey(s);
+    const previewKey = this._previewDayKey || tonightKey;
+    const sunsetDur = Math.max(15, Number(s.sunsetDurationMin || 120));
+    const sunriseDur = Math.max(10, Number(s.sunriseDurationMin || 20));
+    const heatLead = Math.max(3, Number(s.heatLeadTimeMin || 10));
+
+    containers.forEach((grid) => {
+      grid.innerHTML = '';
+      WEEKLY_DAY_META.forEach((dm) => {
+        const dayCfg = this.sleepEngine.getDayScheduleForKey(dm.key, s);
+        const windStart = (dayCfg.bedMin - sunsetDur + 1440) % 1440;
+        const dawnStart = (dayCfg.wakeMin - sunriseDur + 1440) % 1440;
+        const heatStart = (dayCfg.wakeMin - heatLead + 1440) % 1440;
+        const isTonight = dm.key === tonightKey;
+        const isPreview = dm.key === previewKey;
+
+        const row = document.createElement('div');
+        row.className = 'weekly-day-row' + (isTonight ? ' is-tonight' : '') + (isPreview ? ' is-previewed' : '');
+        row.innerHTML = `
+          <div class="weekly-day-title" title="Click to preview this day's adapted timeline">
+            <div>
+              <div class="weekly-day-wake">${dm.wakeShort}</div>
+              <div class="weekly-day-night">${dm.nightShort}</div>
+            </div>
+            ${isTonight ? '<span class="weekly-tonight-tag">TONIGHT</span>' : ''}
+          </div>
+          <div class="weekly-day-inputs">
+            <label class="weekly-time-field">
+              <span>Bedtime</span>
+              <input type="time" data-day-bed="${dm.key}" value="${dayCfg.bedtime}" aria-label="${dm.label} bedtime" />
+            </label>
+            <label class="weekly-time-field">
+              <span>Wake Up</span>
+              <input type="time" data-day-wake="${dm.key}" value="${dayCfg.wakeTime}" aria-label="${dm.label} wake time" />
+            </label>
+          </div>
+          <div class="weekly-day-adapted">
+            <strong>${this._fmtHM(windStart)}</strong> wind-down &amp; audio swell &rarr; <strong>${this._fmtHM(dayCfg.bedMin)}</strong> 1% red &bull; <strong>${this._fmtHM(dawnStart)}</strong> dawn &bull; <strong>${this._fmtHM(heatStart)}</strong> heat
+          </div>
+        `;
+
+        row.querySelector('.weekly-day-title').addEventListener('click', () => {
+          this._previewDayKey = dm.key;
+          this._renderWeeklyScheduleGrid();
+          this._renderNightTimeline();
+        });
+
+        const bedInp = row.querySelector(`[data-day-bed="${dm.key}"]`);
+        const wakeInp = row.querySelector(`[data-day-wake="${dm.key}"]`);
+        const onTimeChange = () => {
+          const nextBed = bedInp.value || '22:30';
+          const nextWake = wakeInp.value || (dm.isWeekend ? '10:30' : '06:20');
+          s.weeklySchedule[dm.key] = { bedtime: nextBed, wakeTime: nextWake };
+          if (dm.key === 'mon') {
+            s.bedtime = nextBed;
+            s.wakeWindowStart = nextWake;
+          } else if (dm.key === 'sat' || dm.key === 'sun') {
+            s.weekendWakeStart = nextWake;
+          }
+          this._previewDayKey = dm.key;
+          this.sleepEngine.updateSettings(s);
+          this._renderWeeklyScheduleGrid();
+          this._renderNightTimeline();
+          this._renderPreHeatBanner();
+          this._renderMasterAllOffBanner();
+          this._scheduleSave();
+        };
+        bedInp.addEventListener('change', onTimeChange);
+        wakeInp.addEventListener('change', onTimeChange);
+        grid.appendChild(row);
+      });
+    });
   }
 
   _renderPreHeatBanner() {
     const s = this.settings;
     const banner = $('preheatBanner');
+    if (!banner) return;
     if (!s.heatEnabled) {
       banner.innerHTML = 'Pre-wake heating is currently turned <strong>off</strong>. Flip the switch above whenever you want your room warmed up before wake time.';
       return;
     }
-    const shiftMin = this.sleepEngine.getWeekendShiftMinutes(s);
-    const wakeStart = (this._parseHM(s.wakeWindowStart, '06:20') + shiftMin) % 1440;
+    const activeKey = this.sleepEngine.getActiveWakeDayKey(s);
+    const activeMeta = WEEKLY_DAY_META.find((d) => d.key === activeKey) || WEEKLY_DAY_META[0];
+    const dayCfg = this.sleepEngine.getDayScheduleForKey(activeKey, s);
+    const wakeStart = dayCfg.wakeMin;
     const heatStart = (wakeStart - s.heatLeadTimeMin + 1440) % 1440;
     const srcText =
       s.heatSource === 'both_boost'
@@ -2904,40 +3039,47 @@ class SolaceApp {
         : s.heatSource === 'ac_heat_only'
           ? '<strong>Wall AC Heat</strong>'
           : '<strong>Fireplace Heat</strong> (flames stay on)';
-    const wkndTag = shiftMin > 0 ? ' (Weekend Sleep-In active)' : '';
-    banner.innerHTML = `Upcoming wake time is <strong>${this._fmtHM(wakeStart)}</strong>${wkndTag}: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
+    banner.innerHTML = `Upcoming wake for <strong>${activeMeta.label}</strong> is <strong>${this._fmtHM(wakeStart)}</strong>: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
     this._updateQuickLabels();
   }
 
   _renderNightTimeline(activePhase = null) {
     const s = this.settings;
-    const bedMin = this._parseHM(s.bedtime, '22:30');
-    const sunsetStartMin = (bedMin - (s.sunsetDurationMin || 150) + 1440) % 1440;
-    const shiftMin = this.sleepEngine.getWeekendShiftMinutes(s);
-    const baseWakeMin = this._parseHM(s.wakeWindowStart, '06:20');
-    const wakeMin = (baseWakeMin + shiftMin) % 1440;
-    const heatMin = (wakeMin - (s.heatLeadTimeMin || 25) + 1440) % 1440;
-    const sunriseStartMin = (wakeMin - (s.sunriseDurationMin || 20) + 1440) % 1440;
-    const baseAllOff = this._parseHM(s.masterAllOffTime || '07:20', '07:20');
-    const allOffMin = baseAllOff >= 180 && baseAllOff < 720 ? (baseAllOff + shiftMin) % 1440 : baseAllOff;
+    const tonightKey = this.sleepEngine.getActiveWakeDayKey(s);
+    const shownKey = this._previewDayKey || tonightKey;
+    const tonightMeta = WEEKLY_DAY_META.find((d) => d.key === tonightKey) || WEEKLY_DAY_META[0];
+    const shownMeta = WEEKLY_DAY_META.find((d) => d.key === shownKey) || tonightMeta;
+    const dayCfg = this.sleepEngine.getDayScheduleForKey(shownKey, s);
+    const tonightCfg = this.sleepEngine.getDayScheduleForKey(tonightKey, s);
+
+    const bedMin = dayCfg.bedMin;
+    const sunsetDur = Math.max(15, Number(s.sunsetDurationMin || 120));
+    const sunsetStartMin = (bedMin - sunsetDur + 1440) % 1440;
+    const wakeMin = dayCfg.wakeMin;
+    const heatLead = Math.max(3, Number(s.heatLeadTimeMin || 10));
+    const heatMin = (wakeMin - heatLead + 1440) % 1440;
+    const sunriseDur = Math.max(10, Number(s.sunriseDurationMin || 20));
+    const sunriseStartMin = (wakeMin - sunriseDur + 1440) % 1440;
     const pandoraDelay = Number(s.pandoraDelayAfterWakeMin ?? 5);
+    const bedtimeVol = Math.max(5, Math.min(100, Number(s.onsetVolumePct ?? 24)));
+    const windFloorVol = Math.max(4, Math.min(bedtimeVol, Math.round(bedtimeVol * 0.42)));
+
+    if ($('activeDayScheduleBadge')) {
+      $('activeDayScheduleBadge').textContent = `Tonight: ${tonightMeta.label} • Wake ${this._fmtHM(tonightCfg.wakeMin)}`;
+    }
 
     if ($('weekendModeNote')) {
-      if (shiftMin > 0) {
-        $('weekendModeNote').innerHTML = `<strong>Weekend Wake Active for This Morning (${this._fmtHM(wakeMin)}):</strong> Bedtime stays ${this._fmtHM(bedMin)}, while morning fireplace heat (<strong>${this._fmtHM(heatMin)}</strong>), gentle sunrise &amp; birds (<strong>${this._fmtHM(sunriseStartMin)}</strong>), wake-up (<strong>${this._fmtHM(wakeMin)}</strong>), and Master All-Off (<strong>${this._fmtHM(allOffMin)}</strong>) automatically follow your ${this._fmtHM(wakeMin)} weekend wake time.`;
-      } else if (s.weekendSleepInEnabled !== false) {
-        const wkndWake = this._parseHM(s.weekendWakeStart || '10:30', '10:30');
-        $('weekendModeNote').innerHTML = `<strong>Weekday Morning Active:</strong> Wake-up is <strong>${this._fmtHM(baseWakeMin)}</strong> with Master All-Off at <strong>${this._fmtHM(baseAllOff)}</strong>. On Saturday &amp; Sunday mornings, wake-up automatically shifts to <strong>${this._fmtHM(wkndWake)}</strong>.`;
-      } else {
-        $('weekendModeNote').innerHTML = `Weekend Sleep-In is paused: waking at <strong>${this._fmtHM(baseWakeMin)}</strong> every day.`;
-      }
+      const previewTag = shownKey !== tonightKey
+        ? ` (Previewing <strong>${shownMeta.label}</strong> below; active tonight is <strong>${tonightMeta.label}</strong> waking at <strong>${this._fmtHM(tonightCfg.wakeMin)}</strong>.)`
+        : '';
+      $('weekendModeNote').innerHTML = `<strong>${shownMeta.label}:</strong> ${sunsetDur}-min sunset fade &amp; slow audio swell (<strong>${this._fmtHM(sunsetStartMin)}</strong> to <strong>${this._fmtHM(bedMin)}</strong>, ${windFloorVol}% &rarr; ${bedtimeVol}%) &bull; Dawn sunrise (<strong>${this._fmtHM(sunriseStartMin)}</strong>) &bull; Fireplace warm-up (<strong>${this._fmtHM(heatMin)}</strong>) &bull; Wake-up (<strong>${this._fmtHM(wakeMin)}</strong>).${previewTag}`;
     }
 
     const steps = [
       {
         time: `${this._fmtHM(sunsetStartMin)} to ${this._fmtHM(bedMin)}`,
-        name: '1% Zero-Blue Wind-Down',
-        note: `Arms anytime (e.g. 5:30 PM) • fades to 1% dark red by ${this._fmtHM(bedMin)}`,
+        name: `${Math.round(sunsetDur / 60 * 10) / 10}h Sunset & Audio Swell`,
+        note: `Light dims to 1% red • audio swells ${windFloorVol}% to ${bedtimeVol}%`,
         active: activePhase === PHASES.ARMED_STANDBY || activePhase === PHASES.FALLING_ASLEEP,
       },
       {
