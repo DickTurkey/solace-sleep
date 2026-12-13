@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212e';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212e';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212e';
-import { BleArmbandManager } from './ble-armband.js?v=20261212e';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212e';
-import { OvernightSimulator } from './simulator.js?v=20261212e';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212e';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212f';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212f';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212f';
+import { BleArmbandManager } from './ble-armband.js?v=20261212f';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212f';
+import { OvernightSimulator } from './simulator.js?v=20261212f';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212f';
 
-const LATEST_HUB_BUILD = 2026121204;
+const LATEST_HUB_BUILD = 2026121205;
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -33,11 +33,11 @@ const DEVICE_SCHEDULE_META = [
 const REMOTE_SLOTS = [
   // 1. Fireplace (Single On / Off Toggle Button — learns On + Off automatically!)
   { key: 'fireplace_heat_on', mirrorKey: 'fireplace_heat_off', label: 'Fireplace Heat (Same Button On / Off)', group: 'fireplace', essential: true, hint: 'Single toggle button! Click Pair -> press Fireplace Heat once -> press it 1 more time when prompted. Solace tracks state so it never double-toggles.' },
-  // 2. Carrier Wall AC — Direct Mode + Temp Presets (every Carrier IR press sends Power On + Mode + Exact Temp in 1 flash)
-  { key: 'ac_winter_hold', label: 'Carrier AC: Winter Night Hold (Heat 65°F)', group: 'ac', essential: true, hint: 'Point Carrier remote at floor, set HEAT 64°F -> click Pair -> point at puck & press > (Up) ONCE to 65°F. Jumps straight to Heat 65°F from Off or Cool.' },
-  { key: 'ac_heat_on', label: 'Carrier AC: Morning Heat (Heat 71°F)', group: 'ac', essential: true, hint: 'Point at floor, set HEAT 70°F -> click Pair -> point at puck & press > (Up) ONCE to 71°F. Switches straight to Morning Heat.' },
-  { key: 'ac_sleep_cool', label: 'Carrier AC: Cool Mode (Sleep Cool 64°F)', group: 'ac', essential: true, hint: 'Point at floor, set COOL 65°F -> click Pair -> point at puck & press < (Down) ONCE to 64°F. Switches straight to Cool from Heat or Off.' },
-  { key: 'ac_step_up', label: 'Carrier AC: Cool Warmer (4 AM Rescue 68°F)', group: 'ac', hint: 'Point at floor, set COOL 67°F -> click Pair -> point at puck & press > (Up) ONCE to 68°F.' },
+  // 2. Carrier Wall AC - Direct Mode + Temp Presets (every Carrier IR press sends Power On + Mode + Exact Temp in 1 flash)
+  { key: 'ac_winter_hold', label: 'Carrier AC: Winter Night Hold (Heat 62°F)', group: 'ac', essential: true, hint: 'Point Carrier remote at floor, set HEAT 63°F -> click Pair -> point at puck & press < (Down) ONCE to 62°F. Jumps straight to cool Heat 62°F.' },
+  { key: 'ac_heat_on', label: 'Carrier AC: Morning Heat (Heat 68°F)', group: 'ac', essential: true, hint: 'Point at floor, set HEAT 67°F -> click Pair -> point at puck & press > (Up) ONCE to 68°F. Switches straight to gentle Morning Heat.' },
+  { key: 'ac_sleep_cool', label: 'Carrier AC: Cool Mode (Sleep Cool 62°F)', group: 'ac', essential: true, hint: 'Point at floor, set COOL 63°F -> click Pair -> point at puck & press < (Down) ONCE to 62°F. Switches straight to crisp Cool from Heat or Off.' },
+  { key: 'ac_step_up', label: 'Carrier AC: Mild Cool (Optional 65°F)', group: 'ac', hint: 'Optional: point at floor, set COOL 64°F -> click Pair -> point at puck & press > (Up) ONCE to 65°F.' },
   { key: 'ac_display_off', label: 'Carrier AC: Front LED Display Off', group: 'ac', hint: 'Click Pair -> point Carrier remote at puck & press the LED button once.' },
   { key: 'ac_off', label: 'Carrier AC: Power Off', group: 'ac', essential: true, hint: 'With Carrier remote screen ON, click Pair -> point at puck & press the orange Power button once (turns remote off and saves Power Off).' },
   // Optional Downstairs AC Buttons (2nd BestCon Puck — Morning Coffee Pre-Heat!)
