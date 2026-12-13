@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261212i" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261212j" />
   <script>
     (function () {
-      var VER = '20261212i';
+      var VER = '20261212j';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -130,7 +130,7 @@
             <span id="txtHub">Bedroom Hub Offline</span>
           </div>
           <a href="/download" id="btnTopDownload" class="btn btn-sm" style="text-decoration:none;">Download App</a>
-          <button class="btn btn-sm btn-primary" type="button" id="btnReloadApp">Live Update</button>
+          <button class="btn btn-sm" type="button" id="btnReloadApp">Live Update</button>
           <button class="btn btn-sm" id="btnTopAccount">Sign In</button>
         </div>
       </header>
@@ -178,50 +178,18 @@
                 <div class="action-row">
                   <button class="btn btn-primary btn-lg" id="btnStartNight">Begin Tonight's Sleep</button>
                   <button class="btn btn-danger btn-lg" id="btnStopNight" style="display:none;">End Sleep Session</button>
-                  <button class="btn" id="btnRunPreview">Fast Sleep Preview</button>
-                  <button class="btn" id="btnConnectArmbandHero">Connect Armband</button>
                   <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
                   <button class="btn" type="button" id="btnCalmRescueHero">Calm Me Down Now</button>
                 </div>
-
-                <div class="preflight-trigger-row">
-                  <button class="preflight-trigger" type="button" id="btnTogglePreflight" aria-expanded="false">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-                    <span id="txtPreflightSummary">Are You Ready? Hover or Tap for 5-Step Bedtime Checklist</span>
-                  </button>
+                <div class="hero-utility-bar">
+                  <button class="btn-subtle" type="button" id="btnConnectArmbandHero">Connect Armband</button>
+                  <span class="utility-dot" aria-hidden="true">&bull;</span>
+                  <button class="btn-subtle" type="button" id="btnRunPreview">Run Fast Sleep Preview</button>
+                  <span class="utility-dot" aria-hidden="true">&bull;</span>
+                  <span class="utility-meta"><strong>Armband:</strong> <span id="valTonightArmbandSignal">Standby</span></span>
+                  <span class="utility-dot" aria-hidden="true">&bull;</span>
+                  <span class="utility-meta">Zero heart-rate numbers stored (<span id="valTonightRoomDb">quiet mode</span>)</span>
                 </div>
-
-                <div class="preflight-card" id="preflightCard">
-                  <div class="preflight-title">
-                    <span>Before You Click Begin Tonight's Sleep</span>
-                    <span class="badge teal" id="badgePreflightStatus">Quick 10-Sec Check</span>
-                  </div>
-                  <div class="preflight-list">
-                    <label class="preflight-item">
-                      <input type="checkbox" id="chkPreAcLed" checked />
-                      <span><strong>1. Wall AC On &amp; Front LED Numbers Lit:</strong> Make sure your AC is running on Cool and its front number display is ON (so Solace's single LED tap silences all AC beeps instead of turning the light back on).</span>
-                    </label>
-                    <label class="preflight-item">
-                      <input type="checkbox" id="chkPreFireplaceOff" checked />
-                      <span><strong>2. Fireplace Heat OFF (Flames OK):</strong> Keep your cozy fireplace flames on, with Heat turned OFF (so your morning pre-heat toggle turns heat ON cleanly).</span>
-                    </label>
-                    <label class="preflight-item">
-                      <input type="checkbox" id="chkPreLampOn" checked />
-                      <span><strong>3. Bedside Lamp Switch ON:</strong> <span id="txtPreLifxLive">Checking LIFX bulb connection...</span></span>
-                    </label>
-                    <label class="preflight-item">
-                      <input type="checkbox" id="chkPreArmbandOn" />
-                      <span><strong>4. Coospo Armband Snug on Upper Forearm:</strong> <span id="txtPreArmbandLive">Put on armband and click Connect Armband (slip a dark wristband over the blinking blue LED if needed).</span></span>
-                    </label>
-                    <label class="preflight-item">
-                      <input type="checkbox" id="chkPreSpeakerOk" checked />
-                      <span><strong>5. Bose Speaker Connected:</strong> Solace automatically blocks all loud Windows notification sounds overnight once you click Begin Tonight's Sleep.</span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-              <div class="muted-note" style="margin-top:8px;">
-                <strong>Armband:</strong> <span id="valTonightArmbandSignal">Standby</span> &bull; <strong>Room Sound:</strong> <span id="valTonightRoomDb">-- dB</span> &bull; Zero heart-rate numbers saved or health alerts.
               </div>
 
               <!-- Active Fast-Forward Preview Bar -->
@@ -288,9 +256,7 @@
                 <div class="hw-ready-meta">
                   <div class="hw-ready-name">Bedroom Roku TV</div>
                   <div class="hw-ready-state" id="hwStateRoku">Checking Wi-Fi...</div>
-                  <div class="hw-ready-actions">
-                    <button class="btn btn-sm" type="button" data-quick="tv_night">Red Night Mode</button>
-                  </div>
+                  <div class="hw-ready-subnote">Wi-Fi Power-Off on Sleep</div>
                 </div>
               </div>
 
@@ -309,89 +275,62 @@
             </div>
           </div>
 
-          <!-- Tonight's Automated Schedule Strip -->
+          <!-- 7-Day Per-Day Bedtime & Wake Schedule + Adaptive Night Timeline -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Tonight's Sleep Timeline</h2>
-                <p class="card-desc">Same evening bedtime every night, with automatic extra sleep on Saturday and Sunday mornings.</p>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex-shrink:0;">
-                <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Bedtime (1% Red)</span>
-                  <input type="time" id="inpBedtime" value="22:30" />
-                </label>
-                <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Weekday Wake</span>
-                  <input type="time" id="inpWakeStart" value="06:20" />
-                </label>
-                <label class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Latest Wake</span>
-                  <input type="time" id="inpWakeEnd" value="06:35" />
-                </label>
-                <div class="field-stack" style="gap:2px;">
-                  <span style="font-size:0.72rem;color:var(--text-soft);">Weekend Wake (Sat/Sun)</span>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <input type="time" id="inpWeekendWake" value="10:30" />
-                    <label class="switch"><input type="checkbox" id="chkWeekendSleepIn" checked /><span class="switch-track"></span></label>
-                  </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;">
+                  <h2 class="card-title" style="margin:0;">Weekly Sleep Schedule &amp; Adaptive Timeline</h2>
+                  <span class="badge teal" id="activeDayScheduleBadge">Tonight's Schedule</span>
                 </div>
+                <p class="card-desc">Set your exact bedtime and wake time for every day of the week. Your 2-hour sunset light fade, slow relaxation audio volume swell, 20-min purple-orange dawn, and 10-min fireplace warm-up automatically shift to match each day.</p>
               </div>
-            </div>
-            <div class="muted-note" id="weekendModeNote" style="margin-bottom:10px;"></div>
-            <div class="timeline-strip" id="timelineStrip"></div>
-          </div>
-
-          <!-- Smart Self-Learning Adaptive Sleep Coach -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Smart Self-Learning Sleep Optimizer</h2>
-                <p class="card-desc">Automatically learns what helps you fall asleep fastest and stay in unbroken deep sleep, gently adjusting volume, bedtime sound, slow-wave pulse rhythm, sunrise length, and pre-wake warmth across nights (with zero heart-rate data stored).</p>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;">
-                <span class="badge teal" id="badgeAdaptiveNights">0 nights learned</span>
-                <label class="switch"><input type="checkbox" id="chkAutoAdaptEnabled" checked /><span class="switch-track"></span></label>
+              <div class="schedule-preset-actions">
+                <button class="btn btn-sm" type="button" id="btnCopyWorkdays" title="Copy Monday's Bedtime &amp; Wake to all Mon-Fri workdays">Sync Mon-Fri</button>
+                <button class="btn btn-sm" type="button" id="btnCopyWeekends" title="Copy Saturday's Bedtime &amp; Wake to Sat &amp; Sun">Sync Sat-Sun</button>
               </div>
             </div>
 
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span style="font-size:0.83rem;color:var(--text-soft);font-weight:600;">Morning 1-Tap Check-In:</span>
-                <button class="btn btn-sm" type="button" id="btnFeelGroggy">Woke Up Groggy</button>
-                <button class="btn btn-sm" type="button" id="btnFeelGood">Slept Good</button>
-                <button class="btn btn-sm btn-primary" type="button" id="btnFeelGreat">Slept Amazing</button>
-              </div>
-              <button class="btn btn-sm" type="button" id="btnUndoAdapt" style="display:none;">Undo Last Auto-Adjustment</button>
-            </div>
+            <div class="muted-note" id="weekendModeNote" style="margin-bottom:12px;"></div>
+            <div class="timeline-strip" id="timelineStrip" style="margin-bottom:16px;"></div>
 
-            <div class="muted-note" id="adaptiveCoachNotes">
-              Smart Sleep Optimizer is armed for tonight. After each real night (or morning check-in above), Solace refines your audio, light, and morning warmth automatically and lets you undo any change in 1 tap.
+            <div class="weekly-schedule-table" id="weeklyScheduleGrid" aria-label="7-day bedtime and wake schedule"></div>
+
+            <!-- Legacy synced hidden inputs for backward compatibility -->
+            <div style="display:none;" aria-hidden="true">
+              <input type="time" id="inpBedtime" value="22:30" />
+              <input type="time" id="inpWakeStart" value="06:20" />
+              <input type="time" id="inpWakeEnd" value="06:35" />
+              <input type="time" id="inpWeekendWake" value="10:30" />
+              <input type="checkbox" id="chkWeekendSleepIn" checked />
             </div>
           </div>
 
-          <!-- Live Brightness, Color & Volume Sliders + Pandora Remote -->
+          <!-- Unified Live Room, Sound, Volume & Morning Pandora Panel -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Live Light, Sound &amp; Volume Sliders</h2>
-                <p class="card-desc" id="pcRemoteStatusText">Drag any slider to change your bedside lamp brightness, light color, sleep sound loudness, or Bose speaker volume live.</p>
+                <h2 class="card-title">Live Light, Sound &amp; Speaker Controls</h2>
+                <p class="card-desc" id="pcRemoteStatusText">Adjust your bedside lamp, sleep sound, or Bose speaker live anytime without changing your saved schedule.</p>
               </div>
-              <span class="badge teal" id="badgePcVolume">Speaker 55%</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="badge" id="quickHubModeBadge" style="display:none;">Live</span>
+                <span class="badge teal" id="badgePcVolume">Speaker 46%</span>
+              </div>
             </div>
 
-            <div class="grid-2" style="gap:14px;margin-bottom:14px;">
+            <div class="grid-2" style="gap:16px;margin-bottom:16px;">
               <div class="slider-group">
                 <div class="slider-head">
                   <span class="control-label">Bedside Light Brightness</span>
                   <span class="control-val" id="valLiveLightBri">85%</span>
                 </div>
                 <input type="range" id="rngLiveLightBri" min="0" max="100" step="1" value="85" />
-                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                <div class="preset-chip-row">
                   <button class="btn btn-sm" type="button" data-light-preset="0,0">Off</button>
                   <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
                   <button class="btn btn-sm" type="button" data-light-preset="85,80">85% Dawn</button>
-                  <button class="btn btn-sm btn-primary" type="button" data-light-preset="100,100">100% Full</button>
+                  <button class="btn btn-sm" type="button" data-light-preset="100,100">100% Full</button>
                 </div>
               </div>
 
@@ -401,113 +340,94 @@
                   <span class="control-val" id="valLiveLightWarmth">Crisp Daylight</span>
                 </div>
                 <input type="range" id="rngLiveLightWarmth" min="0" max="100" step="1" value="85" />
-                <div class="muted-note" style="font-size:0.78rem;margin-top:6px;">0% = Pure sleep red, 50% = Warm amber, 80% = 5000K morning sun, 100% = 6500K bright white.</div>
+                <div class="muted-note" style="font-size:0.77rem;margin-top:6px;">0% = Pure sleep red &bull; 50% = Warm amber &bull; 80% = 5000K morning sun &bull; 100% = 6500K daylight</div>
               </div>
 
               <div class="slider-group">
                 <div class="slider-head">
-                  <span class="control-label">Sleep Sound / Pink Noise Loudness</span>
-                  <span class="control-val" id="valLiveSleepVol">24%</span>
+                  <span class="control-label">Sleep Sound Loudness</span>
+                  <span class="control-val" id="valLiveSleepVol">22%</span>
                 </div>
-                <input type="range" id="rngLiveSleepVol" min="1" max="100" step="1" value="24" />
+                <input type="range" id="rngLiveSleepVol" min="1" max="100" step="1" value="22" />
               </div>
 
               <div class="slider-group">
                 <div class="slider-head">
                   <span class="control-label">PC / Bluetooth Bose Speaker Volume</span>
-                  <span class="control-val" id="valPcVolume">55%</span>
+                  <span class="control-val" id="valPcVolume">46%</span>
                 </div>
-                <input type="range" id="rngPcVolume" min="0" max="100" step="1" value="55" />
+                <input type="range" id="rngPcVolume" min="0" max="100" step="1" value="46" />
               </div>
             </div>
 
-            <div style="margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <input type="url" id="inpQuickPandoraUrl" placeholder="Paste your Pandora station link (e.g. https://www.pandora.com/station/play/...)" style="flex:1;min-width:240px;" />
-              <button class="btn btn-sm btn-primary" type="button" id="btnSaveQuickPandora">Save Station &amp; Play</button>
+            <div class="pandora-inline-bar">
+              <label for="inpQuickPandoraUrl" class="sr-only">Morning Pandora Station Link</label>
+              <input type="url" id="inpQuickPandoraUrl" placeholder="Morning Pandora link (paste station URL, e.g. https://www.pandora.com/station/play/...)" />
+              <button class="btn btn-sm" type="button" id="btnSaveQuickPandora">Save Station &amp; Test</button>
             </div>
 
-            <div class="remote-music-controls">
-              <button class="btn btn-sm btn-primary" data-quick="pandora_play">Play Pandora</button>
-              <button class="btn btn-sm" data-quick="media_play_pause">Play / Pause</button>
-              <button class="btn btn-sm" data-quick="media_next">Next Song</button>
-              <button class="btn btn-sm" data-quick="pandora_stop">Stop Music</button>
-              <button class="btn btn-sm" id="btnVolDown">Vol -5%</button>
-              <button class="btn btn-sm" id="btnVolUp">Vol +5%</button>
-              <button class="btn btn-sm" data-quick="volume_mute_toggle" id="btnPcMute">Mute</button>
-              <button class="btn btn-sm" data-quick="ac_sleep_cool">Cool Room Now</button>
-              <button class="btn btn-sm" data-quick="ac_off">Wall AC Off</button>
-              <button class="btn btn-sm btn-warm" data-quick="pc_start_sleep">Start Sleep on PC</button>
-              <button class="btn btn-sm" data-quick="pc_stop_sleep">Stop Sleep on PC</button>
+            <div class="grouped-control-strip">
+              <div class="control-cluster">
+                <span class="cluster-label">Music &amp; Speaker</span>
+                <div class="cluster-btns">
+                  <button class="btn btn-sm" data-quick="pandora_play">Play Pandora</button>
+                  <button class="btn btn-sm" data-quick="media_play_pause">Play / Pause</button>
+                  <button class="btn btn-sm" data-quick="media_next">Next</button>
+                  <button class="btn btn-sm" data-quick="pandora_stop">Stop</button>
+                  <button class="btn btn-sm" id="btnVolDown">-5%</button>
+                  <button class="btn btn-sm" id="btnVolUp">+5%</button>
+                  <button class="btn btn-sm" data-quick="volume_mute_toggle" id="btnPcMute">Mute</button>
+                </div>
+              </div>
+
+              <div class="control-cluster">
+                <span class="cluster-label">Quick Room Actions</span>
+                <div class="cluster-btns">
+                  <button class="btn btn-sm" data-quick="ac_sleep_cool">Cool Room (AC)</button>
+                  <button class="btn btn-sm" data-quick="ac_off">AC Off</button>
+                  <button class="btn btn-sm" data-quick="preheat_start">Fireplace Heat</button>
+                  <button class="btn btn-sm" data-quick="sunrise_start">Test Sunrise</button>
+                  <button class="btn btn-sm" data-quick="wake_chime">Test Wake Melody</button>
+                  <button class="btn btn-sm btn-danger" data-quick="master_all_off">All Off Now</button>
+                </div>
+              </div>
             </div>
 
-            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <div class="muted-note" id="tonightAllOffLabel">Daily Master All-Off is armed for <strong>7:20 AM</strong> (turns off heat, AC, downstairs, cat pad, light, TV, and music).</div>
+            <div class="manual-lock-footer">
+              <span class="muted-note" id="tonightAllOffLabel">Manual Start Only: Nothing runs on its own until you click <strong>Begin Tonight's Sleep</strong>.</span>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-sm btn-danger" data-quick="master_all_off">Turn Everything Off Now</button>
-                <button class="btn btn-sm" id="btnJumpSchedules">Edit Schedules</button>
+                <button class="btn btn-sm" data-quick="pc_start_sleep">Start on PC</button>
+                <button class="btn btn-sm" data-quick="pc_stop_sleep">Stop on PC</button>
+                <button class="btn btn-sm" id="btnJumpSchedules">Advanced Timers</button>
               </div>
             </div>
           </div>
 
           <div class="grid-2">
-            <!-- Quick Bedroom Controls -->
+            <!-- Smart Self-Learning Adaptive Sleep Coach -->
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Quick Bedroom Controls</h2>
-                  <p class="card-desc">Tap anytime to test or trigger your bedside bulb, wall AC, fireplace, or cooling pad.</p>
+                  <h2 class="card-title">Smart Sleep Optimizer</h2>
+                  <p class="card-desc">Fine-tunes your sound and morning warmth from how rested you feel, with 1-tap undo and zero heart-rate storage.</p>
                 </div>
-                <span class="badge" id="quickHubModeBadge">Preview Mode</span>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span class="badge teal" id="badgeAdaptiveNights">0 nights</span>
+                  <label class="switch"><input type="checkbox" id="chkAutoAdaptEnabled" checked /><span class="switch-track"></span></label>
+                </div>
               </div>
-              <div class="quick-grid">
-                <button class="quick-btn" data-quick="sunset_start">
-                  <span class="quick-btn-title">Warm Sunset Glow</span>
-                  <span class="quick-btn-sub">Start slow wind-down ramp</span>
-                </button>
-                <button class="quick-btn" data-quick="light_zero_blue">
-                  <span class="quick-btn-title">Zero-Blue Deep Red</span>
-                  <span class="quick-btn-sub">Melatonin-safe night light</span>
-                </button>
-                <button class="quick-btn" data-quick="sunrise_start">
-                  <span class="quick-btn-title">Test Morning Sunrise</span>
-                  <span class="quick-btn-sub">Slow real-dawn glow</span>
-                </button>
-                <button class="quick-btn" data-quick="light_off">
-                  <span class="quick-btn-title">Bedside Light Off</span>
-                  <span class="quick-btn-sub">Pitch-dark bedroom</span>
-                </button>
-                <button class="quick-btn" data-quick="ac_sleep_cool">
-                  <span class="quick-btn-title">Wall AC Sleep Cool</span>
-                  <span class="quick-btn-sub">Cool room for deep sleep</span>
-                </button>
-                <button class="quick-btn" data-quick="preheat_start">
-                  <span class="quick-btn-title">Warm Up Room Now</span>
-                  <span class="quick-btn-sub" id="quickHeatSub">Fireplace heat on</span>
-                </button>
-                <button class="quick-btn" data-quick="bed_pad_toggle">
-                  <span class="quick-btn-title">Water Bed Pad</span>
-                  <span class="quick-btn-sub" id="quickPadSub">Ready when added</span>
-                </button>
-                <button class="quick-btn" data-quick="cat_pad_toggle">
-                  <span class="quick-btn-title">Cat Heated Bed</span>
-                  <span class="quick-btn-sub" id="quickCatSub">Warm pad in his room</span>
-                </button>
-                <button class="quick-btn" data-quick="downstairs_heat_on">
-                  <span class="quick-btn-title">Warm Downstairs</span>
-                  <span class="quick-btn-sub" id="quickDownstairsSub">Morning coffee pre-heat</span>
-                </button>
-                <button class="quick-btn" data-quick="tv_night_mode_on">
-                  <span class="quick-btn-title">Roku TV Night Mode</span>
-                  <span class="quick-btn-sub">Warm no-blue TV picture</span>
-                </button>
-                <button class="quick-btn" data-quick="pandora_play">
-                  <span class="quick-btn-title">Morning Pandora</span>
-                  <span class="quick-btn-sub">Play station on Bose</span>
-                </button>
-                <button class="quick-btn" data-quick="wake_chime">
-                  <span class="quick-btn-title">Preview Wake Chime</span>
-                  <span class="quick-btn-sub">105 BPM melodic wake</span>
-                </button>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button class="btn btn-sm" type="button" id="btnFeelGroggy">Woke Groggy</button>
+                  <button class="btn btn-sm" type="button" id="btnFeelGood">Slept Good</button>
+                  <button class="btn btn-sm" type="button" id="btnFeelGreat">Slept Great</button>
+                </div>
+                <button class="btn btn-sm" type="button" id="btnUndoAdapt" style="display:none;">Undo Adjustment</button>
+              </div>
+
+              <div class="muted-note" id="adaptiveCoachNotes">
+                After each night or morning check-in, Solace refines your audio and morning warmth automatically.
               </div>
             </div>
 
@@ -516,14 +436,14 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Tonight's Activity Log</h2>
-                  <p class="card-desc">Live record of sleep transitions, pink-noise safety pauses, cooling, and heating.</p>
+                  <p class="card-desc">Live record of schedule steps, light transitions, cooling, and morning warmth.</p>
                 </div>
-                <span class="badge teal" id="badgeBurstCounter">0 bursts</span>
+                <span class="badge teal" id="badgeBurstCounter">Standby</span>
               </div>
               <div class="event-feed" id="eventFeed">
                 <div class="event-item">
                   <span class="event-time">Ready</span>
-                  <span>Solace is standing by. Tap <strong>Begin Tonight's Sleep</strong> or <strong>Fast Sleep Preview</strong> to hear and watch the entire overnight sequence.</span>
+                  <span>Standing by. Click <strong>Begin Tonight's Sleep</strong> when you get home (e.g. 5:30 PM) or right at bedtime and Solace picks up at the exact schedule point.</span>
                 </div>
               </div>
             </div>
@@ -1441,6 +1361,20 @@
           <div class="card">
             <div class="card-header">
               <div>
+                <h2 class="card-title">7-Day Bedtime &amp; Wake Schedule</h2>
+                <p class="card-desc">Each day's bedtime and wake time automatically shifts your sunset light fade, slow relaxation audio swell, purple-orange sunrise, and morning fireplace warm-up.</p>
+              </div>
+              <div class="schedule-preset-actions">
+                <button class="btn btn-sm" type="button" id="btnCopyWorkdaysTab">Sync Mon-Fri</button>
+                <button class="btn btn-sm" type="button" id="btnCopyWeekendsTab">Sync Sat-Sun</button>
+              </div>
+            </div>
+            <div class="weekly-schedule-table" id="weeklyScheduleGridTab" aria-label="7-day bedtime and wake schedule"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
                 <h2 class="card-title">Master Daily All-Off Shutoff (PC Central Hub)</h2>
                 <p class="card-desc">Runs automatically every morning on your bedside PC even if your phone is away or closed. Adjust the time from your phone anytime and it syncs to your PC within 2 seconds.</p>
               </div>
@@ -2105,6 +2039,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261212i"></script>
+  <script type="module" src="/js/app.js?v=20261212j"></script>
 </body>
 </html>
