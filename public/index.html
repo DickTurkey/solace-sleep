@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261212h" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261212i" />
   <script>
     (function () {
-      var VER = '20261212h';
+      var VER = '20261212i';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -2035,6 +2035,66 @@
     </button>
   </nav>
 
+  <!-- Pre-Sleep Bedtime Checklist & Schedule Catch-Up Confirmation Popup -->
+  <div class="presleep-modal-backdrop" id="preSleepModal" role="dialog" aria-modal="true" aria-labelledby="preSleepModalTitle">
+    <div class="presleep-modal-card">
+      <div class="presleep-modal-head">
+        <div>
+          <h2 class="presleep-modal-title" id="preSleepModalTitle">Ready for Tonight's Sleep?</h2>
+          <p class="presleep-modal-sub">Quick room check before Solace takes over for the night.</p>
+        </div>
+        <span class="badge teal" id="preSleepStageBadge">Schedule Synced</span>
+      </div>
+
+      <div class="presleep-schedule-box" id="preSleepScheduleBanner">
+        Checking where your schedule picks up right now...
+      </div>
+
+      <div class="presleep-checklist">
+        <div class="presleep-step">
+          <div class="presleep-step-num">1</div>
+          <div class="presleep-step-body">
+            <div class="presleep-step-title">Wall AC Running &amp; Front LED Numbers Lit</div>
+            <div class="presleep-step-desc">Keep your AC on Cool with its front number display ON so Solace's single LED tap turns the light and beeps OFF cleanly.</div>
+            <label class="presleep-inline-opt">
+              <input type="checkbox" id="chkModalAcLedAlreadyOff" />
+              <span>My AC front LED numbers are already OFF (skip tapping LED button)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="presleep-step">
+          <div class="presleep-step-num">2</div>
+          <div class="presleep-step-body">
+            <div class="presleep-step-title">Fireplace Heat OFF (Flames Are Fine)</div>
+            <div class="presleep-step-desc">Make sure fireplace heat is OFF right now so your morning pre-heat toggle turns heat ON cleanly (and shuts it back off 10 min after wake).</div>
+          </div>
+        </div>
+
+        <div class="presleep-step">
+          <div class="presleep-step-num">3</div>
+          <div class="presleep-step-body">
+            <div class="presleep-step-title">Bedside Lamp Switch ON &amp; Roku TV</div>
+            <div class="presleep-step-desc" id="preSleepGearStatus">Checking LIFX bulb, BestCon puck, and Roku TV connection...</div>
+          </div>
+        </div>
+
+        <div class="presleep-step">
+          <div class="presleep-step-num">4</div>
+          <div class="presleep-step-body">
+            <div class="presleep-step-title">Armband on Forearm &amp; Bose Speaker On</div>
+            <div class="presleep-step-desc" id="preSleepArmbandStatus">If your armband slips overnight, Solace holds your spot automatically and never triggers Pandora before your wake-up time.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="presleep-modal-actions">
+        <button class="btn" type="button" id="btnCancelPreSleep">Cancel</button>
+        <button class="btn btn-primary btn-lg" type="button" id="btnConfirmStartNight">All Set, Start Sleep Now</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Pure Pitch-Black Bedside Night Mode Overlay (Zero Blue Light) -->
   <div class="oled-overlay" id="oledOverlay" role="button" tabindex="0" aria-label="Exit pitch-black bedside screen">
     <div class="oled-clock" id="oledClock">11:30</div>
@@ -2045,6 +2105,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261212h"></script>
+  <script type="module" src="/js/app.js?v=20261212i"></script>
 </body>
 </html>
