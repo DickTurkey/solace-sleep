@@ -71,7 +71,7 @@ RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121205
+HUB_BUILD = 2026121206
 
 
 def _hold_windows_background_awake_allow_screen_off():
@@ -783,11 +783,29 @@ class RokuTvController:
                 ip = found[0]
         return ip
 
+    async def _is_on_home_screen(self, ip: str) -> bool:
+        try:
+            timeout = ClientTimeout(total=3)
+            async with ClientSession(timeout=timeout) as sess:
+                async with sess.get(f"http://{ip}:8060/query/active-app") as r:
+                    if r.status != 200:
+                        return False
+                    xml_text = await r.text()
+            root = ET.fromstring(xml_text)
+            app_el = root.find("app")
+            if app_el is None:
+                return False
+            app_id = (app_el.attrib.get("id") or "").strip().lower()
+            app_name = (app_el.text or "").strip().lower()
+            return app_id == "roku" or app_name in ("roku", "home", "roku home")
+        except Exception:
+            return False
+
     async def set_night_mode(
         self,
         explicit_ip: str = "",
-        macro_str: str = "Info,Down,Select,Down,Right,Back",
-        delay_ms: int = 600,
+        macro_str: str = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Info",
+        delay_ms: int = 650,
         ir_puck: Optional[BestConPuckController] = None,
         loop=None,
         force: bool = False,
@@ -796,7 +814,9 @@ class RokuTvController:
         if ip:
             info = await self.get_device_info(ip)
             if info.get("ok") and not force and info.get("powerMode") and not info.get("isOn"):
-                return {"ok": True, "skipped": True, "message": f"{info.get('name', 'Roku TV')} is currently off — skipped night picture mode."}
+                return {"ok": True, "skipped": True, "message": f"{info.get('name', 'Roku TV')} is currently off - skipped night picture mode."}
+            if await self._is_on_home_screen(ip):
+                return {"ok": True, "skipped": True, "message": "Roku TV is on Home Screen (no video playing) - skipped * picture menu."}
             res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
             return {**res, "ip": ip, "name": self.name}
         if ir_puck and "tv_options_star" in ir_puck.codes:
@@ -838,6 +858,11 @@ class RokuTvController:
             if not was_on:
                 await self._send_ecp_key(ip, "PowerOn")
                 await asyncio.sleep(max(3.0, min(12.0, wake_wait_sec)))
+            if await self._is_on_home_screen(ip):
+                if not was_on:
+                    await self._send_ecp_key(ip, "PowerOff")
+                    self.last_power_mode = "DisplayOff"
+                return {"ok": True, "ip": ip, "mode": "wifi", "skippedHomeScreen": True, "restoredAndTurnedOff": not was_on}
             macro_res = await self._run_macro(ip, macro_str, delay_ms, ir_puck, loop)
             await asyncio.sleep(1.5)
             if not was_on:
@@ -1295,17 +1320,17 @@ class HubClockScheduler:
 
     def get_next_summary(self, settings: Dict[str, Any]) -> str:
         s = settings or {}
-        if s.get("masterAllOffEnabled", True):
+        if s.get("masterAllOffEnabled", False):
             now = datetime.now()
             upcoming_wday = (now.weekday() + 1) % 7 if now.hour >= 12 else now.weekday()
             shift = self._weekend_shift_minutes(s, upcoming_wday)
-            base_t = str(s.get("masterAllOffTime", "07:20")).strip()
+            base_t = str(s.get("masterAllOffTime", "07:00")).strip()
             eff_t = self._shift_hhmm(base_t, shift) or base_t
             base_wake = str(s.get("wakeWindowStart", "06:20")).strip()
             eff_wake = self._shift_hhmm(base_wake, shift) or base_wake
             tag = f" (Weekend {self._fmt_12h(eff_wake)} wake)" if shift > 0 else ""
             return f"Master All-Off armed for {self._fmt_12h(eff_t)}{tag}"
-        return "Master All-Off paused"
+        return "Manual Start Only (starts when you click Begin Tonight's Sleep)"
 
     @staticmethod
     def _shift_hhmm(hhmm: str, delta_min: int) -> Optional[str]:
@@ -1326,8 +1351,8 @@ class HubClockScheduler:
         if len(self._fired_keys) > 200:
             self._fired_keys = {k for k in self._fired_keys if k.startswith(today)}
 
-        # 0. Automatic Daily Circadian Timeline (8:00 PM Mid-Dim Natural Sunset -> 1% Red at 10:30 PM; Pre-Wake Heat & 100% Dawn Sunrise!)
-        if s.get("autoDailySunAndHeat", True):
+        # 0. Automatic Daily Circadian Timeline (DISABLED by default: nothing runs unless explicitly clicked!)
+        if s.get("autoDailySunAndHeat", False) and self.hub.sleep_session_active:
             bedtime = str(s.get("bedtime", "22:30")).strip()
             sunset_dur = int(s.get("sunsetDurationMin", 150))
             winddown_start = (
@@ -1408,9 +1433,9 @@ class HubClockScheduler:
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
 
-        # 1. Master Daily All-Off Shutoff (default: 07:20 AM weekdays / +3h 10:20 AM weekends!)
+        # 1. Master Daily All-Off Shutoff (DISABLED by default unless explicitly armed)
         weekend_shift = self._weekend_shift_minutes(s, wday)
-        if s.get("masterAllOffEnabled", True):
+        if s.get("masterAllOffEnabled", False):
             base_master_time = str(s.get("masterAllOffTime", "07:20")).strip()
             master_time = (
                 (self._shift_hhmm(base_master_time, weekend_shift) or base_master_time)
@@ -1649,6 +1674,7 @@ class SolaceBedroomHub:
         default_night_silenced = datetime.now().hour >= 21 or datetime.now().hour < 8
         self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", default_night_silenced))
         self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False))
+        self.sleep_session_active: bool = bool(rt.get("sleep_session_active", False))
         self.fireplace_heat_active: bool = bool(rt.get("fireplace_heat_active", False))
         self._night_auto_dark_date: str = str(rt.get("night_auto_dark_date", ""))
 
@@ -1667,6 +1693,7 @@ class SolaceBedroomHub:
                     {
                         "ac_led_silenced": self.ac_led_silenced,
                         "windows_quiet_active": self.windows_quiet_active,
+                        "sleep_session_active": self.sleep_session_active,
                         "fireplace_heat_active": self.fireplace_heat_active,
                         "night_auto_dark_date": self._night_auto_dark_date,
                         "updated_at": time.time(),
@@ -1685,11 +1712,12 @@ class SolaceBedroomHub:
             except Exception:
                 pass
         return {
-            "masterAllOffEnabled": True,
-            "masterAllOffTime": "07:20",
+            "autoDailySunAndHeat": False,
+            "masterAllOffEnabled": False,
+            "masterAllOffTime": "07:00",
             "masterAllOffDays": "all",
             "masterAllOffTargets": {
-                "heat": True, "ac": True, "downstairs": True, "bedPad": True,
+                "heat": False, "ac": True, "downstairs": True, "bedPad": True,
                 "catPad": True, "light": True, "tv": True, "music": True,
             },
         }
@@ -2103,11 +2131,13 @@ class SolaceBedroomHub:
 
         if command_type == "windows_quiet_on":
             self.windows_quiet_active = True
+            self.sleep_session_active = True
             self._save_runtime_state()
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, True)
 
         if command_type == "windows_quiet_off":
             self.windows_quiet_active = False
+            self.sleep_session_active = False
             self._save_runtime_state()
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
 
@@ -2398,7 +2428,7 @@ class SolaceBedroomHub:
             try:
                 now = datetime.now()
                 in_sleep_hours = now.hour >= 22 or now.hour < 8
-                if not in_sleep_hours:
+                if not in_sleep_hours or not self.sleep_session_active:
                     baseline_samples.clear()
                     baseline_hr = None
                     calm_sleep_sec = 0.0
