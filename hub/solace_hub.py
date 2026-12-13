@@ -71,7 +71,7 @@ RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121207
+HUB_BUILD = 2026121208
 
 
 def _hold_windows_background_awake_allow_screen_off():
@@ -1545,8 +1545,10 @@ class CoospoArmbandMonitor:
         self.rmssd: Optional[int] = None
         self.br: Optional[float] = None
         self.movement: float = 0.0
+        self._smooth_move: float = 2.0
         self._last_hr: Optional[int] = None
         self._rr_buf: List[tuple] = []
+        self._hr_buf: List[tuple] = []
 
     def _parse_hr(self, _sender: int, data: bytearray):
         if len(data) < 2:
@@ -1573,8 +1575,13 @@ class CoospoArmbandMonitor:
             cutoff = now - 60.0
             self._rr_buf = [x for x in self._rr_buf if x[0] >= cutoff]
 
+        self._hr_buf.append((now, int(hr)))
+        self._hr_buf = [x for x in self._hr_buf if x[0] >= now - 60.0]
+
         if self._last_hr is not None:
-            self.movement = min(100.0, abs(hr - self._last_hr) * 5.0)
+            raw_step = max(0.0, abs(hr - self._last_hr) - 2.4) * 3.8
+            self._smooth_move = self._smooth_move * 0.65 + raw_step * 0.35
+            self.movement = min(100.0, round(self._smooth_move, 1))
         self._last_hr = hr
         self.hr = int(hr)
         self.present = contact_detected if contact_supported else (hr > 28)
@@ -1591,25 +1598,42 @@ class CoospoArmbandMonitor:
         return int(round(math.sqrt(sum(d * d for d in diffs) / len(diffs))))
 
     def _calc_rsa_br(self) -> Optional[float]:
-        if len(self._rr_buf) < 18:
-            return None
-        smooth = []
-        for i in range(1, len(self._rr_buf) - 1):
-            t = self._rr_buf[i][0]
-            v = (self._rr_buf[i - 1][1] + self._rr_buf[i][1] + self._rr_buf[i + 1][1]) / 3.0
-            smooth.append((t, v))
-        mean = sum(x[1] for x in smooth) / len(smooth)
-        peaks = []
-        for i in range(1, len(smooth) - 1):
-            if smooth[i][1] < smooth[i - 1][1] and smooth[i][1] <= smooth[i + 1][1] and smooth[i][1] < mean - 6:
-                if not peaks or smooth[i][0] - peaks[-1] >= 2.2:
-                    peaks.append(smooth[i][0])
-        if len(peaks) >= 3:
-            span_min = (peaks[-1] - peaks[0]) / 60.0
-            if span_min > 0.18:
-                est = (len(peaks) - 1) / span_min
-                if 6.0 <= est <= 24.0:
-                    return round(est, 1)
+        if len(self._rr_buf) >= 18:
+            smooth = []
+            for i in range(1, len(self._rr_buf) - 1):
+                t = self._rr_buf[i][0]
+                v = (self._rr_buf[i - 1][1] + self._rr_buf[i][1] + self._rr_buf[i + 1][1]) / 3.0
+                smooth.append((t, v))
+            mean = sum(x[1] for x in smooth) / len(smooth)
+            peaks = []
+            for i in range(1, len(smooth) - 1):
+                if smooth[i][1] < smooth[i - 1][1] and smooth[i][1] <= smooth[i + 1][1] and smooth[i][1] < mean - 6:
+                    if not peaks or smooth[i][0] - peaks[-1] >= 2.2:
+                        peaks.append(smooth[i][0])
+            if len(peaks) >= 3:
+                span_min = (peaks[-1] - peaks[0]) / 60.0
+                if span_min > 0.18:
+                    est = (len(peaks) - 1) / span_min
+                    if 6.0 <= est <= 24.0:
+                        return round(est, 1)
+        if len(self._hr_buf) >= 12:
+            smooth_hr = []
+            for i in range(1, len(self._hr_buf) - 1):
+                t = self._hr_buf[i][0]
+                v = (self._hr_buf[i - 1][1] + self._hr_buf[i][1] + self._hr_buf[i + 1][1]) / 3.0
+                smooth_hr.append((t, v))
+            mean_hr = sum(x[1] for x in smooth_hr) / len(smooth_hr)
+            peaks_hr = []
+            for i in range(1, len(smooth_hr) - 1):
+                if smooth_hr[i][1] > smooth_hr[i - 1][1] and smooth_hr[i][1] >= smooth_hr[i + 1][1] and smooth_hr[i][1] > mean_hr + 0.18:
+                    if not peaks_hr or smooth_hr[i][0] - peaks_hr[-1] >= 2.6:
+                        peaks_hr.append(smooth_hr[i][0])
+            if len(peaks_hr) >= 3:
+                span_min = (peaks_hr[-1] - peaks_hr[0]) / 60.0
+                if span_min > 0.18:
+                    est = (len(peaks_hr) - 1) / span_min
+                    if 7.0 <= est <= 22.0:
+                        return round(est, 1)
         return None
 
     async def run_forever(self):
@@ -2438,49 +2462,118 @@ class SolaceBedroomHub:
                 pass
 
     async def overnight_sleep_guardian_loop(self):
-        """Hardware-level sleep detector via Coospo armband: turns LIFX 0% off & Roku TV off once steadily asleep."""
+        """Hardware-level Consolidated Stage N2 sleep detector via Coospo armband: turns LIFX 0% off & Roku TV off ONLY once genuinely asleep."""
         baseline_samples: List[int] = []
         baseline_hr: Optional[float] = None
-        calm_sleep_sec: float = 0.0
+        calm_drop_sec: float = 0.0
+        calm_floor_sec: float = 0.0
+        unbroken_quiet_sec: float = 0.0
+        epoch_samples: List[int] = []
+        epoch_means: List[float] = []
+        last_epoch_ts: float = 0.0
+        recent_hrs: List[int] = []
         while True:
             await asyncio.sleep(5.0)
             try:
                 now = datetime.now()
-                in_sleep_hours = now.hour >= 22 or now.hour < 8
+                in_sleep_hours = now.hour >= 20 or now.hour < 11
                 if not in_sleep_hours or not self.sleep_session_active:
                     baseline_samples.clear()
                     baseline_hr = None
-                    calm_sleep_sec = 0.0
+                    calm_drop_sec = 0.0
+                    calm_floor_sec = 0.0
+                    unbroken_quiet_sec = 0.0
+                    epoch_samples.clear()
+                    epoch_means.clear()
+                    recent_hrs.clear()
                     continue
                 night_key = (now.strftime("%Y-%m-%d") if now.hour >= 12 else f"am-{now.strftime('%Y-%m-%d')}")
                 if self._night_auto_dark_date == night_key:
                     continue
                 if not (self.armband.connected and self.armband.present and self.armband.hr and self.armband.hr > 35):
                     continue
-                hr = self.armband.hr
+                hr = int(self.armband.hr)
+                now_ts = time.time()
+                recent_hrs.append(hr)
+                if len(recent_hrs) > 12:
+                    recent_hrs.pop(0)
+                slope_15s = (hr - recent_hrs[-4]) if len(recent_hrs) >= 4 else 0
+                mean_60s = sum(recent_hrs) / len(recent_hrs)
+
+                epoch_samples.append(hr)
+                if last_epoch_ts == 0.0:
+                    last_epoch_ts = now_ts
+                epoch_jump = 0.0
+                if now_ts - last_epoch_ts >= 30.0 and len(epoch_samples) >= 4:
+                    e_mean = sum(epoch_samples) / len(epoch_samples)
+                    if epoch_means:
+                        epoch_jump = e_mean - epoch_means[-1]
+                    epoch_means.append(e_mean)
+                    if len(epoch_means) > 12:
+                        epoch_means.pop(0)
+                    epoch_samples.clear()
+                    last_epoch_ts = now_ts
+
                 if baseline_hr is None:
                     baseline_samples.append(hr)
-                    if len(baseline_samples) >= 6:
-                        baseline_hr = sum(baseline_samples) / len(baseline_samples)
+                    if len(baseline_samples) >= 5:
+                        s_base = sorted(baseline_samples)
+                        baseline_hr = float(s_base[min(len(s_base) - 1, int(len(s_base) * 0.75))])
                     continue
-                # Gentle adaptive ceiling if user started slightly elevated
-                if hr > baseline_hr and len(baseline_samples) < 24:
-                    baseline_samples.append(hr)
-                    baseline_hr = sum(baseline_samples) / len(baseline_samples)
-                is_still_and_calm = (self.armband.movement <= 12.0) and (
-                    hr <= baseline_hr - 3.0 or hr <= 64 or (self.armband.rmssd is not None and self.armband.rmssd >= 38 and hr <= baseline_hr - 1.5)
-                )
-                if is_still_and_calm:
-                    calm_sleep_sec += 5.0
-                else:
-                    calm_sleep_sec = max(0.0, calm_sleep_sec - 10.0)
 
-                # Once 9 minutes of continuous calm stillness & lowered HR confirm sleep: turn off 1% red bulb & Roku TV!
-                if calm_sleep_sec >= 540.0:
+                body_shift = self.armband.movement >= 13.5
+                orienting_spike = slope_15s >= 5 or epoch_jump >= 3.2
+                if (body_shift or orienting_spike or unbroken_quiet_sec < 75.0) and hr > baseline_hr and hr < 122:
+                    baseline_hr = baseline_hr * 0.90 + hr * 0.10
+
+                if body_shift or slope_15s >= 7:
+                    unbroken_quiet_sec = 0.0
+                    calm_drop_sec = max(0.0, calm_drop_sec - 90.0)
+                    calm_floor_sec = max(0.0, calm_floor_sec - 120.0)
+                elif orienting_spike:
+                    unbroken_quiet_sec = max(0.0, unbroken_quiet_sec - 25.0)
+                    calm_drop_sec = max(0.0, calm_drop_sec - 10.0)
+                    calm_floor_sec = max(0.0, calm_floor_sec - 10.0)
+                else:
+                    unbroken_quiet_sec += 5.0
+
+                req_drop = max(3.5, baseline_hr * 0.055)
+                has_drop = (mean_60s <= baseline_hr - req_drop) or (
+                    self.armband.rmssd is not None and self.armband.rmssd >= 40 and mean_60s <= baseline_hr - 2.0
+                )
+                near_floor = mean_60s <= 68.0 and (mean_60s <= baseline_hr - 1.2 or mean_60s <= 62.0)
+
+                if not body_shift and not orienting_spike and has_drop:
+                    calm_drop_sec += 5.0
+                else:
+                    calm_drop_sec = max(0.0, calm_drop_sec - 2.5)
+
+                if not body_shift and not orienting_spike and near_floor:
+                    calm_floor_sec += 5.0
+                else:
+                    calm_floor_sec = max(0.0, calm_floor_sec - 2.5)
+
+                def _epoch_bounce_ok(cnt: int, limit: float) -> bool:
+                    if len(epoch_means) < cnt:
+                        return False
+                    sl = epoch_means[-cnt:]
+                    mn = sl[0]
+                    mb = 0.0
+                    for val in sl[1:]:
+                        if val < mn:
+                            mn = val
+                        elif val - mn > mb:
+                            mb = val - mn
+                    return mb <= limit and (sl[-1] - sl[0]) <= 1.5
+
+                path1_ok = calm_drop_sec >= 450.0 and unbroken_quiet_sec >= 300.0 and _epoch_bounce_ok(7, 2.6)
+                path2_ok = calm_floor_sec >= 690.0 and unbroken_quiet_sec >= 450.0 and _epoch_bounce_ok(9, 2.2)
+
+                if path1_ok or path2_ok:
                     self._night_auto_dark_date = night_key
                     self._save_runtime_state()
                     s = self.settings or {}
-                    print(f"[SleepGuardian] Armband confirmed steady sleep — turning off bedside light & Roku TV.")
+                    print("[SleepGuardian] Consolidated Stage N2 sleep verified by armband - turning off bedside light & Roku TV.")
                     if s.get("lightEnabled", True) and s.get("sunsetAutoOffOnSleep", True):
                         await self.execute_command("light_off", {})
                     if s.get("rokuTvEnabled", True) and s.get("rokuTvAutoOffOnSleep", True):
