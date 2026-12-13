@@ -411,6 +411,45 @@ function parseClockMin(hhmm, fallbackMin) {
 }
 
 function buildHubEffectiveSettings(settings, hubStatus) {
+  if (!settings) return settings;
+  // Resolve today's active per-day bedtime & wake time from weeklySchedule when present
+  let activeWakeKey = null;
+  try {
+    const tz = String(settings.timeZone || 'America/Denver');
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date());
+    const wday = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
+    const hr = (Number(parts.find((p) => p.type === 'hour')?.value || 0) || 0) % 24;
+    const mn = Number(parts.find((p) => p.type === 'minute')?.value || 0) || 0;
+    const nowMin = hr * 60 + mn;
+    const dayOrder = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+    const dIdx = Math.max(0, dayOrder.indexOf(wday));
+    const todayKey = keyOrder[dIdx];
+    const todayWakeStr = settings.weeklySchedule?.[todayKey]?.wakeTime || (dIdx === 0 || dIdx === 6 ? (settings.weekendWakeStart || '10:30') : (settings.wakeWindowStart || '06:20'));
+    const todayWakeMin = parseClockMin(todayWakeStr, 380);
+    const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 45;
+    activeWakeKey = keyOrder[useUpcomingNight ? (dIdx + 1) % 7 : dIdx];
+  } catch {}
+
+  if (activeWakeKey && settings.weeklySchedule && settings.weeklySchedule[activeWakeKey]) {
+    const dayCfg = settings.weeklySchedule[activeWakeKey];
+    const effBed = dayCfg.bedtime || settings.bedtime || '22:30';
+    const effWake = dayCfg.wakeTime || settings.wakeWindowStart || '06:20';
+    return {
+      ...settings,
+      bedtime: effBed,
+      wakeWindowStart: effWake,
+      wakeWindowEnd: shiftClockHHMM(effWake, 15),
+      weekendSleepInEnabled: false,
+    };
+  }
+
   // Newer PC Hubs (hubBuild >= 2026121102) apply weekend shifts locally via weekendWakeStart / weekendExtraHours;
   // older PC Hubs receive exact cloud-shifted times automatically with zero download!
   if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
@@ -486,6 +525,9 @@ function mergeSettings(rawJson) {
       sched[k] = { ...def, ...((parsed.deviceSchedules && parsed.deviceSchedules[k]) || {}) };
     }
     merged.deviceSchedules = sched;
+    if (parsed.weeklySchedule && typeof parsed.weeklySchedule === 'object') {
+      merged.weeklySchedule = { ...parsed.weeklySchedule };
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
