@@ -190,20 +190,57 @@ export class OvernightSleepEngine {
       const nowMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
       const wakeMin = this.getEffectiveWakeMinutes(this.settings, now);
       const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 20));
+      const heatLeadMin = Math.max(3, Number(this.settings.heatLeadTimeMin || 10));
+      const heatOffAfterMin = Math.max(3, Number(this.settings.heatAutoOffAfterWakeMin || 10));
+      const dsLeadMin = Math.max(3, Number(this.settings.downstairsHeatLeadTimeMin ?? 10));
+      const dsOffAfterMin = Math.max(5, Number(this.settings.downstairsHeatAutoOffAfterWakeMin ?? 20));
       let minsUntilWake = wakeMin - nowMin;
       if (minsUntilWake > 720) minsUntilWake -= 1440;
       if (minsUntilWake < -720) minsUntilWake += 1440;
 
-      if (!this.didSunrise && minsUntilWake <= sunriseDur && minsUntilWake >= -5) {
+      // Wall-clock bedroom pre-heat trigger (never misses even if screen-off browser timers throttle overnight)
+      if (this.settings.heatEnabled && !this.didPreHeat && minsUntilWake <= heatLeadMin && minsUntilWake >= -5) {
+        this.didPreHeat = true;
+        this.preHeatElapsedSec = this.simElapsedSec;
+        if (this.settings.acEnabled && this.settings.heatSource !== 'both_boost' && this.settings.heatSource !== 'ac_heat_only') {
+          this._roomAction('ac_off', { reason: 'Switching to pre-wake heat' });
+        }
+        this._roomAction('preheat_start', {
+          source: this.settings.heatSource,
+          leadTimeMin: heatLeadMin,
+          autoOffMin: heatLeadMin + heatOffAfterMin + 5,
+        });
+        if (this.phase !== PHASES.SUNRISE_WAKE) {
+          const srcName =
+            this.settings.heatSource === 'both_boost'
+              ? 'Fireplace + Wall AC Heat Boost'
+              : this.settings.heatSource === 'ac_heat_only'
+                ? 'Wall AC Heat'
+                : 'Fireplace Heat';
+          this._setPhase(
+            PHASES.WAKE_PREHEAT,
+            `Pre-heating bedroom (${heatLeadMin} min early) via ${srcName} so your room is warm by wake-up.`
+          );
+        }
+      }
+
+      // Wall-clock downstairs pre-heat trigger
+      if (this.settings.downstairsHeatEnabled && !this.didDownstairsHeat && minsUntilWake <= dsLeadMin && minsUntilWake >= -5) {
+        this.didDownstairsHeat = true;
+        this._roomAction('downstairs_heat_on', { leadTimeMin: dsLeadMin });
+        this._logEvent(`Pre-heating downstairs (${dsLeadMin} min early) so it is warm when you grab coffee.`);
+      }
+
+      if (!this.didSunrise && minsUntilWake <= sunriseDur && minsUntilWake >= -15) {
         const remMin = Math.max(2, Math.round(minsUntilWake > 0 ? minsUntilWake : 2));
-        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 70);
+        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 85);
         this.didSunrise = true;
         this.asleepConfirmed = true;
         this.sunriseElapsedSec = this.simElapsedSec;
         this.cancelOnsetRampTimer();
         this._setPhase(
           PHASES.SUNRISE_WAKE,
-          `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${maxPct}% max daylight by wake time).`
+          `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% twilight purple-orange ramping smoothly to ${maxPct}% 5000K morning sun by wake time).`
         );
         if (this.calmRescueActive) {
           this.calmRescueActive = false;
@@ -215,7 +252,7 @@ export class OvernightSleepEngine {
             durationMin: remMin,
             startPct: this.settings.sunriseStartPct || 1,
             maxPct,
-            endWarmthK: this.settings.sunriseEndWarmthK || 6500,
+            endWarmthK: this.settings.sunriseEndWarmthK || 5000,
           });
         }
         if (this.settings.dawnChorusEnabled !== false) {
@@ -225,14 +262,31 @@ export class OvernightSleepEngine {
             startVolPct: 14,
             maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
           });
-          this._logEvent('Dawn wake audio started (+20% morning speaker boost): gentle rain and 108 BPM 500 Hz melodic anti-inertia swell.');
+          this._logEvent('Dawn wake audio started (+20% morning speaker boost): gentle rain and 108 BPM 500 Hz melodic wake swell.');
         }
       }
 
-      if (!this.didWakeChime && this.settings.wakeChimeEnabled && minsUntilWake <= 0 && minsUntilWake >= -5) {
+      if (!this.didWakeChime && this.settings.wakeChimeEnabled && minsUntilWake <= 0 && minsUntilWake >= -20) {
         this.didWakeChime = true;
         this._roomAction('wake_chime', { volumePct: this.settings.wakeChimeVolumePct });
-        this._logEvent('Morning wake time reached at full natural daylight: playing gentle 105 BPM wake melody.');
+        this._logEvent('Morning wake time reached at full natural daylight: playing gentle 108 BPM wake melody.');
+      }
+
+      // Wall-clock post-wake auto-shutoffs (guaranteed even if biometric stream paused)
+      if (this.didPreHeat && !this.didHeatAutoOff && this.settings.heatEnabled && minsUntilWake <= -heatOffAfterMin && minsUntilWake >= -180) {
+        this.didHeatAutoOff = true;
+        this._roomAction('preheat_off', { source: this.settings.heatSource });
+        this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
+      }
+      if (!this.didCatPadOff && this.settings.catPadEnabled && this.settings.catPadAutoOffAtWake && minsUntilWake <= -15 && minsUntilWake >= -180) {
+        this.didCatPadOff = true;
+        this._roomAction('cat_pad_off', { plugIp: this.settings.catPadPlugIp || '' });
+        this._logEvent("Morning auto shutoff: turned off your cat's heated pad.");
+      }
+      if (this.didDownstairsHeat && !this.didDownstairsHeatOff && this.settings.downstairsHeatEnabled && minsUntilWake <= -dsOffAfterMin && minsUntilWake >= -180) {
+        this.didDownstairsHeatOff = true;
+        this._roomAction('downstairs_heat_off', {});
+        this._logEvent('Morning auto shutoff: turned off downstairs heat.');
       }
     }, 15000);
   }
@@ -490,49 +544,48 @@ export class OvernightSleepEngine {
     }
     this._startWakeClockWatcher();
 
-    // 1. Evening Light Wind-Down calibrated to hit barely-visible 1% zero-blue ~630nm red BY 10:30 PM (bedtime)
+    // 1. Evening Light Wind-Down: ALWAYS goes immediately to barely-visible 1% zero-blue dark sleep red when started at night!
     if (this.settings.lightEnabled) {
       this.didSunsetStart = true;
       let sunsetDur = this.settings.sunsetDurationMin || 120;
 
-      if (!this.simulatedMode && this.settings.sunsetFinishByBedtime !== false) {
+      if (!this.simulatedMode) {
         const now = new Date();
         const nowMin = now.getHours() * 60 + now.getMinutes();
         const bedMin = this._parseClockMinutes(this.settings.bedtime, '22:30');
         let minsUntilBed = bedMin - nowMin;
         if (minsUntilBed > 720) minsUntilBed -= 1440;
         if (minsUntilBed < -720) minsUntilBed += 1440;
+        const isLateNightClock = nowMin >= 21 * 60 + 45 || nowMin < 5 * 60;
 
-        if (minsUntilBed >= 2 && minsUntilBed <= 240) {
-          const fullDur = Math.max(sunsetDur, minsUntilBed);
-          const initProg = Math.min(0.96, Math.max(0, (fullDur - minsUntilBed) / Math.max(1, fullDur)));
-          sunsetDur = minsUntilBed;
-          this.activeSunsetDurationMin = sunsetDur;
-          this._roomAction('sunset_start', {
-            durationMin: fullDur,
-            startWarmthK: this.settings.sunsetStartWarmthK || 1800,
-            endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
-            startBriPct: this.settings.sunsetStartBriPct || 45,
-            initialProgress: initProg,
-          });
-          this._logEvent(
-            `Dimming bedside light slowly over ${sunsetDur} min so it reaches barely-visible 1% zero-blue sleep red right at ${this._formatClock(bedMin)}.`
-          );
-        } else if (minsUntilBed < 2 && minsUntilBed >= -600) {
+        if (isLateNightClock || (minsUntilBed <= 30 && minsUntilBed >= -600)) {
           this.activeSunsetDurationMin = 1;
           this.didSunsetHoldLog = true;
           this._roomAction('light_barely_visible_red', { pct: 1 });
           this._logEvent(
-            'Past 10:30 PM bedtime: setting bedside light directly to barely-visible 1% zero-blue sleep red until your armband shows you asleep.'
+            'Bedtime mode: set bedside light directly to barely-visible 1% zero-blue dark sleep red until your armband confirms you are asleep.'
+          );
+        } else if (minsUntilBed > 30 && minsUntilBed <= 240) {
+          const gentleDur = Math.max(10, minsUntilBed);
+          const gentleStartBri = Math.min(18, Math.max(4, Number(this.settings.sunsetStartBriPct || 18)));
+          this.activeSunsetDurationMin = gentleDur;
+          this._roomAction('sunset_start', {
+            durationMin: gentleDur,
+            startWarmthK: Math.min(1800, this.settings.sunsetStartWarmthK || 1600),
+            endZeroBlueRed: true,
+            startBriPct: gentleStartBri,
+            initialProgress: 0,
+          });
+          this._logEvent(
+            `Gentle evening wind-down: dimming warm low red light (${gentleStartBri}% down to 1% dark sleep red by ${this._formatClock(bedMin)}).`
           );
         } else {
-          this.activeSunsetDurationMin = sunsetDur;
-          this._roomAction('sunset_start', {
-            durationMin: sunsetDur,
-            startWarmthK: this.settings.sunsetStartWarmthK || 1800,
-            endZeroBlueRed: this.settings.sunsetEndZeroBlueRed !== false,
-            startBriPct: this.settings.sunsetStartBriPct || 45,
-          });
+          this.activeSunsetDurationMin = 1;
+          this.didSunsetHoldLog = true;
+          this._roomAction('light_barely_visible_red', { pct: 1 });
+          this._logEvent(
+            'Bedtime mode: set bedside light directly to barely-visible 1% zero-blue dark sleep red until your armband confirms you are asleep.'
+          );
         }
       } else {
         this.activeSunsetDurationMin = sunsetDur;
@@ -878,6 +931,7 @@ export class OvernightSleepEngine {
       this._roomAction('preheat_start', {
         source: this.settings.heatSource,
         leadTimeMin: this.settings.heatLeadTimeMin,
+        autoOffMin: (this.settings.heatLeadTimeMin || 10) + (this.settings.heatAutoOffAfterWakeMin || 10) + 5,
       });
       if (this.phase !== PHASES.SUNRISE_WAKE) {
         const srcName =
@@ -915,15 +969,17 @@ export class OvernightSleepEngine {
       );
     }
 
-    // 5. Ultra-Slow Natural Dawn Sunrise (starts `sunriseDurationMin` BEFORE wakeUpMin so it reaches 100% full blast AT wake-up time)
+    // 5. Ultra-Slow Natural Dawn Sunrise (starts `sunriseDurationMin` BEFORE wakeUpMin so it reaches full morning sun AT wake-up time)
     const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 45));
     const sunriseStartMin = Math.max(5, wakeUpMin - sunriseDur);
     if (!this.didSunrise && elapsedMin >= sunriseStartMin) {
+      const maxPct = Math.min(100, this.settings.sunriseMaxPct || 85);
       this.didSunrise = true;
       this.sunriseElapsedSec = this.simElapsedSec;
+      this.cancelOnsetRampTimer();
       this._setPhase(
         PHASES.SUNRISE_WAKE,
-        `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% deep red ramping smoothly to ${Math.min(100, this.settings.sunriseMaxPct || 70)}% max daylight by wake time).`
+        `Starting ultra-slow ${sunriseDur}-min natural dawn sunrise (1% twilight purple-orange ramping smoothly to ${maxPct}% 5000K morning sun by wake time).`
       );
       if (this.calmRescueActive) {
         this.calmRescueActive = false;
@@ -934,17 +990,18 @@ export class OvernightSleepEngine {
         this._roomAction('sunrise_start', {
           durationMin: sunriseDur,
           startPct: this.settings.sunriseStartPct || 1,
-          maxPct: Math.min(100, this.settings.sunriseMaxPct || 70),
-          endWarmthK: this.settings.sunriseEndWarmthK || 6500,
+          maxPct,
+          endWarmthK: this.settings.sunriseEndWarmthK || 5000,
         });
       }
       if (this.settings.dawnChorusEnabled !== false) {
+        this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20 });
         this._roomAction('dawn_chorus_start', {
           durationMin: sunriseDur,
-          startVolPct: 6,
-          maxVolPct: this.settings.dawnChorusMaxVolPct ?? 48,
+          startVolPct: 14,
+          maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
         });
-        this._logEvent('Dawn chorus started: gentle morning rain and songbirds swelling softly toward your wake time.');
+        this._logEvent('Dawn wake audio started (+20% morning speaker boost): gentle rain and 108 BPM 500 Hz melodic wake swell.');
       }
     }
 
@@ -1006,6 +1063,7 @@ export class OvernightSleepEngine {
       const moveNeed = this.simulatedMode ? 10 : 18;
 
       if (this.morningBandRemovedSec >= bandOffNeed) {
+        this._roomAction('revert_sleep_volume', { reason: 'Armband removed in the morning' });
         this._triggerMorningTvRestore('Armband removed in the morning');
         if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnBandOff) {
           this._scheduleMorningPandora('Armband removed in the morning');
@@ -1013,6 +1071,7 @@ export class OvernightSleepEngine {
       }
 
       if (this.morningMovingSec >= moveNeed) {
+        this._roomAction('revert_sleep_volume', { reason: 'Up and moving in the morning' });
         this._triggerMorningTvRestore('Up and moving in the morning');
         if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnMoving) {
           this._scheduleMorningPandora('Up and moving in the morning');
