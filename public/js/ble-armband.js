@@ -26,6 +26,7 @@ export class BleArmbandManager {
     this.rrBuffer = [];
     this.hrBuffer = [];
     this.lastHr = null;
+    this._smoothMove = 2;
     this._lastEstimatedBr = null;
     this._pulsePhase = 0;
   }
@@ -133,7 +134,10 @@ export class BleArmbandManager {
 
     let movement = 2;
     if (this.lastHr !== null) {
-      movement = Math.min(100, Math.abs(hr - this.lastHr) * 5.0);
+      // Deadband 2.4 BPM so normal Respiratory Sinus Arrhythmia (inhale/exhale HR swing) never looks like body movement
+      const rawStep = Math.max(0, Math.abs(hr - this.lastHr) - 2.4) * 3.8;
+      this._smoothMove = (this._smoothMove ?? 2) * 0.65 + rawStep * 0.35;
+      movement = Math.min(100, Math.max(1, Math.round(this._smoothMove)));
     }
     this.lastHr = hr;
 
@@ -146,6 +150,7 @@ export class BleArmbandManager {
       hr,
       rmssd,
       br: rsa.br,
+      brMeasured: !!rsa.measured,
       phase: rsa.phase,
       hasWaveform: rsa.hasWave,
       wave: rsa.wave,
@@ -207,12 +212,12 @@ export class BleArmbandManager {
       const last = smooth[smooth.length - 1];
       const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
       const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
-      return { br, phase, hasWave: br !== null, wave: normWave };
+      return { br, measured: br !== null, phase, hasWave: br !== null, wave: normWave };
     }
 
     // HW706 / 1-Hz HR fallback when raw RR intervals are absent
     if (!present || !hr || hr <= 28) {
-      return { br: null, phase: null, hasWave: false, wave: 0 };
+      return { br: null, measured: false, phase: null, hasWave: false, wave: 0 };
     }
 
     const smooth = [];
@@ -249,9 +254,11 @@ export class BleArmbandManager {
         }
       }
     }
+    let measured = br !== null;
     if (br === null) {
       if (this._lastEstimatedBr !== null) {
         br = this._lastEstimatedBr;
+        measured = true;
       } else if (this.hrBuffer.length >= 2) {
         br = Number(Math.max(8.5, Math.min(20.0, hr / 4.8)).toFixed(1));
       }
@@ -262,7 +269,7 @@ export class BleArmbandManager {
     const lastSmoothHr = smooth.length ? smooth[smooth.length - 1].v : hr;
     const dev = Math.max(-0.55, Math.min(0.55, (lastSmoothHr - meanHr) / 3.0));
     const wave = Math.max(-0.92, Math.min(0.92, Math.sin(this._pulsePhase) * 0.55 + dev));
-    return { br, phase: this._pulsePhase, hasWave: false, wave };
+    return { br, measured, phase: this._pulsePhase, hasWave: false, wave };
   }
 
   _emit(status, message) {
