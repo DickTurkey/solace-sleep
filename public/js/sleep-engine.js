@@ -202,18 +202,21 @@ export class OvernightSleepEngine {
   }
 
   _enterWinddownStage(pos, fromArmed = false) {
-    const chosenStartVol = Math.max(4, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
+    const scheduledVol = Math.max(4, Math.min(100, Number(pos.initialVolPct ?? this.settings.onsetVolumePct ?? 24)));
+    this.currentOnsetVolPct = scheduledVol;
     this.didSunsetStart = true;
     this.activeSunsetDurationMin = Math.max(2, Math.round(pos.minsUntilBed || pos.sunsetDur || 120));
     const pctDone = Math.round((pos.progress || 0) * 100);
     const msg = fromArmed
-      ? `Scheduled evening wind-down time reached (${this._formatClock(pos.winddownStartMin)}): starting warm sunset fade to 1% dark red by ${this._formatClock(pos.bedMin)} and calm sleep audio.`
-      : `Picked up schedule at ${this._formatClock(Math.round(pos.nowMin))} (${pctDone}% through wind-down, ${pos.minsUntilBed} min to ${this._formatClock(pos.bedMin)} bedtime): matching sunset light and starting sleep audio.`;
+      ? `Scheduled evening wind-down reached (${this._formatClock(pos.winddownStartMin)}): starting ${pos.sunsetDur}-min sunset fade to 1% dark red by ${this._formatClock(pos.bedMin)} and slow relaxation audio swell (${scheduledVol}% rising gently to ${pos.bedtimeVol}%).`
+      : `Picked up schedule at ${this._formatClock(Math.round(pos.nowMin))} (${pctDone}% through wind-down, ${pos.minsUntilBed} min to ${this._formatClock(pos.bedMin)} bedtime): matching sunset dimness and relaxation audio at ${scheduledVol}% (swelling gently to ${pos.bedtimeVol}% by bedtime).`;
     this._setPhase(PHASES.FALLING_ASLEEP, msg);
 
     if (!this.didWinddownAudioStart && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
       this.didWinddownAudioStart = true;
-      this._roomAction('winddown_audio_start', { volumePct: chosenStartVol });
+      this._roomAction('winddown_audio_start', { volumePct: scheduledVol });
+    } else if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+      this._roomAction('onset_volume_set', { volumePct: scheduledVol, auto: true });
     }
     if (this.settings.lightEnabled) {
       this._roomAction('sunset_start', {
@@ -227,7 +230,11 @@ export class OvernightSleepEngine {
   }
 
   _enterPostBedtimeStage(pos, fromEarlierStage = false) {
-    const chosenStartVol = Math.max(4, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
+    const bedtimeVol = Math.max(4, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
+    this.onsetStartCeilingPct = bedtimeVol;
+    if (!this.onsetRampManualOverride) {
+      this.currentOnsetVolPct = bedtimeVol;
+    }
     this.didSunsetStart = true;
     this.didSunsetHoldLog = true;
     this.didBedtimeLock = true;
@@ -235,18 +242,18 @@ export class OvernightSleepEngine {
     if (!this.bedtimeReachedAtMs) this.bedtimeReachedAtMs = Date.now();
 
     const msg = fromEarlierStage
-      ? `${this._formatClock(pos.bedMin)} bedtime reached: holding bedside light at barely-visible 1% dark sleep red, silencing room alerts, and gently softening audio as you drift off.`
-      : `Picked up schedule past bedtime (${this._formatClock(Math.round(pos.nowMin))}): setting bedside light straight to 1% dark sleep red and starting sleep audio (${chosenStartVol}% gently softening as you fall asleep).`;
+      ? `${this._formatClock(pos.bedMin)} bedtime reached: holding bedside light at barely-visible 1% dark sleep red, silencing room alerts, and gently softening audio down from ${bedtimeVol}% as you drift off.`
+      : `Picked up schedule past bedtime (${this._formatClock(Math.round(pos.nowMin))}): setting bedside light straight to 1% dark sleep red and starting sleep audio (${bedtimeVol}% gently softening as you fall asleep).`;
     if (!this.asleepConfirmed) {
       this._setPhase(PHASES.FALLING_ASLEEP, msg);
     }
 
     if (!this.didWinddownAudioStart && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
       this.didWinddownAudioStart = true;
-      this._roomAction('winddown_audio_start', { volumePct: chosenStartVol });
+      this._roomAction('winddown_audio_start', { volumePct: this.currentOnsetVolPct ?? bedtimeVol });
     }
     if (!this.simulatedMode && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && !this.asleepConfirmed) {
-      this._roomAction('onset_volume_set', { volumePct: this.currentOnsetVolPct ?? chosenStartVol, auto: true });
+      this._roomAction('onset_volume_set', { volumePct: this.currentOnsetVolPct ?? bedtimeVol, auto: true });
       this._startOnsetVolumeRamp();
     }
     if (this.settings.lightEnabled && !this.asleepConfirmed) {
@@ -290,9 +297,23 @@ export class OvernightSleepEngine {
       if (minsUntilWake > 720) minsUntilWake -= 1440;
       if (minsUntilWake < -720) minsUntilWake += 1440;
 
-      // 0. If user armed early at 5:30 PM, fire evening wind-down and 10:30 PM bedtime lock automatically on schedule!
+      // 0. If user armed early at 5:30 PM, fire evening wind-down and bedtime lock automatically on schedule!
       if (!this.didSunsetStart && pos.stage === 'winddown' && !this.didSunrise) {
         this._enterWinddownStage(pos, true);
+      } else if (
+        this.didSunsetStart &&
+        !this.didBedtimeLock &&
+        pos.stage === 'winddown' &&
+        !this.onsetRampManualOverride &&
+        this.settings.onsetSoundMode &&
+        this.settings.onsetSoundMode !== 'off'
+      ) {
+        // Smooth 2-hour relaxation audio volume swell upward toward bedtime sleep volume while light dims down
+        const targetSwellVol = pos.initialVolPct;
+        if (typeof targetSwellVol === 'number' && targetSwellVol !== this.currentOnsetVolPct) {
+          this.currentOnsetVolPct = targetSwellVol;
+          this._roomAction('onset_volume_set', { volumePct: targetSwellVol, auto: true });
+        }
       }
       if (!this.didBedtimeLock && pos.stage === 'post_bedtime' && !this.didSunrise) {
         this._enterPostBedtimeStage(pos, true);
@@ -398,6 +419,7 @@ export class OvernightSleepEngine {
   setManualOnsetVolumeOverride(newPct = null) {
     if (typeof newPct === 'number' && !Number.isNaN(newPct)) {
       const clamped = Math.max(4, Math.min(100, Math.round(newPct)));
+      this.onsetRampManualOverride = true;
       this.onsetStartCeilingPct = clamped;
       this.currentOnsetVolPct = clamped;
     }
@@ -417,43 +439,85 @@ export class OvernightSleepEngine {
     }
   }
 
+  getActiveWakeDayKey(settings = this.settings, nowDate = new Date()) {
+    const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+    const d = nowDate.getDay(); // 0=Sun .. 6=Sat
+    const hr = nowDate.getHours();
+    const nowMin = hr * 60 + nowDate.getMinutes();
+    const todayKey = keyOrder[d];
+    const ws = settings?.weeklySchedule;
+    let todayWakeMin = 380;
+    if (ws && ws[todayKey]?.wakeTime) {
+      todayWakeMin = this._parseClockMinutes(ws[todayKey].wakeTime, d === 0 || d === 6 ? '10:30' : '06:20');
+    } else {
+      const isWknd = (d === 0 || d === 6) && settings?.weekendSleepInEnabled !== false;
+      todayWakeMin = this._parseClockMinutes(isWknd ? (settings?.weekendWakeStart || '10:30') : (settings?.wakeWindowStart || '06:20'), '06:20');
+    }
+    // Before noon (and up to 45 min after this morning's wake time), we are still in last night -> this morning's sleep cycle.
+    // Once 45+ min past this morning's wake (or >= 12:00 PM), we automatically show & arm TONIGHT -> tomorrow morning!
+    const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 45;
+    const wakeIdx = useUpcomingNight ? (d + 1) % 7 : d;
+    return keyOrder[wakeIdx];
+  }
+
   getUpcomingWakeDayIndex(nowDate = new Date()) {
-    const d = nowDate.getDay(); // 0=Sun .. 5=Fri, 6=Sat
-    return nowDate.getHours() >= 12 ? (d + 1) % 7 : d;
+    const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+    const k = this.getActiveWakeDayKey(this.settings, nowDate);
+    return Math.max(0, keyOrder.indexOf(k));
   }
 
   isUpcomingWakeWeekend(settings = this.settings, nowDate = new Date()) {
-    if (!settings || settings.weekendSleepInEnabled === false) return false;
-    const wakeDay = this.getUpcomingWakeDayIndex(nowDate);
-    return wakeDay === 0 || wakeDay === 6; // Saturday (6) or Sunday (0) morning
+    const k = this.getActiveWakeDayKey(settings, nowDate);
+    return k === 'sat' || k === 'sun';
+  }
+
+  getDayScheduleForKey(dayKey, settings = this.settings) {
+    const s = settings || {};
+    const isWknd = dayKey === 'sat' || dayKey === 'sun';
+    const fallbackBed = s.bedtime || '22:30';
+    const fallbackWake = isWknd && s.weekendSleepInEnabled !== false
+      ? (s.weekendWakeStart || '10:30')
+      : (s.wakeWindowStart || '06:20');
+    const row = s.weeklySchedule && s.weeklySchedule[dayKey];
+    const bedStr = row?.bedtime || fallbackBed;
+    const wakeStr = row?.wakeTime || fallbackWake;
+    return {
+      dayKey,
+      bedtime: bedStr,
+      wakeTime: wakeStr,
+      bedMin: this._parseClockMinutes(bedStr, '22:30'),
+      wakeMin: this._parseClockMinutes(wakeStr, '06:20'),
+    };
+  }
+
+  getEffectiveBedtimeMinutes(settings = this.settings, nowDate = new Date()) {
+    const k = this.getActiveWakeDayKey(settings, nowDate);
+    return this.getDayScheduleForKey(k, settings).bedMin;
   }
 
   getWeekendShiftMinutes(settings = this.settings, nowDate = new Date()) {
-    if (!this.isUpcomingWakeWeekend(settings, nowDate)) return 0;
-    if (settings?.weekendWakeStart && /^\d{1,2}:\d{2}$/.test(String(settings.weekendWakeStart).trim())) {
-      const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
-      const wkndWake = this._parseClockMinutes(settings.weekendWakeStart, '10:30');
-      return ((wkndWake - baseWake) % 1440 + 1440) % 1440;
-    }
-    const hrs = Math.min(6, Math.max(0.5, Number(settings?.weekendExtraHours ?? 4.1667)));
-    return Math.round(hrs * 60);
+    const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
+    const effWake = this.getEffectiveWakeMinutes(settings, nowDate);
+    return ((effWake - baseWake) % 1440 + 1440) % 1440;
   }
 
   getEffectiveWakeMinutes(settings = this.settings, nowDate = new Date()) {
-    const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
-    return (baseWake + this.getWeekendShiftMinutes(settings, nowDate)) % 1440;
+    const k = this.getActiveWakeDayKey(settings, nowDate);
+    return this.getDayScheduleForKey(k, settings).wakeMin;
   }
 
   computeSchedulePosition(settings = this.settings, nowDate = new Date()) {
     const s = settings || {};
+    const activeDayKey = this.getActiveWakeDayKey(s, nowDate);
+    const daySched = this.getDayScheduleForKey(activeDayKey, s);
     const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes() + nowDate.getSeconds() / 60;
-    const bedMin = this._parseClockMinutes(s.bedtime, '22:30');
+    const bedMin = daySched.bedMin;
     const sunsetDur = Math.max(15, Number(s.sunsetDurationMin) || 120);
     const winddownStartMin = (bedMin - sunsetDur + 1440) % 1440;
-    const wakeMin = this.getEffectiveWakeMinutes(s, nowDate);
+    const wakeMin = daySched.wakeMin;
     const sunriseDur = Math.max(10, Number(s.sunriseDurationMin) || 20);
-    const startVol = Math.max(5, Math.min(75, Number(s.onsetVolumePct ?? 24)));
-    const peakVol = Math.max(startVol, Math.min(100, Number(s.onsetPeakVolumePct ?? 75)));
+    const bedtimeVol = Math.max(5, Math.min(100, Number(s.onsetVolumePct ?? 24)));
+    const winddownFloorVol = Math.max(4, Math.min(bedtimeVol, Math.round(bedtimeVol * 0.42)));
 
     const minsUntilWakeForward = ((wakeMin - nowMin) % 1440 + 1440) % 1440;
     const minsSinceBedtime = ((nowMin - bedMin) % 1440 + 1440) % 1440;
@@ -464,6 +528,7 @@ export class OvernightSleepEngine {
       const sunriseProgress = Math.min(0.98, Math.max(0, (sunriseDur - minsUntilWakeForward) / sunriseDur));
       return {
         stage: 'sunrise',
+        activeDayKey,
         nowMin,
         bedMin,
         winddownStartMin,
@@ -473,8 +538,9 @@ export class OvernightSleepEngine {
         progress: 1,
         minsUntilBed: 0,
         sunsetDur,
-        startVol,
-        peakVol,
+        startVol: winddownFloorVol,
+        bedtimeVol,
+        peakVol: bedtimeVol,
         initialVolPct: 0,
       };
     }
@@ -482,6 +548,7 @@ export class OvernightSleepEngine {
     if (minsSinceBedtime < nightSpanMin) {
       return {
         stage: 'post_bedtime',
+        activeDayKey,
         nowMin,
         bedMin,
         winddownStartMin,
@@ -490,16 +557,19 @@ export class OvernightSleepEngine {
         progress: 1,
         minsUntilBed: 0,
         sunsetDur,
-        startVol,
-        peakVol,
-        initialVolPct: startVol,
+        startVol: winddownFloorVol,
+        bedtimeVol,
+        peakVol: bedtimeVol,
+        initialVolPct: bedtimeVol,
       };
     }
 
     if (minsUntilBedForward > 0 && minsUntilBedForward <= sunsetDur) {
       const progress = Math.min(0.98, Math.max(0, (sunsetDur - minsUntilBedForward) / sunsetDur));
+      const swellVol = Math.round(winddownFloorVol + progress * (bedtimeVol - winddownFloorVol));
       return {
         stage: 'winddown',
+        activeDayKey,
         nowMin,
         bedMin,
         winddownStartMin,
@@ -507,14 +577,16 @@ export class OvernightSleepEngine {
         progress,
         minsUntilBed: Math.round(minsUntilBedForward),
         sunsetDur,
-        startVol,
-        peakVol,
-        initialVolPct: startVol,
+        startVol: winddownFloorVol,
+        bedtimeVol,
+        peakVol: bedtimeVol,
+        initialVolPct: swellVol,
       };
     }
 
     return {
       stage: 'pre_winddown',
+      activeDayKey,
       nowMin,
       bedMin,
       winddownStartMin,
@@ -523,9 +595,10 @@ export class OvernightSleepEngine {
       progress: 0,
       minsUntilBed: Math.round(minsUntilBedForward),
       sunsetDur,
-      startVol,
-      peakVol,
-      initialVolPct: startVol,
+      startVol: winddownFloorVol,
+      bedtimeVol,
+      peakVol: bedtimeVol,
+      initialVolPct: winddownFloorVol,
     };
   }
 
