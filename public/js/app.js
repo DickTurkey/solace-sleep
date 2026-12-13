@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261212j';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212j';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212j';
-import { BleArmbandManager } from './ble-armband.js?v=20261212j';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212j';
-import { OvernightSimulator } from './simulator.js?v=20261212j';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212j';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261212k';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212k';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212k';
+import { BleArmbandManager } from './ble-armband.js?v=20261212k';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212k';
+import { OvernightSimulator } from './simulator.js?v=20261212k';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212k';
 
-const LATEST_HUB_BUILD = 2026121207;
+const LATEST_HUB_BUILD = 2026121208;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
@@ -152,12 +152,16 @@ class SolaceApp {
     await this._refreshSessions();
     await this._refreshIrCodes();
 
-    // Poll Bedroom Hub (1.5s direct on Bedside PC; 8s remote Cloud Sync, paused when tab is hidden in background)
+    // Poll Bedroom Hub (1.5s direct on Bedside PC; stays fast at 1.5s-2.5s whenever a sleep session is running, even with screen pitch-black off!)
     const scheduleNextPoll = async () => {
       if (!document.hidden || this.sleepEngine.running || this.api.localHubReachable) {
         await this._pollHubStatus();
       }
-      const delayMs = this.api.localHubReachable ? 1500 : (document.hidden ? 30000 : 8000);
+      const delayMs = this.api.localHubReachable
+        ? 1500
+        : this.sleepEngine.running
+          ? 2500
+          : (document.hidden ? 30000 : 8000);
       this.hubPollTimer = setTimeout(scheduleNextPoll, delayMs);
     };
     document.addEventListener('visibilitychange', () => {
@@ -664,11 +668,15 @@ class SolaceApp {
 
     $('eventFeed').innerHTML = '';
     this.waveChart.clear();
+    this._tvPoweredOffTonight = false;
+    clearTimeout(this._tvOffVerifyTimer1);
+    clearTimeout(this._tvOffVerifyTimer2);
     this.sleepEngine.start(this.settings, {
       simulated,
       skipAcLedTap: !!opts.skipAcLedTap,
       targetNightHours: simulated ? 7.75 : undefined,
     });
+    this._renderHardwareCheckCards();
 
     $('btnStartNight').style.display = 'none';
     $('btnRunPreview').style.display = 'none';
@@ -778,7 +786,10 @@ class SolaceApp {
     if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Calm Me Down Now';
     if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Test Calm Rescue';
     this._releaseWakeLock();
+    clearTimeout(this._tvOffVerifyTimer1);
+    clearTimeout(this._tvOffVerifyTimer2);
     const record = this.sleepEngine.stop(true);
+    this._renderHardwareCheckCards();
 
     $('btnStartNight').style.display = 'inline-flex';
     $('btnRunPreview').style.display = 'inline-flex';
@@ -1000,6 +1011,28 @@ class SolaceApp {
 
     // Send real bedroom command to Local Hub (or Cloud Relay)
     const res = await this.api.sendHubCommand(action, payload, this.settings.localHubUrl);
+    if (action === 'tv_power_off') {
+      this._tvPoweredOffTonight = true;
+      if ($('hwSubRoku')) {
+        $('hwSubRoku').textContent = 'Auto-Off on Armband Sleep: Turned Off';
+      }
+      // Silent 6-sec & 14-sec discrete Wi-Fi PowerOff verification (checks /query/device-info first; 100% safe no-op if already off, guarantees off if Roku screensaver ate press 1!)
+      const safeTvPayload = { ip: payload.ip || this.settings.rokuTvIp || '', usedNightMode: false };
+      clearTimeout(this._tvOffVerifyTimer1);
+      clearTimeout(this._tvOffVerifyTimer2);
+      this._tvOffVerifyTimer1 = setTimeout(() => {
+        if (this.sleepEngine.running && !this.sleepEngine.didSunrise) {
+          this.api.sendHubCommand('tv_power_off', safeTvPayload, this.settings.localHubUrl).catch(() => {});
+        }
+      }, 6000);
+      if (!res.ok && !res.alreadyOff) {
+        this._tvOffVerifyTimer2 = setTimeout(() => {
+          if (this.sleepEngine.running && !this.sleepEngine.didSunrise) {
+            this.api.sendHubCommand('tv_power_off', safeTvPayload, this.settings.localHubUrl).catch(() => {});
+          }
+        }, 14000);
+      }
+    }
     if (action === 'tv_night_mode_on' && res.skipped) {
       this.sleepEngine.markTvNightModeSkipped();
     }
@@ -1106,6 +1139,15 @@ class SolaceApp {
     $('valDeep').textContent = m.deepMinutes;
     $('valSteadiness').textContent = Math.round(m.steadiness ?? 88);
     $('badgeBurstCounter').textContent = `${m.burstCount} bursts`;
+    if ($('hwSubRoku') && this.settings.rokuTvEnabled !== false && this.settings.rokuTvAutoOffOnSleep !== false) {
+      if (this._tvPoweredOffTonight || this.sleepEngine.didTvSleepOff || m.biometricSleepVerified) {
+        $('hwSubRoku').textContent = 'Verified Asleep -> Roku TV Off';
+      } else if (typeof m.sleepConfidencePct === 'number' && m.sleepConfidencePct >= 15) {
+        $('hwSubRoku').textContent = `Verifying N2 Sleep (${m.sleepConfidencePct}%) -> TV Off`;
+      } else {
+        $('hwSubRoku').textContent = 'Auto-Off on Armband Sleep: Armed';
+      }
+    }
 
     const hrs = Math.floor(m.elapsedSec / 3600);
     const mins = Math.floor((m.elapsedSec % 3600) / 60);
@@ -2204,7 +2246,9 @@ class SolaceApp {
         $('btnConnectArmbandHero').textContent = 'Armband Live (Hub)';
 
         let derivedBr = typeof st.br === 'number' ? st.br : null;
-        let movement = Number(st.movement || 0);
+        let brMeasured = derivedBr !== null;
+        const rawHubMove = Number(st.movement || 0);
+        let movement = Math.min(100, Math.round(rawHubMove * 0.35));
         let wave = 0;
 
         if (present && hrVal !== null) {
@@ -2213,7 +2257,9 @@ class SolaceApp {
             this._hubHrBuffer.shift();
           }
           if (this._hubLastHr !== null) {
-            movement = Math.max(movement, Math.min(100, Math.abs(hrVal - this._hubLastHr) * 5.0));
+            const rawStep = Math.max(0, Math.abs(hrVal - this._hubLastHr) - 2.4) * 3.8;
+            this._hubSmoothMove = (this._hubSmoothMove ?? 2) * 0.65 + rawStep * 0.35;
+            movement = Math.max(1, Math.min(100, Math.round(this._hubSmoothMove)));
           }
           this._hubLastHr = hrVal;
 
@@ -2241,14 +2287,19 @@ class SolaceApp {
                   if (est >= 7 && est <= 22) {
                     derivedBr = Number(est.toFixed(1));
                     this._hubLastBr = derivedBr;
+                    brMeasured = true;
                   }
                 }
               }
             }
             if (derivedBr === null) {
-              derivedBr = this._hubLastBr !== null
-                ? this._hubLastBr
-                : Number(Math.max(8.5, Math.min(20.0, hrVal / 4.8)).toFixed(1));
+              if (this._hubLastBr !== null) {
+                derivedBr = this._hubLastBr;
+                brMeasured = true;
+              } else {
+                derivedBr = Number(Math.max(8.5, Math.min(20.0, hrVal / 4.8)).toFixed(1));
+                brMeasured = false;
+              }
             }
           }
           const cycleSec = Math.max(3.2, 60 / (derivedBr || 13));
@@ -2258,7 +2309,9 @@ class SolaceApp {
         } else {
           this._hubHrBuffer = [];
           this._hubLastHr = null;
+          this._hubSmoothMove = 2;
           derivedBr = null;
+          brMeasured = false;
           wave = 0;
         }
 
@@ -2267,6 +2320,7 @@ class SolaceApp {
           hr: hrVal,
           rmssd: st.rmssd ?? null,
           br: derivedBr,
+          brMeasured,
           movement,
           present,
           hasWaveform: false,
@@ -2343,6 +2397,18 @@ class SolaceApp {
         ? 'TV on Wi-Fi standby'
         : 'Waiting for PC Hub';
     setTile('hwTileRoku', 'hwStateRoku', rokuReady, rokuLabel);
+    if ($('hwSubRoku')) {
+      const autoOffOn = this.settings.rokuTvEnabled !== false && this.settings.rokuTvAutoOffOnSleep !== false;
+      if (!autoOffOn) {
+        $('hwSubRoku').textContent = 'Auto-Off on Sleep: Disabled';
+      } else if (this.sleepEngine?.running && (this._tvPoweredOffTonight || this.sleepEngine.didTvSleepOff)) {
+        $('hwSubRoku').textContent = 'Auto-Off on Armband Sleep: Turned Off';
+      } else if (this.sleepEngine?.running) {
+        $('hwSubRoku').textContent = 'Auto-Off on Armband Sleep: Armed';
+      } else {
+        $('hwSubRoku').textContent = 'Auto-Off on Armband Sleep: Ready';
+      }
+    }
 
     const armbandReady = !!(this.ble?.connected || st.armbandConnected || this.hubArmbandLive);
     const armbandLabel = armbandReady
