@@ -4,6 +4,26 @@
  * Strictly enforces ZERO heart-rate storage across browser localStorage and Cloud Sync.
  */
 
+export const WEEKLY_DAY_META = [
+  { key: 'mon', wakeDayIdx: 1, nightShort: 'Sun Night', wakeShort: 'Mon Wake', label: 'Sun Night -> Mon', isWeekend: false },
+  { key: 'tue', wakeDayIdx: 2, nightShort: 'Mon Night', wakeShort: 'Tue Wake', label: 'Mon Night -> Tue', isWeekend: false },
+  { key: 'wed', wakeDayIdx: 3, nightShort: 'Tue Night', wakeShort: 'Wed Wake', label: 'Tue Night -> Wed', isWeekend: false },
+  { key: 'thu', wakeDayIdx: 4, nightShort: 'Wed Night', wakeShort: 'Thu Wake', label: 'Wed Night -> Thu', isWeekend: false },
+  { key: 'fri', wakeDayIdx: 5, nightShort: 'Thu Night', wakeShort: 'Fri Wake', label: 'Thu Night -> Fri', isWeekend: false },
+  { key: 'sat', wakeDayIdx: 6, nightShort: 'Fri Night', wakeShort: 'Sat Wake', label: 'Fri Night -> Sat', isWeekend: true },
+  { key: 'sun', wakeDayIdx: 0, nightShort: 'Sat Night', wakeShort: 'Sun Wake', label: 'Sat Night -> Sun', isWeekend: true },
+];
+
+export const DEFAULT_WEEKLY_SCHEDULE = {
+  mon: { bedtime: '22:30', wakeTime: '06:20' },
+  tue: { bedtime: '22:30', wakeTime: '06:20' },
+  wed: { bedtime: '22:30', wakeTime: '06:20' },
+  thu: { bedtime: '22:30', wakeTime: '06:20' },
+  fri: { bedtime: '22:30', wakeTime: '06:20' },
+  sat: { bedtime: '22:30', wakeTime: '10:30' },
+  sun: { bedtime: '22:30', wakeTime: '10:30' },
+};
+
 export const DEFAULT_SETTINGS = {
   bedtime: '22:30',
   wakeWindowStart: '06:20',
@@ -11,6 +31,7 @@ export const DEFAULT_SETTINGS = {
   weekendSleepInEnabled: true,
   weekendWakeStart: '10:30',
   weekendExtraHours: 4.1667,
+  weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
   smartLightSleepWake: true,
   autoDailySunAndHeat: false,
 
@@ -244,6 +265,24 @@ export function mergeWithDefaults(raw = {}) {
     sched[k] = { ...def, ...((raw && raw.deviceSchedules && raw.deviceSchedules[k]) || {}) };
   }
   merged.deviceSchedules = sched;
+
+  const baseBed = /^\d{1,2}:\d{2}$/.test(String(merged.bedtime || '')) ? merged.bedtime : '22:30';
+  const baseWeekdayWake = /^\d{1,2}:\d{2}$/.test(String(merged.wakeWindowStart || '')) ? merged.wakeWindowStart : '06:20';
+  const baseWeekendWake =
+    merged.weekendSleepInEnabled !== false && /^\d{1,2}:\d{2}$/.test(String(merged.weekendWakeStart || ''))
+      ? merged.weekendWakeStart
+      : baseWeekdayWake;
+  const rawWeekly = (raw && raw.weeklySchedule && typeof raw.weeklySchedule === 'object') ? raw.weeklySchedule : null;
+  const weekly = {};
+  for (const dm of WEEKLY_DAY_META) {
+    const fallbackWake = dm.isWeekend ? baseWeekendWake : baseWeekdayWake;
+    const item = (rawWeekly && rawWeekly[dm.key]) || {};
+    weekly[dm.key] = {
+      bedtime: /^\d{1,2}:\d{2}$/.test(String(item.bedtime || '')) ? String(item.bedtime) : baseBed,
+      wakeTime: /^\d{1,2}:\d{2}$/.test(String(item.wakeTime || '')) ? String(item.wakeTime) : fallbackWake,
+    };
+  }
+  merged.weeklySchedule = weekly;
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
     nightsAnalyzed: Number(rawLearn.nightsAnalyzed) || 0,
