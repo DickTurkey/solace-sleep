@@ -18,7 +18,7 @@ export const DEFAULT_SETTINGS = {
   weekendExtraHours: 4.1667,
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
-  autoDailySunAndHeat: true,
+  autoDailySunAndHeat: false,
 
   // Falling Asleep Audio
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
@@ -50,7 +50,7 @@ export const DEFAULT_SETTINGS = {
   sunsetDurationMin: 150,
   sunsetStartWarmthK: 2600,
   sunsetEndZeroBlueRed: true,
-  sunsetFinishByBedtime: true,
+  sunsetFinishByBedtime: false,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
   sunriseDurationMin: 45,
@@ -97,11 +97,11 @@ export const DEFAULT_SETTINGS = {
   // Bedtime Roku TV (No-Blue Picture Mode, Auto-Off on Sleep & Morning Restore)
   rokuTvEnabled: true,
   rokuTvIp: '',
-  rokuTvNightModeAtBedtime: true,
+  rokuTvNightModeAtBedtime: false,
   rokuTvAutoOffOnSleep: true,
-  rokuTvMorningRestore: true,
+  rokuTvMorningRestore: false,
   rokuTvOnlyRestoreIfUsed: true,
-  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Info',
   rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info',
   rokuTvStepDelayMs: 650,
 
@@ -124,7 +124,7 @@ export const DEFAULT_SETTINGS = {
   },
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler — default 7:20 AM!)
-  masterAllOffEnabled: true,
+  masterAllOffEnabled: false,
   masterAllOffTime: '07:00',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
   masterAllOffTargets: {
@@ -138,13 +138,13 @@ export const DEFAULT_SETTINGS = {
     music: true,
   },
 
-  // Individual 24/7 Device Schedules (PC Hub executes by local clock)
+  // Individual 24/7 Device Schedules (all OFF by default - nothing runs unless Begin Tonight's Sleep is clicked)
   deviceSchedules: {
     light: { enabled: false, onTime: '22:30', offTime: '07:00', days: 'all' },
     heat: { enabled: false, onTime: '06:10', offTime: '06:30', days: 'all' },
     ac: { enabled: false, onTime: '23:00', offTime: '07:00', days: 'all' },
-    downstairs: { enabled: true, onTime: '06:10', offTime: '06:35', days: 'all' },
-    catPad: { enabled: true, onTime: '22:30', offTime: '07:00', days: 'all' },
+    downstairs: { enabled: false, onTime: '06:10', offTime: '06:35', days: 'all' },
+    catPad: { enabled: false, onTime: '22:30', offTime: '07:00', days: 'all' },
     bedPad: { enabled: false, onTime: '22:00', offTime: '06:00', days: 'all' },
     tv: { enabled: false, onTime: '22:30', offTime: '07:00', days: 'all' },
     pandora: { enabled: false, onTime: '06:45', offTime: '07:00', days: 'all' },
@@ -1303,7 +1303,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121205,
+          latestHubBuild: 2026121206,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: (pending || []).map((c) => ({
