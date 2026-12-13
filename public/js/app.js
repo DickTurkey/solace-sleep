@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212f';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212f';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212f';
-import { BleArmbandManager } from './ble-armband.js?v=20261212f';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212f';
-import { OvernightSimulator } from './simulator.js?v=20261212f';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212f';
+import { DEFAULT_SETTINGS, SolaceApi, mergeWithDefaults } from './api.js?v=20261212g';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212g';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212g';
+import { BleArmbandManager } from './ble-armband.js?v=20261212g';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212g';
+import { OvernightSimulator } from './simulator.js?v=20261212g';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212g';
 
-const LATEST_HUB_BUILD = 2026121205;
+const LATEST_HUB_BUILD = 2026121206;
 
 const DEVICE_SCHEDULE_META = [
   { key: 'light', title: 'Bedside LIFX Light', desc: 'Starts warm sunset at ON time; shuts light off at OFF time.' },
@@ -1586,8 +1586,8 @@ class SolaceApp {
       $('tonightAllOffLabel').innerHTML = `Daily Master All-Off is armed for <strong>${tStr}</strong>${wkndTag} (${daysLabel}): shuts off ${names.join(', ') || 'selected devices'}.`;
       $('schedulerLiveNote').innerHTML = `Master All-Off is armed for <strong>${tStr}</strong>${wkndTag} (${daysLabel}) on your bedside PC Central Hub${extra}.`;
     } else {
-      $('tonightAllOffLabel').innerHTML = 'Daily Master All-Off is currently <strong>paused</strong>.';
-      $('schedulerLiveNote').innerHTML = 'Master All-Off is paused. Flip the switch above whenever you want everything turned off automatically.';
+      $('tonightAllOffLabel').innerHTML = '<strong>Manual Start Only:</strong> Nothing changes on its own. Your sleep routine only starts when you click <strong>Begin Tonight\'s Sleep</strong>.';
+      $('schedulerLiveNote').innerHTML = 'All background clock timers are off. Solace only runs when you click Begin Tonight\'s Sleep.';
     }
   }
 
