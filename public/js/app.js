@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213c';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213c';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213c';
-import { BleArmbandManager } from './ble-armband.js?v=20261213c';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213c';
-import { OvernightSimulator } from './simulator.js?v=20261213c';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213c';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213d';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213d';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213d';
+import { BleArmbandManager } from './ble-armband.js?v=20261213d';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213d';
+import { OvernightSimulator } from './simulator.js?v=20261213d';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213d';
 
 const LATEST_HUB_BUILD = 2026121303;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -142,8 +142,8 @@ class SolaceApp {
 
     this._renderRemoteGrid();
     this._updateGreetingAndClock();
-    this.waveChart.draw();
-    window.addEventListener('resize', () => this.waveChart.draw());
+    this.waveChart.draw('#d96b43');
+    window.addEventListener('resize', () => this.waveChart.draw('#d96b43'));
     this.clockTimer = setInterval(() => this._updateGreetingAndClock(), 10000);
 
     // Register Service Worker for offline / Home Screen install across iOS, Android, Mac, PC
@@ -226,7 +226,7 @@ class SolaceApp {
         setTimeout(() => this._renderSelectedSession(), 40);
       }
       if (viewName === 'tonight') {
-        setTimeout(() => this.waveChart.draw(), 40);
+        setTimeout(() => this.waveChart.draw('#d96b43'), 40);
       }
       if (viewName === 'cat') {
         this._renderCatSpaUI();
@@ -450,9 +450,15 @@ class SolaceApp {
       const warmth = Math.max(0, Math.min(100, Math.round(Number(warmthPct) || 0)));
       this.settings.liveLightBriPct = bri;
       this.settings.liveLightWarmthPct = warmth;
-      if ($('rngLiveLightBri')) $('rngLiveLightBri').value = String(bri);
+      if ($('rngLiveLightBri')) {
+        $('rngLiveLightBri').value = String(bri);
+        this._syncRangeFill($('rngLiveLightBri'));
+      }
       if ($('valLiveLightBri')) $('valLiveLightBri').textContent = bri <= 0 ? 'Off' : `${bri}%`;
-      if ($('rngLiveLightWarmth')) $('rngLiveLightWarmth').value = String(warmth);
+      if ($('rngLiveLightWarmth')) {
+        $('rngLiveLightWarmth').value = String(warmth);
+        this._syncRangeFill($('rngLiveLightWarmth'));
+      }
       if ($('valLiveLightWarmth')) {
         $('valLiveLightWarmth').textContent =
           warmth <= 20 ? 'Pure Sleep Red' : warmth <= 55 ? 'Warm Amber' : warmth <= 80 ? 'Soft Morning' : 'Crisp Daylight';
@@ -520,8 +526,12 @@ class SolaceApp {
       $('rngLiveSleepVol').addEventListener('input', (e) => {
         const v = Math.max(1, Math.min(100, Number(e.target.value) || 24));
         this.settings.onsetVolumePct = v;
+        this._syncRangeFill(e.target);
         if ($('valLiveSleepVol')) $('valLiveSleepVol').textContent = `${v}%`;
-        if ($('rngOnsetVol')) $('rngOnsetVol').value = String(v);
+        if ($('rngOnsetVol')) {
+          $('rngOnsetVol').value = String(v);
+          this._syncRangeFill($('rngOnsetVol'));
+        }
         if ($('valOnsetVol')) $('valOnsetVol').textContent = `${v}%`;
         this.audio.setOnsetVolume(v);
         this.sleepEngine.setManualOnsetVolumeOverride(v);
@@ -918,7 +928,8 @@ class SolaceApp {
       : typeof reading.wave === 'number'
         ? reading.wave
         : Math.sin(Date.now() / 1200) * 0.4;
-    this.waveChart.push(waveVal, meta.color);
+    const waveColor = meta.color === '#9d8df1' ? '#d96b43' : meta.color;
+    this.waveChart.push(waveVal, waveColor);
 
     // Live biometric sync for non-breathing Synced Sleep Pacer & All-Night Biometric Slow Hum
     if (this.settings.onsetAdaptivePace !== false && reading.present !== false) {
@@ -987,9 +998,15 @@ class SolaceApp {
     if (action === 'onset_volume_set') {
       const vol = Math.max(5, Math.min(100, Math.round(Number(payload.volumePct) || 12)));
       this.audio.setOnsetVolume(vol);
-      if ($('rngOnsetVol')) $('rngOnsetVol').value = vol;
+      if ($('rngOnsetVol')) {
+        $('rngOnsetVol').value = vol;
+        this._syncRangeFill($('rngOnsetVol'));
+      }
       if ($('valOnsetVol')) $('valOnsetVol').textContent = `${vol}%`;
-      if ($('rngLiveSleepVol')) $('rngLiveSleepVol').value = vol;
+      if ($('rngLiveSleepVol')) {
+        $('rngLiveSleepVol').value = vol;
+        this._syncRangeFill($('rngLiveSleepVol'));
+      }
       if ($('valLiveSleepVol')) $('valLiveSleepVol').textContent = `${vol}%`;
       return;
     }
@@ -1992,10 +2009,14 @@ class SolaceApp {
   _renderPcVolumeUI(pct, muted = false) {
     const clean = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     $('rngPcVolume').value = clean;
+    this._syncRangeFill($('rngPcVolume'));
     $('valPcVolume').textContent = muted ? `${clean}% (Muted)` : `${clean}%`;
-    $('badgePcVolume').textContent = muted ? 'Speaker Muted' : `Speaker ${clean}%`;
+    $('badgePcVolume').textContent = muted ? 'Speaker Muted' : `Ceiling ${clean}%`;
     $('btnPcMute').textContent = muted ? 'Unmute' : 'Mute';
-    if ($('rngRemotePcVolume')) $('rngRemotePcVolume').value = String(clean);
+    if ($('rngRemotePcVolume')) {
+      $('rngRemotePcVolume').value = String(clean);
+      this._syncRangeFill($('rngRemotePcVolume'));
+    }
     if ($('valRemotePcVolume')) $('valRemotePcVolume').textContent = muted ? `${clean}% (Muted)` : `${clean}%`;
     if ($('remoteSpeakerBadge')) $('remoteSpeakerBadge').textContent = muted ? 'Muted' : `${clean}%`;
     if ($('btnRemotePcMute')) $('btnRemotePcMute').textContent = muted ? 'Unmute' : 'Mute';
@@ -2445,13 +2466,19 @@ class SolaceApp {
     const sat = Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightSatPct ?? 0))));
     const kel = Math.max(1500, Math.min(9000, Math.round(Number(this.settings.liveLightKelvin ?? 5000))));
 
-    if ($('rngStudioBri')) $('rngStudioBri').value = String(bri);
+    if ($('rngStudioBri')) {
+      $('rngStudioBri').value = String(bri);
+      this._syncRangeFill($('rngStudioBri'));
+    }
     if ($('valStudioBri')) $('valStudioBri').textContent = bri <= 0 ? 'Off (0%)' : `${bri}%`;
     if ($('rngStudioKelvin')) $('rngStudioKelvin').value = String(kel);
     if ($('valStudioKelvin')) $('valStudioKelvin').textContent = this._kelvinName(kel);
     if ($('rngStudioHue')) $('rngStudioHue').value = String(hue);
     if ($('valStudioHue')) $('valStudioHue').textContent = `${hue}° ${this._hueName(hue)}`;
-    if ($('rngStudioSat')) $('rngStudioSat').value = String(sat);
+    if ($('rngStudioSat')) {
+      $('rngStudioSat').value = String(sat);
+      this._syncRangeFill($('rngStudioSat'));
+    }
     if ($('valStudioSat')) {
       $('valStudioSat').textContent = sat <= 3 ? '0% Pure White' : sat <= 45 ? `${sat}% Soft Tint` : `${sat}% Vivid Color`;
     }
@@ -3282,6 +3309,7 @@ class SolaceApp {
       $('rngCatMusicVol').addEventListener('input', (e) => {
         const pct = Math.max(5, Math.min(85, Number(e.target.value) || 28));
         this.settings.catMusicVolumePct = pct;
+        this._syncRangeFill(e.target);
         if ($('valCatMusicVol')) $('valCatMusicVol').textContent = `${pct}%`;
         this.audio.setCatSpaVolume(pct);
         this._scheduleSave();
@@ -3767,6 +3795,7 @@ class SolaceApp {
     this._renderMasterAllOffBanner();
     this._renderAdaptiveCoachUI();
     this._updateQuickLabels();
+    document.querySelectorAll('input[type="range"]').forEach((el) => this._syncRangeFill(el));
   }
 
   _applyOutputDeviceUI() {
@@ -4013,11 +4042,21 @@ class SolaceApp {
     });
   }
 
+  _syncRangeFill(el) {
+    if (!el || el.type !== 'range') return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const val = Number(el.value || 0);
+    const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+    el.style.setProperty('--pct', `${pct.toFixed(1)}%`);
+  }
+
   _bindRange(inputId, valId, key, formatter, extraFn = null) {
     $(inputId).addEventListener('input', (e) => {
       const val = Number(e.target.value);
       this.settings[key] = val;
       $(valId).textContent = formatter(val);
+      this._syncRangeFill(e.target);
       this.sleepEngine.updateSettings(this.settings);
       if (extraFn) extraFn(val);
       this._scheduleSave();
