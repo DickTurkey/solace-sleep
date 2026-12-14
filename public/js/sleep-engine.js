@@ -130,6 +130,8 @@ export class OvernightSleepEngine {
     this.didSunsetStart = false;
     this.didWinddownAudioStart = false;
     this.didBedtimeLock = false;
+    this.manualLightOverride = false;
+    this._lastRedHoldAssertMs = 0;
     this.bedtimeReachedAtMs = null;
     this.scheduledWinddownAtMs = null;
     this.scheduledBedAtMs = null;
@@ -398,8 +400,25 @@ export class OvernightSleepEngine {
           this._roomAction('onset_volume_set', { volumePct: targetSwellVol, auto: true });
         }
       }
-      if (!this.didBedtimeLock && pos.stage === 'post_bedtime' && !this.didSunrise) {
+      if (
+        !this.didBedtimeLock &&
+        !this.didSunrise &&
+        (pos.stage === 'post_bedtime' ||
+          (pos.stage === 'winddown' && typeof pos.minsUntilBedExact === 'number' && pos.minsUntilBedExact <= 1.5))
+      ) {
         this._enterPostBedtimeStage(pos, true);
+      }
+      if (
+        this.running &&
+        !this.asleepConfirmed &&
+        !this.didSunrise &&
+        !this.manualLightOverride &&
+        this.settings.lightEnabled &&
+        (pos.stage === 'post_bedtime' || this.didBedtimeLock) &&
+        nowMs - (this._lastRedHoldAssertMs || 0) >= 15000
+      ) {
+        this._lastRedHoldAssertMs = nowMs;
+        this._roomAction('light_barely_visible_red', { pct: 1 });
       }
 
       // Pre-wake water bed pad shutoff so mattress warms naturally
@@ -544,6 +563,10 @@ export class OvernightSleepEngine {
 
   setDbCeilingHold(held) {
     this.onsetDbCeilingHold = !!held;
+  }
+
+  setManualLightOverride(v = true) {
+    this.manualLightOverride = !!v;
   }
 
   nudgeOnsetVolumeDown(delta = 3) {
