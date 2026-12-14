@@ -76,7 +76,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121303
+HUB_BUILD = 2026121304
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -2593,7 +2593,7 @@ class SolaceBedroomHub:
         rt = self._load_runtime_state()
         rt_updated = float(rt.get("updated_at", 0) or 0)
         rt_fresh = (time.time() - rt_updated) < (14 * 3600) if rt_updated > 0 else False
-        self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", False))
+        self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", False)) and rt_fresh
         self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False)) and rt_fresh
         self.sleep_session_active: bool = bool(rt.get("sleep_session_active", False)) and rt_fresh
         self.fireplace_heat_active: bool = bool(rt.get("fireplace_heat_active", False))
@@ -3030,7 +3030,7 @@ class SolaceBedroomHub:
 
         # --- Compound Overnight Room Actions (Wall AC with LED Silent-First Guard, Fireplace Heat, Water Bed Pad) ---
         if command_type == "ac_quiet_arm":
-            if not self.ac_led_silenced and "ac_display_off" in self.puck.codes:
+            if (payload.get("force") or not self.ac_led_silenced) and "ac_display_off" in self.puck.codes:
                 res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
                 if res.get("ok"):
                     self.ac_led_silenced = True
