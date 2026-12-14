@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261212k" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261213a" />
   <script>
     (function () {
-      var VER = '20261212k';
+      var VER = '20261213a';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -66,6 +66,10 @@
       <button class="nav-btn active" data-view="tonight">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         <span>Tonight</span>
+      </button>
+      <button class="nav-btn" data-view="remotes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="8" r="2"/><path d="M9 14h.01M15 14h.01M9 17h.01M15 17h.01M12 14h.01"/></svg>
+        <span>Remotes &amp; Light</span>
       </button>
       <button class="nav-btn" data-view="audio">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
@@ -331,6 +335,7 @@
                   <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
                   <button class="btn btn-sm" type="button" data-light-preset="85,80">85% Dawn</button>
                   <button class="btn btn-sm" type="button" data-light-preset="100,100">100% Full</button>
+                  <button class="btn btn-sm btn-primary" type="button" id="btnOpenLightStudio">Full Color &amp; Remotes</button>
                 </div>
               </div>
 
@@ -349,6 +354,17 @@
                   <span class="control-val" id="valLiveSleepVol">22%</span>
                 </div>
                 <input type="range" id="rngLiveSleepVol" min="1" max="100" step="1" value="22" />
+                <div class="preset-chip-row" style="align-items:center;">
+                  <button class="overlay-toggle-pill" type="button" id="btnTogglePacerOverlayTonight" aria-pressed="false">
+                    <span class="overlay-dot" aria-hidden="true"></span>
+                    <span id="txtPacerOverlayTonight">+ Breathing Sync Overlay: Off</span>
+                  </button>
+                  <div class="overlay-style-chips" aria-label="Breathing sync sound style">
+                    <button class="overlay-style-chip active" type="button" data-pacer-chip="vagal_harmonic_tide">Warm Chords</button>
+                    <button class="overlay-style-chip" type="button" data-pacer-chip="velvet_ocean_swell">Ocean Tide</button>
+                    <button class="overlay-style-chip" type="button" data-pacer-chip="singing_bowl_halo">Singing Bowl</button>
+                  </div>
+                </div>
               </div>
 
               <div class="slider-group">
@@ -452,6 +468,256 @@
       </section>
 
       <!-- ================================================================
+           VIEW 1B: REMOTES & FULL LIGHTING STUDIO (PHONE + PC REMOTE)
+           ================================================================ -->
+      <section class="view-panel" id="view-remotes">
+        <div class="stack">
+          <!-- Card 1: Full LIFX + Alfolive Corner Lamp Color, White-Shade & Brightness Control Panel -->
+          <div class="card" id="lightStudioCard">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Full Bedroom Lighting Studio</h2>
+                <p class="card-desc">Dial in any color in the 360&deg; spectrum, any white shade from 1500K candlelight to 9000K sky daylight, and exact brightness for your LIFX bulb and Alfolive Bluetooth corner lamp.</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="badge teal" id="badgeLightStudioState">LIFX Ready</span>
+                <button class="btn btn-sm" type="button" id="btnStudioLightOn">Light On</button>
+                <button class="btn btn-sm btn-danger" type="button" id="btnStudioLightOff">Light Off</button>
+              </div>
+            </div>
+
+            <div class="corner-lamp-strip" id="cornerLampStrip">
+              <div class="corner-lamp-meta">
+                <div class="corner-lamp-title-row">
+                  <span class="control-label">Alfolive Bluetooth Corner Lamp</span>
+                  <span class="badge" id="badgeCornerLampState">Not Paired Yet</span>
+                </div>
+                <span class="muted-note" id="txtCornerLampStatus" style="font-size:0.78rem;">Step 1: Swipe closed the Alfolive app on your iPhone (or toggle phone Bluetooth off for 20s so the lamp frees its Bluetooth slot). Step 2: Click Connect Corner Lamp so your bedroom PC takes over and syncs both lights from Solace on your phone and PC.</span>
+              </div>
+              <div class="corner-lamp-actions">
+                <div class="light-target-bar" id="lightTargetBar" role="group" aria-label="Choose which lights to control">
+                  <button class="light-target-pill active" type="button" data-light-target="both">Both Synced</button>
+                  <button class="light-target-pill" type="button" data-light-target="lifx">LIFX Only</button>
+                  <button class="light-target-pill" type="button" data-light-target="corner">Alfolive Only</button>
+                </div>
+                <button class="btn btn-sm btn-primary" type="button" id="btnConnectCornerLamp">Connect Corner Lamp</button>
+              </div>
+              <div id="cornerLampPickerRow" style="display:none;width:100%;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
+                <label for="selCornerLampCandidate" style="font-size:0.78rem;color:var(--text-soft);">Nearby Bluetooth devices:</label>
+                <select id="selCornerLampCandidate" style="min-width:210px;"></select>
+                <button class="btn btn-sm btn-primary" type="button" id="btnPairSelectedCornerLamp">Pair Selected Lamp</button>
+              </div>
+            </div>
+
+            <div class="light-studio-layout">
+              <div class="light-preview-stage">
+                <div class="light-preview-orb" id="studioPreviewOrb">
+                  <span class="light-preview-pct" id="studioPreviewPct">85%</span>
+                </div>
+                <div class="light-preview-label" id="studioPreviewLabel">5000K Morning Sun</div>
+                <label class="light-color-wheel-wrap" title="Pick any exact color from your phone or PC color wheel">
+                  <input type="color" id="inpStudioColorPicker" value="#ffdfb8" />
+                  <span>Color Wheel Picker</span>
+                </label>
+              </div>
+
+              <div class="light-sliders-col">
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Brightness (0% Off to 100% Max)</span>
+                    <span class="control-val" id="valStudioBri">85%</span>
+                  </div>
+                  <input type="range" id="rngStudioBri" min="0" max="100" step="1" value="85" />
+                </div>
+
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">White &amp; Warmth Shades (1500K Candle Ember to 9000K Cool Sky)</span>
+                    <span class="control-val" id="valStudioKelvin">5000K Natural Sun</span>
+                  </div>
+                  <input type="range" class="kelvin-shade-slider" id="rngStudioKelvin" min="1500" max="9000" step="100" value="5000" />
+                </div>
+
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">360&deg; Color Spectrum (Red, Coral, Gold, Emerald, Ocean, Indigo, Violet)</span>
+                    <span class="control-val" id="valStudioHue">28&deg; Warm Gold</span>
+                  </div>
+                  <input type="range" class="hue-rainbow-slider" id="rngStudioHue" min="0" max="360" step="1" value="28" />
+                </div>
+
+                <div class="slider-group">
+                  <div class="slider-head">
+                    <span class="control-label">Color Richness / Saturation (0% Pure White to 100% Deep Vivid Color)</span>
+                    <span class="control-val" id="valStudioSat">0% Pure White</span>
+                  </div>
+                  <input type="range" id="rngStudioSat" min="0" max="100" step="1" value="0" />
+                </div>
+              </div>
+            </div>
+
+            <div class="control-label" style="margin-bottom:8px;">One-Tap Shade &amp; Color Scenes</div>
+            <div class="scene-pill-grid" id="studioSceneGrid">
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="0,100,1,1500"><span class="scene-swatch" style="background:#b80000;"></span><span>1% Sleep Red</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="8,96,8,1500"><span class="scene-swatch" style="background:#ff3b08;"></span><span>8% Movie Ember</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="18,82,42,1800"><span class="scene-swatch" style="background:#ff7b3a;"></span><span>Sunset Coral</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="30,38,34,1900"><span class="scene-swatch" style="background:#ffb86b;"></span><span>Candlelight 1900K</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="35,0,60,2700"><span class="scene-swatch" style="background:#ffdca8;"></span><span>Cozy Lamp 2700K</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="38,0,80,4000"><span class="scene-swatch" style="background:#fff1db;"></span><span>Reading 4000K</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="38,0,85,5000"><span class="scene-swatch" style="background:#fff9f0;"></span><span>Morning Sun 5000K</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="200,0,100,6500"><span class="scene-swatch" style="background:#eef6ff;"></span><span>Full Daylight 100%</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="280,84,40,2500"><span class="scene-swatch" style="background:#9e3dff;"></span><span>Twilight Purple</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="218,88,45,3500"><span class="scene-swatch" style="background:#2474ff;"></span><span>Deep Ocean Blue</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="150,82,40,3500"><span class="scene-swatch" style="background:#1fd17a;"></span><span>Emerald Forest</span></button>
+              <button class="scene-pill-btn" type="button" data-hsbk-scene="332,78,38,2400"><span class="scene-swatch" style="background:#ff4da6;"></span><span>Rose Lounge</span></button>
+            </div>
+          </div>
+
+          <!-- Card 2: Dedicated Clean Room Remotes Deck -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">All Room Remotes</h2>
+                <p class="card-desc">Instant remotes for your Roku TV, Carrier Wall AC, Fireplace, Bose Speaker, and Pandora from your phone or computer.</p>
+              </div>
+              <button class="btn btn-sm btn-danger" type="button" data-quick="master_all_off">Master All-Off Now</button>
+            </div>
+
+            <div class="remotes-deck-grid">
+              <!-- 1. Roku TV Wi-Fi Remote -->
+              <div class="remote-unit-card">
+                <div class="remote-unit-head">
+                  <div>
+                    <h3 class="remote-unit-title">50&quot; Roku QLED TV</h3>
+                    <p class="remote-unit-sub" id="remoteRokuSub">Direct Home Wi-Fi Remote (No IR Glitches)</p>
+                  </div>
+                  <span class="badge teal" id="remoteRokuBadge">Wi-Fi</span>
+                </div>
+
+                <div class="remote-btn-grid cols-3">
+                  <button class="btn btn-sm btn-danger" type="button" data-roku-key="PowerOff">TV Off</button>
+                  <button class="btn btn-sm btn-primary" type="button" data-roku-key="PowerOn">TV On</button>
+                  <button class="btn btn-sm" type="button" data-roku-key="Home">Home</button>
+                </div>
+
+                <div class="roku-dpad-wrap" aria-label="Roku TV navigation pad">
+                  <div></div>
+                  <button class="btn btn-sm" type="button" data-roku-key="Up" aria-label="Up">&uarr;</button>
+                  <div></div>
+                  <button class="btn btn-sm" type="button" data-roku-key="Left" aria-label="Left">&larr;</button>
+                  <button class="btn btn-sm roku-ok-btn" type="button" data-roku-key="Select">OK</button>
+                  <button class="btn btn-sm" type="button" data-roku-key="Right" aria-label="Right">&rarr;</button>
+                  <div></div>
+                  <button class="btn btn-sm" type="button" data-roku-key="Down" aria-label="Down">&darr;</button>
+                  <div></div>
+                </div>
+
+                <div class="remote-btn-grid">
+                  <button class="btn btn-sm" type="button" data-roku-key="Back">Back</button>
+                  <button class="btn btn-sm" type="button" data-roku-key="Info">Options (*)</button>
+                </div>
+
+                <div class="remote-btn-grid cols-3">
+                  <button class="btn btn-sm" type="button" data-roku-key="VolumeDown">TV Vol -</button>
+                  <button class="btn btn-sm" type="button" data-roku-key="VolumeMute">Mute</button>
+                  <button class="btn btn-sm" type="button" data-roku-key="VolumeUp">TV Vol +</button>
+                </div>
+              </div>
+
+              <!-- 2. Carrier Wall AC Remote -->
+              <div class="remote-unit-card">
+                <div class="remote-unit-head">
+                  <div>
+                    <h3 class="remote-unit-title">Carrier Wall AC</h3>
+                    <p class="remote-unit-sub">Bedroom Cooling, Heat &amp; Silent LED Toggle</p>
+                  </div>
+                  <span class="badge teal" id="remoteAcLedBadge">Ready</span>
+                </div>
+
+                <div class="remote-btn-grid">
+                  <button class="btn btn-sm btn-primary" type="button" data-quick="ac_sleep_cool">Sleep Cool 62&deg;F</button>
+                  <button class="btn btn-sm" type="button" data-quick="ac_step_up">Mild Cool 65&deg;F</button>
+                  <button class="btn btn-sm" type="button" data-quick="ac_winter_hold">Winter Hold 62&deg;F</button>
+                  <button class="btn btn-sm" type="button" data-quick="ac_heat_on">Morning Heat 68&deg;F</button>
+                </div>
+
+                <div class="remote-btn-grid">
+                  <button class="btn btn-sm" type="button" id="btnRemoteToggleAcLed">Toggle LED Numbers</button>
+                  <button class="btn btn-sm btn-danger" type="button" data-quick="ac_off">AC Power Off</button>
+                </div>
+              </div>
+
+              <!-- 3. Bedroom Fireplace & Downstairs Heat Remote -->
+              <div class="remote-unit-card">
+                <div class="remote-unit-head">
+                  <div>
+                    <h3 class="remote-unit-title">Fireplace &amp; Extra Rooms</h3>
+                    <p class="remote-unit-sub">Single-Toggle Protected Fireplace + Cat &amp; Downstairs</p>
+                  </div>
+                  <span class="badge" id="remoteFireplaceBadge">Heat Off</span>
+                </div>
+
+                <div class="remote-btn-grid">
+                  <button class="btn btn-sm btn-primary" type="button" data-quick="preheat_start">Fireplace Heat On</button>
+                  <button class="btn btn-sm btn-danger" type="button" data-quick="preheat_off">Fireplace Heat Off</button>
+                </div>
+                <button class="btn btn-sm" type="button" data-quick="cold_rescue_heat">10-Min Warm Pulse (Auto-Off)</button>
+
+                <div class="remote-btn-grid" style="margin-top:4px;">
+                  <button class="btn btn-sm" type="button" data-quick="downstairs_heat_on">Downstairs Heat On</button>
+                  <button class="btn btn-sm" type="button" data-quick="downstairs_heat_off">Downstairs Off</button>
+                  <button class="btn btn-sm" type="button" data-quick="cat_pad_on">Cat Heated Bed On</button>
+                  <button class="btn btn-sm" type="button" data-quick="cat_pad_off">Cat Bed Off</button>
+                </div>
+              </div>
+
+              <!-- 4. Bose Speaker, Sleep Sound Overlay & Pandora Remote -->
+              <div class="remote-unit-card">
+                <div class="remote-unit-head">
+                  <div>
+                    <h3 class="remote-unit-title">Bose Speaker &amp; Sleep Audio</h3>
+                    <p class="remote-unit-sub">Master Speaker Volume, Breathing Overlay &amp; Pandora</p>
+                  </div>
+                  <span class="badge teal" id="remoteSpeakerBadge">46%</span>
+                </div>
+
+                <div class="slider-group" style="margin:0;">
+                  <div class="slider-head">
+                    <span class="control-label">Bose / PC Master Volume</span>
+                    <span class="control-val" id="valRemotePcVolume">46%</span>
+                  </div>
+                  <input type="range" id="rngRemotePcVolume" min="0" max="100" step="1" value="46" />
+                </div>
+
+                <div class="remote-btn-grid cols-3">
+                  <button class="btn btn-sm" type="button" id="btnRemoteVolDown">Vol -5%</button>
+                  <button class="btn btn-sm" type="button" data-quick="volume_mute_toggle">Mute</button>
+                  <button class="btn btn-sm" type="button" id="btnRemoteVolUp">Vol +5%</button>
+                </div>
+
+                <button class="overlay-toggle-pill" type="button" id="btnTogglePacerOverlayRemote" aria-pressed="false" style="justify-content:center;">
+                  <span class="overlay-dot" aria-hidden="true"></span>
+                  <span id="txtPacerOverlayRemote">+ Breathing Sync Overlay: Off</span>
+                </button>
+                <div class="overlay-style-chips" style="justify-content:center;" aria-label="Breathing sync sound style">
+                  <button class="overlay-style-chip active" type="button" data-pacer-chip="vagal_harmonic_tide">Warm Chords</button>
+                  <button class="overlay-style-chip" type="button" data-pacer-chip="velvet_ocean_swell">Ocean Tide</button>
+                  <button class="overlay-style-chip" type="button" data-pacer-chip="singing_bowl_halo">Singing Bowl</button>
+                </div>
+
+                <div class="remote-btn-grid cols-3">
+                  <button class="btn btn-sm btn-primary" type="button" data-quick="pandora_play">Pandora</button>
+                  <button class="btn btn-sm" type="button" data-quick="media_play_pause">Play/Pause</button>
+                  <button class="btn btn-sm" type="button" data-quick="media_next">Next</button>
+                </div>
+                <button class="btn btn-sm btn-danger" type="button" data-quick="pandora_stop">Stop All Audio</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
            VIEW 2: SOUNDS & SCIENCE
            ================================================================ -->
       <section class="view-panel" id="view-audio">
@@ -496,17 +762,17 @@
             <div class="choice-grid" id="onsetModeGrid">
               <button class="choice-card selected" data-onset="biometric_rem_hum">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">All-Night Biometric Slow Hum</span>
+                  <span class="choice-card-title">All-Night Biometric Velvet Horizon</span>
                   <span class="badge teal">All-Night REM-Safe</span>
                 </div>
-                <div class="choice-card-desc">The warm low-bass slow hum beat you liked, tuned live to your armband all night. Gently guides your rhythm to 48 BPM (0.80 Hz) in deep sleep, then automatically smooths completely flat (&lt;195 Hz whisper) during REM dream sleep so REM stays unbroken.</div>
+                <div class="choice-card-desc">Beatless warm low-register harmonic chord and dark velvet sleep cushion tuned live to your armband all night (zero rhythmic throb). Deepens gently as you fall asleep, then drops to a soft &lt;195 Hz whisper shield during REM dream sleep.</div>
               </button>
               <button class="choice-card" data-onset="studio_hypnotic_master">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">60-to-50 BPM Clinical Ambient Pad</span>
+                  <span class="choice-card-title">Floating Clinical Ambient Chords</span>
                   <span class="badge gold">Clinical RCT</span>
                 </div>
-                <div class="choice-card-desc">Warm sustained open D add9 low-register chords that decelerate smoothly from 60 to 50 BPM with zero repeating melody hooks (matching the clinical anxiety-reduction protocol).</div>
+                <div class="choice-card-desc">Warm sustained open D add9 low-register chords floating on a slow 11-second ocean-horizon drift with zero beat and zero repeating melody hooks (modeled on the clinical anxiety-reduction trial).</div>
               </button>
               <button class="choice-card" data-onset="cello_harmonic_drone">
                 <div class="choice-card-top">
@@ -552,10 +818,10 @@
               </button>
               <button class="choice-card" data-onset="custom_track">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">Custom Audio Track</span>
-                  <span class="badge gold">Studio Import</span>
+                  <span class="choice-card-title">Downloaded Studio Track Vault</span>
+                  <span class="badge gold">Permanent Save</span>
                 </div>
-                <div class="choice-card-desc" id="customTrackDesc">Drop in your own WAV, M4A, or MP3 relaxation track. Routed automatically through Solace's nocturnal safety filter.</div>
+                <div class="choice-card-desc" id="customTrackDesc">Drop in any high-res WAV, FLAC, M4A, or MP3 download once. Saved permanently in your browser with automatic 8-sec seamless crossfade looping.</div>
               </button>
               <button class="choice-card" data-onset="off">
                 <div class="choice-card-top">
@@ -623,7 +889,7 @@
             </div>
 
             <div class="science-note">
-              <strong>Why this is safe all night for REM sleep:</strong> Penn Medicine's 2026 sleep-lab trial showed loud 40 to 50 dB full-band pink noise cuts REM dream sleep because high-pitched &gt;1 kHz hiss stimulates the ear canal during sensitive REM stages. Solace removes 100% of high-pitched hiss above 320 Hz overnight, drops to a &lt;34 dB whisper cushion, locks a soft 48 BPM slow-wave hum in deep sleep, and flattens pulsing to 0% whenever your armband sees REM dream sleep.
+              <strong>Why this is safe all night for REM sleep:</strong> Penn Medicine's 2026 sleep-lab trial showed loud 40 to 50 dB full-band pink noise cuts REM dream sleep because high-pitched &gt;1 kHz hiss stimulates the ear canal during sensitive REM stages. Solace removes 100% of high-pitched hiss above 320 Hz overnight, stays completely beatless with zero rhythmic pulsing, and drops to a &lt;195 Hz whisper horizon whenever your armband sees REM dream sleep.
             </div>
           </div>
 
@@ -643,17 +909,24 @@
             <div class="choice-grid" id="pacerStyleGrid">
               <button class="choice-card selected" data-pacer="vagal_harmonic_tide">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">Vagal Harmonic Tide (Warm Cello Swell)</span>
+                  <span class="choice-card-title">Warm Harmonic Chord Bloom</span>
                   <span class="badge teal">31% Faster Sleep</span>
                 </div>
-                <div class="choice-card-desc">Velvety low-register harmonic chord swell (&lt;260 Hz, zero breathing whoosh) that paces 4.5% slower than your live rhythm into a 4-second gentle lift and 6-second melting release (0.10 Hz vagus-nerve resonance).</div>
+                <div class="choice-card-desc">Velvety low-register harmonic cello &amp; chord swell (&lt;260 Hz, zero breathing whoosh) that paces 4.5% slower than your live rhythm into a 4-second gentle lift and 6-second melting release (0.10 Hz vagus-nerve resonance).</div>
               </button>
-              <button class="choice-card" data-pacer="cardiac_pendulum">
+              <button class="choice-card" data-pacer="velvet_ocean_swell">
                 <div class="choice-card-top">
-                  <span class="choice-card-title">Sub-Cardiac Slow Hum Pendulum</span>
-                  <span class="badge gold">Pulse-Led Beat</span>
+                  <span class="choice-card-title">Distant Velvet Ocean Tide</span>
+                  <span class="badge teal">Sonic Cradle</span>
                 </div>
-                <div class="choice-card-desc">Warm felt-damped low-bass hum pulse (&lt;175 Hz) that paces 7% slower than your live armband pulse, gently walking your heart rate down from ~58 BPM to the 48 BPM (0.80 Hz) deep-sleep rhythm.</div>
+                <div class="choice-card-desc">Deep &lt;420 Hz rolling night ocean tide (zero sharp surf hiss or airy wind) that rises gently up the shore as you inhale (40%) and recedes slowly out to sea as you exhale (60%).</div>
+              </button>
+              <button class="choice-card" data-pacer="singing_bowl_halo">
+                <div class="choice-card-top">
+                  <span class="choice-card-title">Warm Singing Bowl Halo</span>
+                  <span class="badge gold">42% Less Anxiety</span>
+                </div>
+                <div class="choice-card-desc">Floating bronze singing-bowl and soft Rhodes chord resonance (beatless, zero strikes, zero air hiss) that blooms gently warmer as you inhale and melts softly as you exhale.</div>
               </button>
             </div>
 
@@ -762,8 +1035,8 @@
             </div>
             <div class="control-row" style="padding-top:0;">
               <div>
-                <div class="control-label">How It Calms You Down (NCBI Iso-Principle + Baroreflex)</div>
-                <div class="control-help">Starts with a gentle heartbeat pulse at 62 BPM and slows smoothly down to 48 BPM alongside exact 4-second in / 6-second out warm grounding tones (0.10 Hz resonance), then fades silently once settled.</div>
+                <div class="control-label">How It Calms You Down (Singing Bowl Halo + Vagal Swell)</div>
+                <div class="control-help">Wraps the room in a beatless floating singing-bowl chord halo alongside a slow 4-second inhale bloom and 6-second exhale ocean release (0.10 Hz vagus-nerve resonance, zero pulsing thumps), then fades silently once settled.</div>
               </div>
               <button class="btn btn-sm" type="button" id="btnTestCalmRescue">Test Calm Rescue</button>
             </div>
@@ -1947,6 +2220,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       <span>Tonight</span>
     </button>
+    <button class="mobile-nav-btn" data-view="remotes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="8" r="2"/><path d="M9 14h.01M15 14h.01M12 17h.01"/></svg>
+      <span>Remotes</span>
+    </button>
     <button class="mobile-nav-btn" data-view="audio">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
       <span>Sounds</span>
@@ -2024,6 +2301,7 @@
 
       <div class="presleep-modal-actions">
         <button class="btn" type="button" id="btnCancelPreSleep">Cancel</button>
+        <button class="btn" type="button" id="btnStartImmediateWinddown" style="display:none;">Dim Light &amp; Start Audio Now</button>
         <button class="btn btn-primary btn-lg" type="button" id="btnConfirmStartNight">All Set, Start Sleep Now</button>
       </div>
     </div>
@@ -2039,6 +2317,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261212k"></script>
+  <script type="module" src="/js/app.js?v=20261213a"></script>
 </body>
 </html>
