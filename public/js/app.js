@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213b';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213b';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213b';
-import { BleArmbandManager } from './ble-armband.js?v=20261213b';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213b';
-import { OvernightSimulator } from './simulator.js?v=20261213b';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213b';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213c';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213c';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213c';
+import { BleArmbandManager } from './ble-armband.js?v=20261213c';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213c';
+import { OvernightSimulator } from './simulator.js?v=20261213c';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213c';
 
-const LATEST_HUB_BUILD = 2026121302;
+const LATEST_HUB_BUILD = 2026121303;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
@@ -445,6 +445,7 @@ class SolaceApp {
 
     // Live Bedside Light Brightness, Light Color/Warmth & Sleep Sound Volume Sliders on Tonight Screen
     const sendLiveLight = (briPct, warmthPct, immediate = false) => {
+      if (this.sleepEngine?.running) this.sleepEngine.setManualLightOverride(true);
       const bri = Math.max(0, Math.min(100, Math.round(Number(briPct) || 0)));
       const warmth = Math.max(0, Math.min(100, Math.round(Number(warmthPct) || 0)));
       this.settings.liveLightBriPct = bri;
@@ -2102,6 +2103,7 @@ class SolaceApp {
   // =========================================================================
   _bindRemotesAndLightStudio() {
     const sendStudioLight = (immediate = false, forcePower = null) => {
+      if (this.sleepEngine?.running) this.sleepEngine.setManualLightOverride(true);
       const bri = forcePower === false ? 0 : Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightBriPct ?? 85))));
       const hue = ((Number(this.settings.liveLightHue ?? 28) % 360) + 360) % 360;
       const sat = Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightSatPct ?? 0))));
