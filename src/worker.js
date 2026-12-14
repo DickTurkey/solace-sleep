@@ -30,8 +30,8 @@ export const DEFAULT_SETTINGS = {
   onsetFadeOutSec: 45,
   onsetFallbackTimerMin: 35,
 
-  // Deep Sleep Pink Noise Bursts (Stage 3 — Ngo et al. 2013 Neuron / 2015 J Neurosci PMC4412888)
-  deepPinkEnabled: true,
+  // Deep Sleep Pink Noise Bursts (Stage 3 - Ngo et al. 2013 Neuron / 2015 J Neurosci PMC4412888)
+  deepPinkEnabled: false,
   burstMode: 'fixed', // 'fixed' | 'breath'
   fixedRateHz: 0.93,
   burstVolumePct: 18,
