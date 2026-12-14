@@ -1790,7 +1790,7 @@ export class SolaceAudioEngine {
     }
   }
 
-  async playGentleWakeChime(volumePct = 55) {
+  async playGentleWakeChime(volumePct = 55, { fadeInSec = 6, durationSec = 0 } = {}) {
     await this.ensureContext();
     this.stopWakeChime(0.25);
     this._dawnMotifMuted = true; // Step dawn marimba motif aside cleanly so wake melody never collides
@@ -1821,9 +1821,10 @@ export class SolaceAudioEngine {
     const master = this.ctx.createGain();
     const targetLin = Math.min(0.95, this._percentToLinear(Math.min(100, Number(volumePct || 55) + 12)) * 0.88);
     const now = this.ctx.currentTime;
-    // Gradual 6-second warm fade-in so waking feels natural and musical (zero alarm shock)
-    master.gain.setValueAtTime(0.0001, now);
-    master.gain.exponentialRampToValueAtTime(Math.max(0.002, targetLin), now + 6.0);
+    // Slow musical fade-in: starts quiet and rises evenly (default 6 s; scheduled wake uses ~2 min so it starts at 6:18 and swells)
+    const fadeSec = Math.max(1, Number(fadeInSec) || 6);
+    master.gain.setValueAtTime(fadeSec > 20 ? Math.max(0.002, targetLin * 0.03) : 0.0001, now);
+    master.gain.exponentialRampToValueAtTime(Math.max(0.002, targetLin), now + fadeSec);
     master.connect(this.masterIn);
 
     const createdNodes = [master];
@@ -1844,8 +1845,9 @@ export class SolaceAudioEngine {
     this.wakeChimeRunning = true;
 
     const repTotalBeats = 16.5;
-    for (let rep = 0; rep < 4; rep++) {
-      const repOffset = rep * repTotalBeats * beatSec;
+    const repSec = repTotalBeats * beatSec;
+    const totalReps = Number(durationSec) > 0 ? Math.max(1, Math.ceil(Number(durationSec) / repSec)) : 4;
+    const scheduleRep = (repOffset) => {
       phrase.forEach((n) => {
         const t0 = now + repOffset + n.beat * beatSec;
         const dur = n.dur * beatSec;
@@ -1919,14 +1921,29 @@ export class SolaceAudioEngine {
           });
         }
       });
-    }
+    };
 
-    const totalSec = 4 * repTotalBeats * beatSec + 2.0;
-    this._wakeChimeTimer = setTimeout(() => {
-      if (this._wakeChimeGain === master) {
-        this.stopWakeChime(0.8);
+    // Schedule the melody ~75 s ahead at a time so a screen-off / background tab never leaves a gap
+    let nextRep = 0;
+    const scheduleAhead = () => {
+      if (this._wakeChimeGain !== master) return;
+      const horizon = this.ctx.currentTime + 75;
+      while (nextRep < totalReps && now + nextRep * repSec < horizon) {
+        scheduleRep(nextRep * repSec);
+        nextRep++;
       }
-    }, Math.round(totalSec * 1000));
+      if (nextRep < totalReps) {
+        this._wakeChimeTimer = setTimeout(scheduleAhead, 20000);
+      } else {
+        const endInMs = Math.max(500, Math.round((now + totalReps * repSec + 2.0 - this.ctx.currentTime) * 1000));
+        this._wakeChimeTimer = setTimeout(() => {
+          if (this._wakeChimeGain === master) {
+            this.stopWakeChime(0.8);
+          }
+        }, endInMs);
+      }
+    };
+    scheduleAhead();
   }
 
   _playSoftBirdCall(birdBus, t0, intensity = 0.5) {
