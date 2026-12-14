@@ -220,34 +220,26 @@ export class BleArmbandManager {
       return { br: null, measured: false, phase: null, hasWave: false, wave: 0 };
     }
 
-    const smooth = [];
-    if (this.hrBuffer.length >= 3) {
-      for (let i = 1; i < this.hrBuffer.length - 1; i++) {
-        smooth.push({
-          t: this.hrBuffer[i].t,
-          v: (this.hrBuffer[i - 1].hr + this.hrBuffer[i].hr + this.hrBuffer[i + 1].hr) / 3,
-        });
-      }
-    }
-    const meanHr = smooth.length
-      ? smooth.reduce((a, b) => a + b.v, 0) / smooth.length
+    const meanHr = this.hrBuffer.length
+      ? this.hrBuffer.reduce((a, b) => a + b.hr, 0) / this.hrBuffer.length
       : hr;
 
     let br = null;
-    if (smooth.length >= 12) {
+    if (this.hrBuffer.length >= 12) {
       const peaks = [];
-      for (let i = 1; i < smooth.length - 1; i++) {
-        if (smooth[i].v > smooth[i - 1].v && smooth[i].v >= smooth[i + 1].v && smooth[i].v > meanHr + 0.18) {
-          if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2600) {
-            peaks.push(smooth[i].t);
+      for (let i = 1; i < this.hrBuffer.length - 1; i++) {
+        const v = this.hrBuffer[i].hr;
+        if (v > this.hrBuffer[i - 1].hr && v >= this.hrBuffer[i + 1].hr && v > meanHr + 0.35) {
+          if (!peaks.length || this.hrBuffer[i].t - peaks[peaks.length - 1] >= 3100) {
+            peaks.push(this.hrBuffer[i].t);
           }
         }
       }
       if (peaks.length >= 3) {
         const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
-        if (spanMin > 0.18) {
+        if (spanMin > 0.20) {
           const est = (peaks.length - 1) / spanMin;
-          if (est >= 7 && est <= 22) {
+          if (est >= 9.5 && est <= 20.0) {
             br = Number(est.toFixed(1));
             this._lastEstimatedBr = br;
           }
@@ -266,7 +258,9 @@ export class BleArmbandManager {
 
     const cycleSec = Math.max(3.2, 60 / (br || 13));
     this._pulsePhase = (this._pulsePhase + (Math.PI * 2) / cycleSec) % (Math.PI * 2);
-    const lastSmoothHr = smooth.length ? smooth[smooth.length - 1].v : hr;
+    const lastSmoothHr = this.hrBuffer.length >= 2
+      ? (this.hrBuffer[this.hrBuffer.length - 2].hr + hr) / 2
+      : hr;
     const dev = Math.max(-0.55, Math.min(0.55, (lastSmoothHr - meanHr) / 3.0));
     const wave = Math.max(-0.92, Math.min(0.92, Math.sin(this._pulsePhase) * 0.55 + dev));
     return { br, measured, phase: this._pulsePhase, hasWave: false, wave };
