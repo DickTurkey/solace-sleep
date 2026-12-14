@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213d';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213d';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213d';
-import { BleArmbandManager } from './ble-armband.js?v=20261213d';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213d';
-import { OvernightSimulator } from './simulator.js?v=20261213d';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213d';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213e';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213e';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213e';
+import { BleArmbandManager } from './ble-armband.js?v=20261213e';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213e';
+import { OvernightSimulator } from './simulator.js?v=20261213e';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213e';
 
-const LATEST_HUB_BUILD = 2026121303;
+const LATEST_HUB_BUILD = 2026121304;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
@@ -656,7 +656,7 @@ class SolaceApp {
     const windLabel = this._fmtHM(pos.winddownStartMin);
 
     if ($('chkModalAcLedAlreadyOff')) {
-      $('chkModalAcLedAlreadyOff').checked = !!this.lastHubStatus?.acLedSilenced;
+      $('chkModalAcLedAlreadyOff').checked = false;
     }
     if ($('preSleepStageBadge')) {
       $('preSleepStageBadge').textContent =
@@ -740,8 +740,10 @@ class SolaceApp {
       await this._startScheduledSleepAudio(initVol);
     }
 
-    if (!simulated && opts.skipAcLedTap) {
-      this.api.sendHubCommand('set_ac_led_state', { silenced: true }, this.settings.localHubUrl).catch(() => {});
+    if (!simulated) {
+      await this.api
+        .sendHubCommand('set_ac_led_state', { silenced: !!opts.skipAcLedTap }, this.settings.localHubUrl)
+        .catch(() => {});
     }
 
     $('eventFeed').innerHTML = '';
