@@ -42,7 +42,7 @@ export const DEFAULT_SETTINGS = {
   allNightAudioEnabled: true,
   allNightWhisperFloorPct: 55,
   syncedPacerEnabled: false,
-  syncedPacerStyle: 'vagal_harmonic_tide', // 'vagal_harmonic_tide' | 'cardiac_pendulum'
+  syncedPacerStyle: 'vagal_harmonic_tide', // 'vagal_harmonic_tide' | 'velvet_ocean_swell' | 'singing_bowl_halo'
   syncedPacerDepthPct: 36,
   syncedPacerKeepSteadyInDeep: true,
   onsetRampEnabled: false,
@@ -91,6 +91,12 @@ export const DEFAULT_SETTINGS = {
   sunriseEndWarmthK: 5000, // Crisp natural morning sunlight (strong 480nm melanopic peak without harsh 6500K glare)
   liveLightBriPct: 85,
   liveLightWarmthPct: 85,
+  liveLightHue: 28,
+  liveLightSatPct: 0,
+  liveLightKelvin: 5000,
+  liveLightColorMode: 'white',
+  liveLightTarget: 'both', // 'both' | 'lifx' | 'corner'
+  cornerLampSync: true,
   dawnChorusEnabled: true,
   dawnChorusMaxVolPct: 68,
   wakeChimeEnabled: true,
