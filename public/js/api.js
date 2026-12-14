@@ -25,6 +25,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
+  settingsRev: 202612132,
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
@@ -32,16 +33,17 @@ export const DEFAULT_SETTINGS = {
   weekendWakeStart: '10:30',
   weekendExtraHours: 4.1667,
   weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
+  timeZone: 'America/Denver',
   smartLightSleepWake: true,
   autoDailySunAndHeat: false,
 
   // Falling Asleep & All-Night Biometric REM-Safe Audio (Sandler 2016; Ngo 2013; Ermis 2010; Basner 2026; Osorio-Forero 2025)
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'pink_masking', // 'pink_masking' | 'biometric_rem_hum' | 'studio_hypnotic_master' | 'cello_harmonic_drone' | 'stereo_sleep_tones' | 'steady_rain' | 'brown_masking' | 'studio_file_master' | 'custom_track' | 'off'
+  onsetSoundMode: 'studio_hypnotic_master', // 'pink_masking' | 'biometric_rem_hum' | 'studio_hypnotic_master' | 'cello_harmonic_drone' | 'stereo_sleep_tones' | 'steady_rain' | 'brown_masking' | 'studio_file_master' | 'custom_track' | 'off'
   onsetVolumePct: 24,
   allNightAudioEnabled: true,
   allNightWhisperFloorPct: 55,
-  syncedPacerEnabled: false,
+  syncedPacerEnabled: true,
   syncedPacerStyle: 'vagal_harmonic_tide', // 'vagal_harmonic_tide' | 'velvet_ocean_swell' | 'singing_bowl_halo'
   syncedPacerDepthPct: 36,
   syncedPacerKeepSteadyInDeep: true,
@@ -72,14 +74,14 @@ export const DEFAULT_SETTINGS = {
   hrJumpStopBpm: 8,
   movementCutoffPct: 18,
   cooldownSec: 25,
-  calmRescueEnabled: false,
+  calmRescueEnabled: true,
   calmRescueSpikeThreshold: 14,
-  calmRescueVolumePct: 38,
+  calmRescueVolumePct: 24,
 
   // Bedside LIFX Lighting (Pre-10:30 PM Wind-Down -> 1% ~630nm Red BY 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 120,
-  sunsetStartWarmthK: 1800,
+  sunsetDurationMin: 150,
+  sunsetStartWarmthK: 2600,
   sunsetStartBriPct: 45,
   sunsetEndZeroBlueRed: true,
   sunsetFinishByBedtime: false,
@@ -115,10 +117,11 @@ export const DEFAULT_SETTINGS = {
   acSeasonMode: 'summer_cool', // 'summer_cool' | 'winter_heat_hold'
   acCoolOnSleep: false,
   acDisplayLightOff: true,
-  acColdGuardEnabled: false,
+  acColdGuardEnabled: true,
   acColdGuardAction: 'step_up', // 'step_up' | 'turn_off'
   acColdGuardAfterHours: 4.5,
-  acColdGuardOnRestless: false,
+  acColdGuardOnRestless: true,
+  acColdGuardTimerFallback: false,
 
   // Future Water-Cooled Bed Pad (HydroSnooze or any IR water mattress cooler)
   bedPadEnabled: false,
@@ -146,7 +149,7 @@ export const DEFAULT_SETTINGS = {
   rokuTvAutoOffOnSleep: true,
   rokuTvMorningRestore: false,
   rokuTvOnlyRestoreIfUsed: true,
-  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
   rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info',
   rokuTvStepDelayMs: 650,
 
@@ -170,7 +173,7 @@ export const DEFAULT_SETTINGS = {
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler - default 7:20 AM)
   masterAllOffEnabled: false,
-  masterAllOffTime: '07:00',
+  masterAllOffTime: '07:20',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
   masterAllOffTargets: {
     heat: false,
@@ -194,12 +197,6 @@ export const DEFAULT_SETTINGS = {
     tv: { enabled: false, onTime: '22:30', offTime: '07:00', days: 'all' },
     pandora: { enabled: false, onTime: '06:45', offTime: '07:00', days: 'all' },
   },
-
-  // Gentle Morning Chime Backup & Dawn Rain/Birdsong
-  wakeChimeEnabled: true,
-  wakeChimeVolumePct: 32,
-  dawnChorusEnabled: true,
-  dawnChorusMaxVolPct: 48,
 
   // VIP Cat Spa Sanctuary (Dedicated Cat Room Climate Puck, Heated Bed, Cat Music & Decoy Treat Schedule)
   catMusicMode: 'purr_nursing_harp', // 'purr_nursing_harp' | 'pure_mother_purr' | 'hearth_window_birds'
@@ -258,6 +255,9 @@ export function mergeWithDefaults(raw = {}) {
     merged.onsetSoundMode = 'steady_rain';
     if (raw && raw.syncedPacerEnabled === undefined) merged.syncedPacerEnabled = true;
   }
+  if (merged.syncedPacerStyle === 'cardiac_pendulum') {
+    merged.syncedPacerStyle = 'singing_bowl_halo';
+  }
   merged.weekendExtraHours = Math.min(6, Math.max(0.5, Number(merged.weekendExtraHours ?? 3)));
   merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, Number(merged.allNightWhisperFloorPct ?? 55)));
   merged.syncedPacerDepthPct = Math.min(75, Math.max(10, Number(merged.syncedPacerDepthPct ?? 36)));
@@ -289,6 +289,29 @@ export function mergeWithDefaults(raw = {}) {
     };
   }
   merged.weeklySchedule = weekly;
+  // One-time upgrade migration to Release 202612132 (scientific audio defaults, Bose ceiling, biometric cold rescue, Mon 6:20 AM)
+  if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612132) {
+    merged.onsetSoundMode = raw.onsetSoundMode === 'custom_track' ? 'custom_track' : 'studio_hypnotic_master';
+    merged.allNightAudioEnabled = true;
+    merged.syncedPacerEnabled = true;
+    merged.syncedPacerStyle = 'vagal_harmonic_tide';
+    merged.deepPinkEnabled = false;
+    merged.calmRescueEnabled = true;
+    merged.calmRescueVolumePct = Math.min(Number(merged.calmRescueVolumePct ?? 24), Number(merged.onsetVolumePct ?? 24));
+    merged.acColdGuardEnabled = true;
+    merged.acColdGuardOnRestless = true;
+    merged.acColdGuardAction = 'step_up';
+    merged.acColdGuardTimerFallback = false;
+    merged.wakeWindowStart = '06:20';
+    merged.wakeWindowEnd = '06:35';
+    ['mon', 'tue', 'wed', 'thu', 'fri'].forEach((dk) => {
+      merged.weeklySchedule[dk] = {
+        ...merged.weeklySchedule[dk],
+        wakeTime: '06:20',
+      };
+    });
+    merged.settingsRev = 202612132;
+  }
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
     nightsAnalyzed: Number(rawLearn.nightsAnalyzed) || 0,
