@@ -103,6 +103,7 @@ export const DEFAULT_SETTINGS = {
   dawnChorusMaxVolPct: 68,
   wakeChimeEnabled: true,
   wakeChimeVolumePct: 55,
+  wakeSoundLeadMin: 2,
   morningVolumeBoostPct: 20,
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Light 10-Min Morning Warm-Up)
