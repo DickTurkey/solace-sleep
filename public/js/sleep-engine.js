@@ -93,6 +93,7 @@ export class OvernightSleepEngine {
     this.sleepConfidencePct = 0;
     this.biometricSleepVerified = false;
     this.didNoArmbandLampCourtesyOff = false;
+    this.didAcQuietArm = false;
     this.timeline = [];
     this.events = [];
 
@@ -258,6 +259,14 @@ export class OvernightSleepEngine {
     return minsUntilWake <= 0 && minsUntilWake >= -240;
   }
 
+  _armAcLedOnce() {
+    if (!this.simulatedMode && this.settings.acEnabled && this.settings.acDisplayLightOff && !this.skipAcLedTap && !this.didAcQuietArm) {
+      this.didAcQuietArm = true;
+      this._roomAction('ac_quiet_arm', { displayOff: true, force: true });
+      this._logEvent('Tapped Carrier AC LED button once to turn off front numbers and silence AC beeps for the night.');
+    }
+  }
+
   _enterWinddownStage(pos, fromArmed = false) {
     const scheduledVol = Math.max(4, Math.min(100, Number(pos.initialVolPct ?? this.settings.onsetVolumePct ?? 24)));
     this.currentOnsetVolPct = scheduledVol;
@@ -285,6 +294,7 @@ export class OvernightSleepEngine {
         initialProgress: pos.progress || 0,
       });
     }
+    this._armAcLedOnce();
   }
 
   _enterPostBedtimeStage(pos, fromEarlierStage = false) {
@@ -325,10 +335,7 @@ export class OvernightSleepEngine {
       this._roomAction('cat_pad_on', { plugIp: this.settings.catPadPlugIp || '' });
       this._logEvent("Turned on your cat's heated pad in his room so he stays cozy all night.");
     }
-    if (!this.simulatedMode && this.settings.acEnabled && this.settings.acDisplayLightOff && !this.skipAcLedTap) {
-      this._roomAction('ac_quiet_arm', { displayOff: true });
-      this._logEvent('Tapped Carrier AC LED button once to turn off front numbers and silence AC beeps for the night.');
-    }
+    this._armAcLedOnce();
     if (!this.simulatedMode && this.settings.rokuTvEnabled && this.settings.rokuTvNightModeAtBedtime && !this.didTvNightMode) {
       this.didTvNightMode = true;
       this._roomAction('tv_night_mode_on', {
