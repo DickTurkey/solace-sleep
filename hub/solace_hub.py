@@ -65,13 +65,22 @@ CONFIG_FILE = BASE_DIR / "hub_config.json"
 IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
 PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
 LIFX_CACHE_FILE = BASE_DIR / "lifx_bulbs_local.json"
+CORNER_LAMP_CACHE_FILE = BASE_DIR / "corner_lamp_ble_local.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121208
+HUB_BUILD = 2026121301
+_BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
+
+
+def _get_ble_scan_lock() -> asyncio.Lock:
+    global _BLE_SCAN_LOCK
+    if _BLE_SCAN_LOCK is None:
+        _BLE_SCAN_LOCK = asyncio.Lock()
+    return _BLE_SCAN_LOCK
 
 
 def _hold_windows_background_awake_allow_screen_off():
@@ -412,6 +421,459 @@ class LifxLanController:
 
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
                 await asyncio.sleep(step_sec)
+
+        self._active_ramp_task = asyncio.create_task(_runner())
+
+
+# =============================================================================
+# 1B. ALFOLIVE BLUETOOTH CORNER FLOOR LAMP CONTROLLER (BLEAK MULTI-PROFILE GATT)
+# =============================================================================
+class CornerBleLampController:
+    """
+    Direct local Bluetooth LE controller for Alfolive RGB/RGBIC corner floor lamps.
+    Auto-detects and speaks all major BLE corner-lamp GATT protocols:
+      - BLEDOM / ELK-BLEDOM / MELK / LotusLamp (0xFFF3)
+      - Triones / HappyLighting / Magic Lantern / QHM (0xFFD9 / 0xFFE1)
+      - BJ_LED / MohuanLED (0xEE01 / 0xFFE1)
+      - Zengge / LEDnet / Magic Home BLE (0xFF01 / 0xFFF3)
+      - Ailofy / Govee / Ihoment 20-byte XOR frame (00010203-0405-0607-0809-0a0b0c0d2b11)
+    """
+
+    KNOWN_NAME_TOKENS = (
+        "alfolive", "ailofy", "bledom", "elk-", "melk", "lotus", "triones",
+        "happylighting", "magic", "lednet", "bj_led", "mohuan", "qhm-",
+        "ks03", "duoco", "melpo", "ihoment", "govee", "sp611", "sp110",
+        "banlan", "ledble", "rgbic", "corner",
+    )
+    KNOWN_SERVICE_TOKENS = ("fff0", "ffd5", "ffe0", "ee00", "ff00", "00010203-0405")
+    EXCLUDED_NAME_TOKENS = ("coros", "coospo", "hw807", "hw706", "hw9", "bose", "roku", "surface", "iphone", "macbook", "airpods")
+
+    def __init__(self):
+        self.address: Optional[str] = None
+        self.name: Optional[str] = None
+        self.profile: Optional[str] = None
+        self.write_char_uuid: Optional[str] = None
+        self.connected: bool = False
+        self.sync_with_lifx: bool = True
+        self.last_candidates: List[Dict[str, str]] = []
+        self._client: Any = None
+        self._op_lock = asyncio.Lock()
+        self._active_ramp_task: Optional[asyncio.Task] = None
+        self._load_cache()
+
+    def _load_cache(self):
+        if CORNER_LAMP_CACHE_FILE.exists():
+            try:
+                d = json.loads(CORNER_LAMP_CACHE_FILE.read_text("utf-8"))
+                self.address = str(d.get("address") or "").strip() or None
+                self.name = str(d.get("name") or "").strip() or None
+                self.profile = str(d.get("profile") or "").strip() or None
+                self.write_char_uuid = str(d.get("writeCharUuid") or "").strip() or None
+                self.sync_with_lifx = bool(d.get("syncWithLifx", True))
+            except Exception:
+                pass
+
+    def _save_cache(self):
+        try:
+            CORNER_LAMP_CACHE_FILE.write_text(
+                json.dumps(
+                    {
+                        "address": self.address,
+                        "name": self.name,
+                        "profile": self.profile,
+                        "writeCharUuid": self.write_char_uuid,
+                        "syncWithLifx": self.sync_with_lifx,
+                    },
+                    indent=2,
+                ),
+                "utf-8",
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _kelvin_to_rgb(kelvin: int) -> tuple:
+        k = max(1500, min(9000, int(kelvin)))
+        if k <= 1750:
+            # Zero-blue candle ember below 1750K
+            u = (k - 1500) / 250.0
+            return (255, int(72 + 44 * u), 0)
+        temp = k / 100.0
+        if temp <= 66.0:
+            r = 255.0
+            g = 99.4708025861 * math.log(max(1.0, temp)) - 161.1195681661
+            b = 0.0 if temp <= 19.0 else (138.5177312231 * math.log(temp - 10.0) - 305.0447927307)
+        else:
+            r = 329.698727446 * ((temp - 60.0) ** -0.1332047592)
+            g = 288.1221695283 * ((temp - 60.0) ** -0.0755148492)
+            b = 255.0
+        return (
+            max(0, min(255, int(round(r)))),
+            max(0, min(255, int(round(g)))),
+            max(0, min(255, int(round(b)))),
+        )
+
+    @classmethod
+    def hsbk_to_rgb(cls, hue_deg: float, sat_pct: float, bri_pct: float, kelvin: int = 3500) -> tuple:
+        bri = max(0.0, min(100.0, float(bri_pct)))
+        if bri <= 0.2:
+            return (0, 0, 0)
+        sat = max(0.0, min(100.0, float(sat_pct))) / 100.0
+        h = (float(hue_deg) % 360.0) / 60.0
+        c = 1.0
+        x = 1.0 - abs((h % 2.0) - 1.0)
+        if h < 1:
+            hr, hg, hb = c, x, 0.0
+        elif h < 2:
+            hr, hg, hb = x, c, 0.0
+        elif h < 3:
+            hr, hg, hb = 0.0, c, x
+        elif h < 4:
+            hr, hg, hb = 0.0, x, c
+        elif h < 5:
+            hr, hg, hb = x, 0.0, c
+        else:
+            hr, hg, hb = c, 0.0, x
+
+        wr, wg, wb = cls._kelvin_to_rgb(kelvin)
+        mix_r = wr * (1.0 - sat) + (hr * 255.0) * sat
+        mix_g = wg * (1.0 - sat) + (hg * 255.0) * sat
+        mix_b = wb * (1.0 - sat) + (hb * 255.0) * sat
+
+        # Perceptual low-end floor so 1% dark sleep red outputs [4, 0, 0] instead of rounding to 0
+        scale = (bri / 100.0) ** 1.35
+        if bri <= 2.5:
+            scale = max(0.016, scale)
+        r = max(0, min(255, int(round(mix_r * scale))))
+        g = max(0, min(255, int(round(mix_g * scale))))
+        b = max(0, min(255, int(round(mix_b * scale))))
+        if r == 0 and g == 0 and b == 0 and bri > 0.2:
+            if mix_r >= mix_g and mix_r >= mix_b:
+                r = 3
+            elif mix_g >= mix_b:
+                g = 3
+            else:
+                b = 3
+        return (r, g, b)
+
+    @staticmethod
+    def _xor20(prefix: List[int]) -> bytes:
+        arr = (prefix + [0] * 19)[:19]
+        chk = 0
+        for v in arr:
+            chk ^= (v & 0xFF)
+        arr.append(chk)
+        return bytes(arr)
+
+    async def discover(self, explicit_address: str = "", timeout: float = 4.8) -> Dict[str, Any]:
+        if BleakScanner is None or BleakClient is None:
+            return {"ok": False, "message": "Bluetooth LE library (bleak) is not available on this computer."}
+        exp = str(explicit_address or "").strip().lower()
+        candidates: List[Dict[str, Any]] = []
+        best = None
+
+        async with _get_ble_scan_lock():
+            try:
+                adv_map = await BleakScanner.discover(timeout=timeout, return_adv=True)
+                items = list(adv_map.values())
+            except TypeError:
+                devs = await BleakScanner.discover(timeout=timeout)
+                items = [(d, None) for d in devs]
+            except Exception as exc:
+                return {"ok": False, "message": f"Bluetooth scan error: {exc}"}
+
+        for dev, adv in items:
+            addr = str(getattr(dev, "address", "") or "").strip()
+            if not addr:
+                continue
+            raw_name = (getattr(dev, "name", None) or getattr(adv, "local_name", None) or "").strip()
+            low_name = raw_name.lower()
+            if any(ex in low_name for ex in self.EXCLUDED_NAME_TOKENS):
+                continue
+            uuids = [str(u).lower() for u in (getattr(adv, "service_uuids", None) or [])]
+            rssi = int(getattr(adv, "rssi", None) or getattr(dev, "rssi", None) or -95)
+
+            name_hit = any(tok in low_name for tok in self.KNOWN_NAME_TOKENS)
+            svc_hit = any(any(st in u for st in self.KNOWN_SERVICE_TOKENS) for u in uuids)
+            is_explicit = bool(exp and addr.lower() == exp)
+            is_cached = bool(self.address and addr.lower() == self.address.lower())
+
+            if is_explicit or is_cached or name_hit or svc_hit or raw_name:
+                score = (
+                    (1000 if is_explicit else 0)
+                    + (600 if is_cached else 0)
+                    + (400 if "alfolive" in low_name or "ailofy" in low_name else 0)
+                    + (260 if name_hit else 0)
+                    + (200 if svc_hit else 0)
+                    + max(0, 100 + rssi)
+                )
+                entry = {
+                    "address": addr,
+                    "name": raw_name or f"Bluetooth Device ({addr[-5:]})",
+                    "matchedLamp": bool(name_hit or svc_hit or is_explicit or is_cached),
+                    "score": score,
+                    "rssi": rssi,
+                }
+                candidates.append(entry)
+                if entry["matchedLamp"] and (best is None or score > best["score"]):
+                    best = entry
+
+        candidates.sort(key=lambda x: x["score"], reverse=True)
+        self.last_candidates = [
+            {"address": c["address"], "name": c["name"], "matchedLamp": c["matchedLamp"], "rssi": c["rssi"]}
+            for c in candidates[:12]
+        ]
+
+        if best:
+            self.address = best["address"]
+            self.name = best["name"]
+            conn = await self.ensure_connected()
+            self._save_cache()
+            return {
+                "ok": bool(conn),
+                "connected": bool(conn),
+                "address": self.address,
+                "name": self.name,
+                "profile": self.profile,
+                "candidates": self.last_candidates,
+                "message": (
+                    f"Connected to {self.name} ({self.profile or 'BLE RGB'})!"
+                    if conn
+                    else f"Found {self.name}, but it refused Bluetooth connection (close the Alfolive phone app once so your PC can connect)."
+                ),
+            }
+
+        return {
+            "ok": False,
+            "connected": False,
+            "candidates": self.last_candidates,
+            "message": "No Alfolive lamp matched automatically yet. Close the Alfolive app on your phone so the lamp advertises on Bluetooth, or pick your lamp from the nearby Bluetooth list.",
+        }
+
+    def _detect_profile_from_services(self, client: Any):
+        low_name = (self.name or "").lower()
+        writable_chars: List[tuple] = []
+        for svc in getattr(client, "services", []) or []:
+            svc_u = str(svc.uuid).lower()
+            for ch in getattr(svc, "characteristics", []) or []:
+                props = set(getattr(ch, "properties", []) or [])
+                if "write" in props or "write-without-response" in props:
+                    ch_u = str(ch.uuid).lower()
+                    writable_chars.append((svc_u, ch_u, "write-without-response" in props))
+
+        # Priority 1: Ailofy / Govee / Ihoment 20-byte XOR characteristic
+        for _su, cu, _wnr in writable_chars:
+            if "00010203-0405-0607-0809-0a0b0c0d2b11" in cu:
+                self.profile = "ailofy_xor20"
+                self.write_char_uuid = cu
+                return
+
+        # Priority 2: BJ_LED / MohuanLED
+        if "bj_led" in low_name or "mohuan" in low_name:
+            for _su, cu, _wnr in writable_chars:
+                if "ee01" in cu or "ffe1" in cu or "fff3" in cu:
+                    self.profile = "bj_led"
+                    self.write_char_uuid = cu
+                    return
+
+        # Priority 3: Zengge / LEDnet
+        if "lednet" in low_name or "zengge" in low_name:
+            for _su, cu, _wnr in writable_chars:
+                if "ff01" in cu or "fff3" in cu or "ffe1" in cu:
+                    self.profile = "zengge"
+                    self.write_char_uuid = cu
+                    return
+
+        # Priority 4: BLEDOM / ELK-BLEDOM / LotusLamp (0xFFF3)
+        for _su, cu, _wnr in writable_chars:
+            if "0000fff3-" in cu or cu.endswith("fff3"):
+                self.profile = "bledom"
+                self.write_char_uuid = cu
+                return
+
+        # Priority 5: Triones / HappyLighting / Magic Lantern (0xFFD9 or 0xFFE1)
+        for _su, cu, _wnr in writable_chars:
+            if "0000ffd9-" in cu or "0000ffe1-" in cu or "0000fff1-" in cu:
+                self.profile = "triones"
+                self.write_char_uuid = cu
+                return
+
+        # Fallback: First non-GAP/GATT writable characteristic using dual BLEDOM+Triones frames
+        for su, cu, _wnr in writable_chars:
+            if not su.startswith("00001800-") and not su.startswith("00001801-"):
+                self.profile = "universal_dual"
+                self.write_char_uuid = cu
+                return
+
+    async def ensure_connected(self) -> bool:
+        if BleakClient is None or not self.address:
+            return False
+        if self._client is not None and getattr(self._client, "is_connected", False):
+            self.connected = True
+            return True
+        try:
+            client = BleakClient(self.address, timeout=7.5)
+            await client.connect()
+            if getattr(client, "is_connected", False):
+                self._client = client
+                self.connected = True
+                self._detect_profile_from_services(client)
+                self._save_cache()
+                return True
+        except Exception as exc:
+            print(f"[CornerLamp] Connect standby ({self.address}): {exc}")
+        self.connected = False
+        self._client = None
+        return False
+
+    async def _write_packets(self, packets: List[bytes]) -> bool:
+        async with self._op_lock:
+            if not await self.ensure_connected() or not self.write_char_uuid:
+                return False
+            try:
+                for pkt in packets:
+                    await self._client.write_gatt_char(self.write_char_uuid, pkt, response=False)
+                    await asyncio.sleep(0.035)
+                return True
+            except Exception:
+                # Retry once with response=True or fresh reconnect
+                try:
+                    for pkt in packets:
+                        await self._client.write_gatt_char(self.write_char_uuid, pkt, response=True)
+                        await asyncio.sleep(0.035)
+                    return True
+                except Exception as exc:
+                    print(f"[CornerLamp] Write retry note: {exc}")
+                    self.connected = False
+                    try:
+                        await self._client.disconnect()
+                    except Exception:
+                        pass
+                    self._client = None
+                    return False
+
+    async def set_power(self, on: bool) -> bool:
+        if not self.address:
+            return False
+        prof = self.profile or "universal_dual"
+        pkts: List[bytes] = []
+        if prof == "ailofy_xor20":
+            pkts.append(self._xor20([0x33, 0x01, 0x01 if on else 0x00]))
+        elif prof == "bj_led":
+            pkts.append(bytes([0x69, 0x96, 0x02, 0x01, 0x01 if on else 0x00]))
+        elif prof == "zengge":
+            pkts.append(bytes([0x71, 0x23, 0x0F, 0xA3]) if on else bytes([0x71, 0x24, 0x0F, 0xA4]))
+        elif prof == "bledom":
+            pkts.append(
+                bytes([0x7E, 0x00, 0x04, 0xF0 if on else 0x00, 0x00, 0x01 if on else 0x00, 0xFF, 0x00, 0xEF])
+            )
+        elif prof == "triones":
+            pkts.append(bytes([0xCC, 0x23 if on else 0x24, 0x33]))
+        else:
+            pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0 if on else 0x00, 0x00, 0x01 if on else 0x00, 0xFF, 0x00, 0xEF]))
+            pkts.append(bytes([0xCC, 0x23 if on else 0x24, 0x33]))
+        return await self._write_packets(pkts)
+
+    async def set_hsbk(self, hue_deg: float, sat_pct: float, bri_pct: float, kelvin: int = 3500) -> bool:
+        if not self.address:
+            return False
+        if bri_pct <= 0.3:
+            return await self.set_power(False)
+        r, g, b = self.hsbk_to_rgb(hue_deg, sat_pct, bri_pct, kelvin)
+        prof = self.profile or "universal_dual"
+        pkts: List[bytes] = []
+        if prof == "ailofy_xor20":
+            bri255 = max(2, min(255, int(round(bri_pct * 2.55))))
+            # Unscaled RGB when sending separate hardware brightness byte
+            ur, ug, ub = self.hsbk_to_rgb(hue_deg, sat_pct, 100.0, kelvin)
+            pkts.append(self._xor20([0x33, 0x01, 0x01]))
+            pkts.append(self._xor20([0x33, 0x04, bri255]))
+            pkts.append(self._xor20([0x33, 0x05, 0x02, ur, ug, ub]))
+            pkts.append(self._xor20([0x33, 0x05, 0x15, 0x01, ur, ug, ub, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F]))
+        elif prof == "bj_led":
+            pkts.append(bytes([0x69, 0x96, 0x02, 0x01, 0x01]))
+            pkts.append(bytes([0x69, 0x96, 0x05, 0x02, r, g, b]))
+        elif prof == "zengge":
+            body = [0x31, r, g, b, 0x00, 0x00, 0x0F]
+            body.append(sum(body) & 0xFF)
+            pkts.append(bytes([0x71, 0x23, 0x0F, 0xA3]))
+            pkts.append(bytes(body))
+        elif prof == "bledom":
+            pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]))
+            pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF]))
+        elif prof == "triones":
+            pkts.append(bytes([0xCC, 0x23, 0x33]))
+            pkts.append(bytes([0x56, r, g, b, 0x00, 0xF0, 0xAA]))
+        else:
+            pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]))
+            pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF]))
+            pkts.append(bytes([0xCC, 0x23, 0x33]))
+            pkts.append(bytes([0x56, r, g, b, 0x00, 0xF0, 0xAA]))
+        return await self._write_packets(pkts)
+
+    def cancel_ramp(self):
+        if self._active_ramp_task and not self._active_ramp_task.done():
+            self._active_ramp_task.cancel()
+        self._active_ramp_task = None
+
+    def start_sunset(
+        self,
+        lifx_ref: LifxLanController,
+        duration_min: float = 120,
+        start_warmth_k: int = 2600,
+        end_zero_blue_red: bool = True,
+        start_bri_pct: float = 45.0,
+        initial_progress: float = 0.0,
+    ):
+        self.cancel_ramp()
+        if not self.address or not self.sync_with_lifx:
+            return
+
+        async def _runner():
+            p0 = max(0.0, min(0.99, float(initial_progress)))
+            rem_min = max(0.5, float(duration_min) * (1.0 - p0))
+            total_sec = max(15.0, rem_min * 60.0)
+            steps = max(12, int(total_sec / 20))
+            step_sec = total_sec / steps
+            h0, s0, b0, k0 = lifx_ref._sunset_hsbk(p0, start_warmth_k, end_zero_blue_red, start_bri_pct)
+            await self.set_hsbk(h0, s0, b0, k0)
+            for i in range(1, steps + 1):
+                await asyncio.sleep(step_sec)
+                t = p0 + (1.0 - p0) * (i / steps)
+                hue, sat, bri, kel = lifx_ref._sunset_hsbk(t, start_warmth_k, end_zero_blue_red, start_bri_pct)
+                await self.set_hsbk(hue, sat, bri, kel)
+            await self.set_hsbk(0.0, 100.0, 1.0, 1500)
+
+        self._active_ramp_task = asyncio.create_task(_runner())
+
+    def start_sunrise(self, duration_min: float = 20, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5000):
+        self.cancel_ramp()
+        if not self.address or not self.sync_with_lifx:
+            return
+
+        async def _runner():
+            total_sec = max(15.0, float(duration_min) * 60.0)
+            steps = max(16, int(total_sec / 12))
+            step_sec = total_sec / steps
+            await self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500)
+            for i in range(1, steps + 1):
+                await asyncio.sleep(step_sec)
+                t = i / steps
+                bri = start_pct + (max_pct - start_pct) * (t ** 2.3)
+                if t < 0.22:
+                    u = t / 0.22
+                    hue, sat, kel = (335.0 + 28.0 * u) % 360.0, 92.0 + 6.0 * u, 1500
+                elif t < 0.55:
+                    u = (t - 0.22) / 0.33
+                    hue, sat, kel = 4.0 + 24.0 * u, 96.0 - 34.0 * u, int(1600 + 1100 * u)
+                elif t < 0.82:
+                    u = (t - 0.55) / 0.27
+                    hue, sat, kel = 28.0 + 10.0 * u, 62.0 - 44.0 * u, int(2700 + 1300 * u)
+                else:
+                    u = (t - 0.82) / 0.18
+                    target_k = max(4200, min(6500, int(end_warmth_k or 5000)))
+                    hue, sat, kel = 38.0, max(0.0, 18.0 * (1.0 - u)), int(4000 + (target_k - 4000) * u)
+                await self.set_hsbk(hue, sat, bri, kel)
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
@@ -1617,22 +2079,18 @@ class CoospoArmbandMonitor:
                     if 6.0 <= est <= 24.0:
                         return round(est, 1)
         if len(self._hr_buf) >= 12:
-            smooth_hr = []
-            for i in range(1, len(self._hr_buf) - 1):
-                t = self._hr_buf[i][0]
-                v = (self._hr_buf[i - 1][1] + self._hr_buf[i][1] + self._hr_buf[i + 1][1]) / 3.0
-                smooth_hr.append((t, v))
-            mean_hr = sum(x[1] for x in smooth_hr) / len(smooth_hr)
+            mean_hr = sum(x[1] for x in self._hr_buf) / len(self._hr_buf)
             peaks_hr = []
-            for i in range(1, len(smooth_hr) - 1):
-                if smooth_hr[i][1] > smooth_hr[i - 1][1] and smooth_hr[i][1] >= smooth_hr[i + 1][1] and smooth_hr[i][1] > mean_hr + 0.18:
-                    if not peaks_hr or smooth_hr[i][0] - peaks_hr[-1] >= 2.6:
-                        peaks_hr.append(smooth_hr[i][0])
+            for i in range(1, len(self._hr_buf) - 1):
+                cur_v = self._hr_buf[i][1]
+                if cur_v > self._hr_buf[i - 1][1] and cur_v >= self._hr_buf[i + 1][1] and cur_v > mean_hr + 0.35:
+                    if not peaks_hr or self._hr_buf[i][0] - peaks_hr[-1] >= 3.1:
+                        peaks_hr.append(self._hr_buf[i][0])
             if len(peaks_hr) >= 3:
                 span_min = (peaks_hr[-1] - peaks_hr[0]) / 60.0
-                if span_min > 0.18:
+                if span_min > 0.20:
                     est = (len(peaks_hr) - 1) / span_min
-                    if 7.0 <= est <= 22.0:
+                    if 9.5 <= est <= 20.0:
                         return round(est, 1)
         return None
 
@@ -1643,17 +2101,18 @@ class CoospoArmbandMonitor:
         while True:
             try:
                 target = None
-                try:
-                    adv_map = await BleakScanner.discover(timeout=5.0, return_adv=True)
-                    for dev, adv in adv_map.values():
-                        uuids = [str(u).lower() for u in (getattr(adv, "service_uuids", None) or [])]
-                        nm = ((dev.name or "") + " " + (getattr(adv, "local_name", None) or "")).lower()
-                        if HR_SERVICE_UUID in uuids or any(k in nm for k in ("coospo", "hw807", "hw706", "hw9")):
-                            target = dev
-                            break
-                except TypeError:
-                    devices = await BleakScanner.discover(timeout=5.0, service_uuids=[HR_SERVICE_UUID])
-                    target = devices[0] if devices else None
+                async with _get_ble_scan_lock():
+                    try:
+                        adv_map = await BleakScanner.discover(timeout=5.0, return_adv=True)
+                        for dev, adv in adv_map.values():
+                            uuids = [str(u).lower() for u in (getattr(adv, "service_uuids", None) or [])]
+                            nm = ((dev.name or "") + " " + (getattr(adv, "local_name", None) or "")).lower()
+                            if HR_SERVICE_UUID in uuids or any(k in nm for k in ("coospo", "coros", "hw807", "hw706", "hw9")):
+                                target = dev
+                                break
+                    except TypeError:
+                        devices = await BleakScanner.discover(timeout=5.0, service_uuids=[HR_SERVICE_UUID])
+                        target = devices[0] if devices else None
 
                 if not target:
                     await asyncio.sleep(6.0)
@@ -1682,6 +2141,7 @@ class SolaceBedroomHub:
     def __init__(self):
         self.config = self._load_config()
         self.lifx = LifxLanController()
+        self.corner_lamp = CornerBleLampController()
         self.puck = BestConPuckController()
         self.kasa = KasaSmartPlugController()
         self.roku = RokuTvController()
@@ -1785,6 +2245,13 @@ class SolaceBedroomHub:
             "cloudPaired": bool(self.config.get("cloud_url") and self.config.get("hub_token")),
             "lifxCount": len(self.lifx.lights),
             "lifxLabels": [v["label"] for v in self.lifx.lights.values()],
+            "cornerLampPaired": bool(self.corner_lamp.address),
+            "cornerLampConnected": bool(self.corner_lamp.connected),
+            "cornerLampName": self.corner_lamp.name,
+            "cornerLampAddress": self.corner_lamp.address,
+            "cornerLampProfile": self.corner_lamp.profile,
+            "cornerLampSync": bool(self.corner_lamp.sync_with_lifx),
+            "cornerLampCandidates": self.corner_lamp.last_candidates,
             "puckConnected": self.puck.device is not None,
             "puckIp": self.puck.ip,
             "downstairsPuckIp": self.puck.downstairs_ip,
@@ -1812,6 +2279,7 @@ class SolaceBedroomHub:
             "settingsUpdatedAt": self.settings_updated_at,
             "lastUiEvent": self.last_ui_event,
             "acLedSilenced": self.ac_led_silenced,
+            "fireplaceHeatActive": self.fireplace_heat_active,
             "windowsQuietActive": self.windows_quiet_active,
             "hubBuild": HUB_BUILD,
         }
@@ -1824,10 +2292,44 @@ class SolaceBedroomHub:
         loop = asyncio.get_running_loop()
         print(f"[Hub] Executing: {command_type} {payload}")
 
-        # --- LIFX Lighting ---
+        # --- LIFX & Alfolive Bluetooth Corner Lamp Lighting ---
         if command_type == "discover_lights":
             lights = await loop.run_in_executor(None, self.lifx.discover_sync, 2.2)
             return {"ok": True, "lights": lights}
+
+        if command_type == "discover_corner_lamp":
+            explicit_addr = str(payload.get("address", "") or "").strip()
+            return await self.corner_lamp.discover(explicit_address=explicit_addr, timeout=4.8)
+
+        if command_type == "pair_corner_lamp":
+            addr = str(payload.get("address", "") or "").strip()
+            name = str(payload.get("name", "") or "").strip()
+            if not addr:
+                return {"ok": False, "message": "Missing Bluetooth lamp address."}
+            self.corner_lamp.address = addr
+            if name:
+                self.corner_lamp.name = name
+            self.corner_lamp.profile = None
+            self.corner_lamp.write_char_uuid = None
+            ok = await self.corner_lamp.ensure_connected()
+            self.corner_lamp._save_cache()
+            return {
+                "ok": ok,
+                "connected": ok,
+                "address": self.corner_lamp.address,
+                "name": self.corner_lamp.name,
+                "profile": self.corner_lamp.profile,
+                "message": (
+                    f"Connected to {self.corner_lamp.name or addr} ({self.corner_lamp.profile or 'BLE'})!"
+                    if ok
+                    else "Could not connect over Bluetooth. Make sure the Alfolive phone app is closed so the lamp accepts your PC."
+                ),
+            }
+
+        if command_type == "corner_lamp_sync_set":
+            self.corner_lamp.sync_with_lifx = bool(payload.get("sync", True))
+            self.corner_lamp._save_cache()
+            return {"ok": True, "cornerLampSync": self.corner_lamp.sync_with_lifx}
 
         if command_type == "sunset_start":
             self.lifx.start_sunset(
@@ -1837,6 +2339,15 @@ class SolaceBedroomHub:
                 start_bri_pct=payload.get("startBriPct", 45.0),
                 initial_progress=payload.get("initialProgress", 0.0),
             )
+            if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
+                self.corner_lamp.start_sunset(
+                    lifx_ref=self.lifx,
+                    duration_min=payload.get("durationMin", 150),
+                    start_warmth_k=payload.get("startWarmthK", 2600),
+                    end_zero_blue_red=payload.get("endZeroBlueRed", True),
+                    start_bri_pct=payload.get("startBriPct", 45.0),
+                    initial_progress=payload.get("initialProgress", 0.0),
+                )
             return {"ok": True}
 
         if command_type == "sunrise_start":
@@ -1846,6 +2357,13 @@ class SolaceBedroomHub:
                 max_pct=payload.get("maxPct", 85),
                 end_warmth_k=payload.get("endWarmthK", 6000),
             )
+            if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
+                self.corner_lamp.start_sunrise(
+                    duration_min=payload.get("durationMin", 30),
+                    start_pct=payload.get("startPct", 1),
+                    max_pct=payload.get("maxPct", 85),
+                    end_warmth_k=payload.get("endWarmthK", 6000),
+                )
             return {"ok": True}
 
         if command_type == "light_zero_blue":
@@ -1853,6 +2371,9 @@ class SolaceBedroomHub:
             self.lifx.cancel_ramp()
             self.lifx.set_hsbk(0, 100, 4, 1500, duration_ms=1200)
             self.lifx.set_power(True, duration_ms=1200)
+            if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
+                self.corner_lamp.cancel_ramp()
+                asyncio.create_task(self.corner_lamp.set_hsbk(0, 100, 4, 1500))
             return {"ok": True}
 
         if command_type == "light_barely_visible_red":
@@ -1860,20 +2381,42 @@ class SolaceBedroomHub:
             self.lifx.cancel_ramp()
             self.lifx.set_hsbk(0, 100, 1, 1500, duration_ms=1500)
             self.lifx.set_power(True, duration_ms=1500)
+            if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
+                self.corner_lamp.cancel_ramp()
+                asyncio.create_task(self.corner_lamp.set_hsbk(0, 100, 1, 1500))
+            elif "corner_lamp_red" in self.puck.codes and self.corner_lamp.sync_with_lifx:
+                await loop.run_in_executor(None, self.puck.send_slot_sync, "corner_lamp_red")
             return {"ok": True}
 
         if command_type == "light_off":
-            self.lifx.cancel_ramp()
-            self.lifx.set_power(False, duration_ms=1200)
+            target = str(payload.get("target", "both") or "both").lower()
+            if target in ("both", "lifx"):
+                self.lifx.cancel_ramp()
+                self.lifx.set_power(False, duration_ms=1200)
+            if target == "corner" or (target == "both" and self.corner_lamp.sync_with_lifx):
+                self.corner_lamp.cancel_ramp()
+                if self.corner_lamp.address:
+                    asyncio.create_task(self.corner_lamp.set_power(False))
+                elif "corner_lamp_off" in self.puck.codes:
+                    await loop.run_in_executor(None, self.puck.send_slot_sync, "corner_lamp_off")
             return {"ok": True}
 
         if command_type == "light_set":
             bri = max(0.0, min(100.0, float(payload.get("brightnessPct", 70))))
             warmth = max(0.0, min(100.0, float(payload.get("warmthPct", 85))))
             dur_ms = max(150, min(5000, int(payload.get("durationMs", 450))))
-            self.lifx.cancel_ramp()
+            target = str(payload.get("target", "both") or "both").lower()
+            use_lifx = target in ("both", "lifx")
+            use_corner = target == "corner" or (target == "both" and self.corner_lamp.sync_with_lifx)
+            if use_lifx:
+                self.lifx.cancel_ramp()
+            if use_corner:
+                self.corner_lamp.cancel_ramp()
             if bri <= 0.5 or payload.get("power") is False:
-                self.lifx.set_power(False, duration_ms=dur_ms)
+                if use_lifx:
+                    self.lifx.set_power(False, duration_ms=dur_ms)
+                if use_corner and self.corner_lamp.address:
+                    asyncio.create_task(self.corner_lamp.set_power(False))
                 return {"ok": True, "brightnessPct": 0, "power": False}
             if warmth <= 25.0:
                 u = warmth / 25.0
@@ -1890,9 +2433,46 @@ class SolaceBedroomHub:
                 hue = 38.0
                 sat = max(0.0, 15.0 * (1.0 - u))
                 kel = int(3200 + 3300 * u)
-            self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
-            self.lifx.set_power(True, duration_ms=dur_ms)
+            if use_lifx:
+                self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
+                self.lifx.set_power(True, duration_ms=dur_ms)
+            if use_corner and self.corner_lamp.address:
+                asyncio.create_task(self.corner_lamp.set_hsbk(hue, sat, bri, kel))
             return {"ok": True, "brightnessPct": round(bri), "warmthPct": round(warmth), "kelvin": kel}
+
+        if command_type == "light_hsbk":
+            dur_ms = max(120, min(5000, int(payload.get("durationMs", 350))))
+            bri = max(0.0, min(100.0, float(payload.get("brightnessPct", 70))))
+            target = str(payload.get("target", "both") or "both").lower()
+            use_lifx = target in ("both", "lifx")
+            use_corner = target == "corner" or (target == "both" and self.corner_lamp.sync_with_lifx)
+            if use_lifx:
+                self.lifx.cancel_ramp()
+            if use_corner:
+                self.corner_lamp.cancel_ramp()
+            if payload.get("power") is False or bri <= 0.4:
+                if use_lifx:
+                    self.lifx.set_power(False, duration_ms=dur_ms)
+                if use_corner and self.corner_lamp.address:
+                    asyncio.create_task(self.corner_lamp.set_power(False))
+                return {"ok": True, "power": False, "brightnessPct": 0, "target": target}
+            hue = float(payload.get("hue", 30.0)) % 360.0
+            sat = max(0.0, min(100.0, float(payload.get("saturation", 0.0))))
+            kel = max(1500, min(9000, int(payload.get("kelvin", 3500))))
+            if use_lifx:
+                self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
+                self.lifx.set_power(True, duration_ms=dur_ms)
+            if use_corner and self.corner_lamp.address:
+                asyncio.create_task(self.corner_lamp.set_hsbk(hue, sat, bri, kel))
+            return {
+                "ok": True,
+                "power": True,
+                "hue": round(hue, 1),
+                "saturation": round(sat, 1),
+                "brightnessPct": round(bri, 1),
+                "kelvin": kel,
+                "target": target,
+            }
 
         # --- BestCon IR Puck Setup & Learning ---
         if command_type == "discover_puck":
@@ -1937,6 +2517,15 @@ class SolaceBedroomHub:
             self.ac_led_silenced = bool(payload.get("silenced", True))
             self._save_runtime_state()
             return {"ok": True, "acLedSilenced": self.ac_led_silenced}
+
+        if command_type == "ac_toggle_led":
+            if "ac_display_off" not in self.puck.codes:
+                return {"ok": False, "message": "Carrier AC LED button has not been paired yet."}
+            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
+            if res.get("ok"):
+                self.ac_led_silenced = not self.ac_led_silenced
+                self._save_runtime_state()
+            return {**res, "acLedSilenced": self.ac_led_silenced}
 
         # --- Compound Overnight Room Actions (Wall AC with LED Silent-First Guard, Fireplace Heat, Water Bed Pad) ---
         if command_type == "ac_quiet_arm":
@@ -2126,6 +2715,22 @@ class SolaceBedroomHub:
                 used_night_mode=bool(payload.get("usedNightMode", False)),
             )
 
+        if command_type == "roku_key":
+            raw_key = str(payload.get("key", "")).strip()
+            canonical = next((k for k in RokuTvController.ALLOWED_ECP_KEYS if k.lower() == raw_key.lower()), None)
+            if not canonical:
+                return {"ok": False, "message": f"Unsupported Roku key: {raw_key}"}
+            explicit_ip = str(payload.get("ip", "")).strip()
+            if canonical == "PowerOff":
+                return await self.roku.power_off(explicit_ip=explicit_ip, ir_puck=self.puck, loop=loop, used_night_mode=False)
+            ip = await self.roku._resolve_ip(explicit_ip, loop)
+            if not ip:
+                return {"ok": False, "message": "Roku TV not found on home Wi-Fi."}
+            ok = await self.roku._send_ecp_key(ip, canonical)
+            if ok and canonical == "PowerOn":
+                self.roku.last_power_mode = "PowerOn"
+            return {"ok": ok, "ip": ip, "key": canonical, "mode": "wifi"}
+
         if command_type == "tv_morning_restore":
             return await self.roku.morning_restore_normal(
                 explicit_ip=str(payload.get("ip", "")),
@@ -2270,6 +2875,9 @@ class SolaceBedroomHub:
             if t["light"]:
                 self.lifx.cancel_ramp()
                 self.lifx.set_power(False, duration_ms=1200)
+                self.corner_lamp.cancel_ramp()
+                if self.corner_lamp.address:
+                    await self.corner_lamp.set_power(False)
                 done.append("light")
             if t["tv"]:
                 await self.roku.power_off(
@@ -2452,6 +3060,8 @@ class SolaceBedroomHub:
             try:
                 if not self.lifx.lights:
                     await loop.run_in_executor(None, self.lifx.discover_sync, 1.5)
+                if self.corner_lamp.address and not self.corner_lamp.connected:
+                    await self.corner_lamp.ensure_connected()
                 if self.puck.device is None:
                     await loop.run_in_executor(None, self.puck.discover_sync, 2)
                 if not self.roku.ip:
