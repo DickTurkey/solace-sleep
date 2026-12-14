@@ -351,6 +351,37 @@ export class OvernightSleepEngine {
     }
   }
 
+  _wakeSoundLeadMin() {
+    return Math.max(0.5, Math.min(20, Number(this.settings?.wakeSoundLeadMin ?? 2)));
+  }
+
+  _startWakeSound(logMsg) {
+    if (this.didWakeChime) return;
+    this.didWakeChime = true;
+    const leadMin = this._wakeSoundLeadMin();
+    const fadeInSec = Math.max(30, Math.round(leadMin * 60));
+    const rampMin = leadMin + 1;
+    if (!this.didMorningBoost) {
+      this.didMorningBoost = true;
+      this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: rampMin });
+    }
+    if (this.settings.dawnChorusEnabled !== false) {
+      this._roomAction('dawn_chorus_start', {
+        durationMin: rampMin,
+        startVolPct: 4,
+        maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
+      });
+    }
+    if (this.settings.wakeChimeEnabled) {
+      this._roomAction('wake_chime', {
+        volumePct: this.settings.wakeChimeVolumePct,
+        fadeInSec,
+        durationSec: fadeInSec + 180,
+      });
+    }
+    this._logEvent(logMsg);
+  }
+
   _startWakeClockWatcher() {
     this.cancelWakeClockTimer();
     if (this.simulatedMode) return;
@@ -505,32 +536,20 @@ export class OvernightSleepEngine {
             endWarmthK: this.settings.sunriseEndWarmthK || 5000,
           });
         }
-        if (this.settings.dawnChorusEnabled !== false) {
-          if (!this.didMorningBoost) {
-            this.didMorningBoost = true;
-            this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: remMin });
-          }
-          this._roomAction('dawn_chorus_start', {
-            durationMin: remMin,
-            startVolPct: 14,
-            maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
-          });
-          this._logEvent('Dawn wake audio started (+20% morning speaker boost): gentle rain, soft birdsong, and 105 BPM 500 Hz melodic wake swell.');
-        }
+        // Wake sounds (melody + birds) wait until wakeSoundLeadMin before wake time (default 2 min -> 6:18)
       }
 
       if (minsUntilWake <= 0 && minsUntilWake >= -240) {
         this.didWakeTimeReached = true;
       }
 
-      if (!this.didWakeChime && this.settings.wakeChimeEnabled && minsUntilWake <= 0 && minsUntilWake >= -20) {
-        this.didWakeChime = true;
-        if (!this.didMorningBoost) {
-          this.didMorningBoost = true;
-          this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: 0 });
-        }
-        this._roomAction('wake_chime', { volumePct: this.settings.wakeChimeVolumePct });
-        this._logEvent('Morning wake time reached at full natural daylight: playing gentle 105 BPM wake melody. Armband removal now armed for Pandora.');
+      if (
+        !this.didWakeChime &&
+        (this.settings.wakeChimeEnabled || this.settings.dawnChorusEnabled !== false) &&
+        minsUntilWake <= this._wakeSoundLeadMin() &&
+        minsUntilWake >= -20
+      ) {
+        this._startWakeSound('Wake sounds started quietly before wake time and are slowly getting louder: gentle 105 BPM melody with soft birdsong.');
       }
 
       // Safety shutoff for morning dawn/wake audio + volume boost revert if armband wasn't worn
@@ -898,20 +917,7 @@ export class OvernightSleepEngine {
           endWarmthK: this.settings.sunriseEndWarmthK || 5000,
         });
       }
-      if (this.settings.dawnChorusEnabled !== false) {
-        if (!this.didMorningBoost) {
-          this.didMorningBoost = true;
-          this._roomAction('morning_volume_boost', {
-            deltaPct: this.settings.morningVolumeBoostPct ?? 20,
-            rampDurationMin: pos.remainingSunriseMin,
-          });
-        }
-        this._roomAction('dawn_chorus_start', {
-          durationMin: pos.remainingSunriseMin,
-          startVolPct: Math.max(14, Math.round(14 + (pos.sunriseProgress || 0) * 40)),
-          maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
-        });
-      }
+      // Wake sounds start from the wake clock watcher at wakeSoundLeadMin before wake time
       this._startWakeClockWatcher();
       return;
     }
@@ -1128,11 +1134,11 @@ export class OvernightSleepEngine {
 
     // 1. Ephemeral in-RAM autonomic state tracking (never stored or displayed as BPM)
     if (reading.present !== false && typeof reading.hr === 'number' && !Number.isNaN(reading.hr) && reading.hr > 35) {
-      if (!this.asleepConfirmed && (this.simElapsedSec < 120 || this._awakeHrSamples.length < 24)) {
+      if (!this.asleepConfirmed && (this.simElapsedSec < 210 || this._awakeHrSamples.length < 36)) {
         this._awakeHrSamples.push(reading.hr);
         if (this._awakeHrSamples.length >= 5) {
           const sorted = [...this._awakeHrSamples].sort((a, b) => a - b);
-          this.awakeHrBaseline = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
+          this.awakeHrBaseline = sorted[Math.floor(sorted.length * 0.50)];
         }
       }
 
@@ -1163,7 +1169,7 @@ export class OvernightSleepEngine {
       this._hrWindow60.push({ t: this.simElapsedSec, hr: reading.hr });
       this._hrWindow180.push({ t: this.simElapsedSec, hr: reading.hr });
       if (this.lowestHr === null || reading.hr < this.lowestHr) this.lowestHr = reading.hr;
-      if (reading.movement < this.settings.movementCutoffPct && Math.abs(reading.hr - this.hrBaseline) < this.settings.hrJumpStopBpm) {
+      if (reading.movement < this.settings.movementCutoffPct && reading.hr <= this.hrBaseline + this.settings.hrJumpStopBpm) {
         this.hrBaseline = this.hrBaseline * 0.99 + reading.hr * 0.01;
         this.tonicHrAvg = this.tonicHrAvg === null ? reading.hr : this.tonicHrAvg * 0.995 + reading.hr * 0.005;
       }
@@ -1258,20 +1264,20 @@ export class OvernightSleepEngine {
       this.awakeHrBaseline = this.awakeHrBaseline * 0.90 + reading.hr * 0.10;
     }
 
-    const reqDropBpm = this.awakeHrBaseline !== null ? Math.max(3.5, Number((this.awakeHrBaseline * 0.055).toFixed(1))) : 3.5;
+    const reqDropBpm = this.awakeHrBaseline !== null ? Math.max(5.5, Number((this.awakeHrBaseline * 0.085).toFixed(1))) : 5.5;
     const hasVagalRise =
       typeof reading.rmssd === 'number' &&
       this.awakeRmssdBaseline !== null &&
-      reading.rmssd >= this.awakeRmssdBaseline * 1.20 &&
-      (this.awakeHrBaseline === null || (onsetHrMean60 !== null && onsetHrMean60 <= this.awakeHrBaseline - 2.0));
+      reading.rmssd >= this.awakeRmssdBaseline * 1.28 &&
+      (this.awakeHrBaseline === null || (onsetHrMean60 !== null && onsetHrMean60 <= this.awakeHrBaseline - 3.5));
     const hasSleepHrDrop =
       (onsetHrMean60 !== null && this.awakeHrBaseline !== null && onsetHrMean60 <= this.awakeHrBaseline - reqDropBpm) ||
       hasVagalRise;
     const nearRestingFloor =
       onsetHrMean60 !== null &&
       this.awakeHrBaseline !== null &&
-      onsetHrMean60 <= 68 &&
-      (onsetHrMean60 <= this.awakeHrBaseline - 2.0 || (hasVagalRise && onsetHrMean60 <= this.awakeHrBaseline - 1.2));
+      onsetHrMean60 <= 64 &&
+      (onsetHrMean60 <= this.awakeHrBaseline - 3.5 || (hasVagalRise && onsetHrMean60 <= this.awakeHrBaseline - 2.5));
     const pulseSettled =
       reading.hr !== null &&
       this.hrBaseline !== null &&
@@ -1334,28 +1340,28 @@ export class OvernightSleepEngine {
         }
       }
 
-      const epochCheck7 = this._evaluateEpochTrajectory(7);
       const epochCheck9 = this._evaluateEpochTrajectory(9);
+      const epochCheck11 = this._evaluateEpochTrajectory(11);
 
       const path1Confirmed =
         !this.simulatedMode &&
         !sensorContactLost &&
-        this.deepDropCalmSec >= 450 &&
-        this.unbrokenQuietSec >= 300 &&
-        epochCheck7.ready &&
-        epochCheck7.maxBounce <= 2.6 &&
-        epochCheck7.netDrift <= 1.5;
+        this.deepDropCalmSec >= 840 &&
+        this.unbrokenQuietSec >= 600 &&
+        epochCheck9.ready &&
+        epochCheck9.maxBounce <= 2.0 &&
+        epochCheck9.netDrift <= 1.0;
 
       const path2Confirmed =
         !this.simulatedMode &&
         !sensorContactLost &&
-        this.calmForAsleepSec >= 690 &&
-        this.unbrokenQuietSec >= 450 &&
-        (steadiness ?? 0) >= 72 &&
-        (reading.brMeasured === false || onsetBrCv <= 0.135) &&
-        epochCheck9.ready &&
-        epochCheck9.maxBounce <= 2.2 &&
-        epochCheck9.netDrift <= 1.0;
+        this.calmForAsleepSec >= 1080 &&
+        this.unbrokenQuietSec >= 780 &&
+        (steadiness ?? 0) >= 76 &&
+        (reading.brMeasured === false || onsetBrCv <= 0.125) &&
+        epochCheck11.ready &&
+        epochCheck11.maxBounce <= 1.8 &&
+        epochCheck11.netDrift <= 0.8;
 
       const simConfirmed = this.simulatedMode && this.calmForAsleepSec >= 150;
       const sleepReady = simConfirmed || path1Confirmed || path2Confirmed;
@@ -1363,17 +1369,17 @@ export class OvernightSleepEngine {
       const p1Pct = Math.min(
         99,
         Math.round(
-          Math.min(1, this.deepDropCalmSec / 450) * 55 +
-            Math.min(1, this.unbrokenQuietSec / 300) * 30 +
-            (epochCheck7.ready && epochCheck7.maxBounce <= 2.6 ? 15 : Math.min(12, this._epochs30.length * 2))
+          Math.min(1, this.deepDropCalmSec / 840) * 55 +
+            Math.min(1, this.unbrokenQuietSec / 600) * 30 +
+            (epochCheck9.ready && epochCheck9.maxBounce <= 2.0 ? 15 : Math.min(12, this._epochs30.length * 1.5))
         )
       );
       const p2Pct = Math.min(
         99,
         Math.round(
-          Math.min(1, this.calmForAsleepSec / 690) * 55 +
-            Math.min(1, this.unbrokenQuietSec / 450) * 30 +
-            (epochCheck9.ready && epochCheck9.maxBounce <= 2.2 ? 15 : Math.min(12, this._epochs30.length * 1.5))
+          Math.min(1, this.calmForAsleepSec / 1080) * 55 +
+            Math.min(1, this.unbrokenQuietSec / 780) * 30 +
+            (epochCheck11.ready && epochCheck11.maxBounce <= 1.8 ? 15 : Math.min(12, this._epochs30.length * 1.2))
         )
       );
       this.sleepConfidencePct = sleepReady ? 100 : Math.max(0, p1Pct, p2Pct);
@@ -1587,17 +1593,11 @@ export class OvernightSleepEngine {
     ) {
       const minsLeft = (this.scheduledWakeAtMs - Date.now()) / 60000;
       if (
-        minsLeft <= 10 &&
+        minsLeft <= this._wakeSoundLeadMin() &&
         minsLeft >= 0 &&
         ((reading.movement ?? 0) >= 10 || (reading.hr !== null && this.lowestHr !== null && reading.hr >= this.lowestHr + 5))
       ) {
-        this.didWakeChime = true;
-        if (!this.didMorningBoost) {
-          this.didMorningBoost = true;
-          this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: 0 });
-        }
-        this._roomAction('wake_chime', { volumePct: this.settings.wakeChimeVolumePct });
-        this._logEvent('Light sleep surfaced near wake time: playing gentle 105 BPM wake melody.');
+        this._startWakeSound('Light sleep surfaced near wake time: wake sounds started quietly and are slowly getting louder.');
       }
     }
 
@@ -1805,9 +1805,9 @@ export class OvernightSleepEngine {
         !sensorContactLost
       ) {
         // If user woke briefly overnight, turned the Roku TV back on, and fell back asleep: shut TV off again cleanly via discrete Wi-Fi PowerOff!
-        if (isStill && pulseSettled && !moving) {
+        if (isStill && pulseSettled && !moving && this.hrBaseline !== null && onsetHrMean60 !== null && onsetHrMean60 <= this.hrBaseline - 2.0) {
           this._reSleepCalmSec += dtSec;
-          if (this._reSleepCalmSec >= (this.simulatedMode ? 45 : 360) && this.simElapsedSec - this._lastTvReoffSec >= 600) {
+          if (this._reSleepCalmSec >= (this.simulatedMode ? 45 : 780) && this.simElapsedSec - this._lastTvReoffSec >= 600) {
             this._hadWakeStirSinceTvOff = false;
             this._reSleepCalmSec = 0;
             this._lastTvReoffSec = this.simElapsedSec;
@@ -2085,6 +2085,12 @@ export class OvernightSleepEngine {
   _transitionToAsleep(reason) {
     this.cancelOnsetRampTimer();
     this._setPhase(PHASES.ASLEEP_LIGHT, reason);
+    if (this._hrWindow60.length >= 3) {
+      const sleepAnchorHr = this._hrWindow60.reduce((a, x) => a + x.hr, 0) / this._hrWindow60.length;
+      this.hrBaseline = sleepAnchorHr;
+      this.tonicHrAvg = sleepAnchorHr;
+      this.lowestHr = sleepAnchorHr;
+    }
     if (!this.onsetAudioFaded) {
       this.onsetAudioFaded = true;
       if (this._isAllNightAudioMode()) {
