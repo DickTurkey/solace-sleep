@@ -83,7 +83,7 @@ export class SolaceAudioEngine {
     this.pacerNodes = [];
     this.pacerTimer = null;
     this.pacerRunning = false;
-    this.pacerStyle = 'vagal_harmonic_tide'; // 'vagal_harmonic_tide' | 'cardiac_pendulum'
+    this.pacerStyle = 'vagal_harmonic_tide'; // 'vagal_harmonic_tide' | 'velvet_ocean_swell' | 'singing_bowl_halo'
     this.pacerDepthPct = 36;
     this.pacerKeepInDeep = true;
     this.pacerStage = 'onset';
@@ -131,15 +131,97 @@ export class SolaceAudioEngine {
     }
   }
 
-  async loadCustomAudioFile(file) {
+  async loadCustomAudioFile(file, persistToVault = true) {
     await this.ensureContext();
     const arrBuf = await file.arrayBuffer();
-    this.customTrackBuffer = await this.ctx.decodeAudioData(arrBuf);
+    if (persistToVault) {
+      await this._saveTrackToIndexedDb(file.name, file.type || 'audio/wav', arrBuf.slice(0)).catch(() => {});
+    }
+    const decoded = await this.ctx.decodeAudioData(arrBuf.slice(0));
+    this.customTrackBuffer = this._makeSeamlessCrossfadeBuffer(decoded);
     this.customTrackName = file.name;
     return {
       name: file.name,
       durationSec: Math.round(this.customTrackBuffer.duration),
+      seamlessCrossfaded: true,
     };
+  }
+
+  async restoreSavedCustomTrack() {
+    if (this.customTrackBuffer && this.customTrackName) {
+      return { name: this.customTrackName, durationSec: Math.round(this.customTrackBuffer.duration) };
+    }
+    const rec = await this._loadTrackFromIndexedDb().catch(() => null);
+    if (!rec || !rec.bytes) return null;
+    await this.ensureContext();
+    const decoded = await this.ctx.decodeAudioData(rec.bytes.slice(0));
+    this.customTrackBuffer = this._makeSeamlessCrossfadeBuffer(decoded);
+    this.customTrackName = rec.name || 'Saved Studio Track';
+    return {
+      name: this.customTrackName,
+      durationSec: Math.round(this.customTrackBuffer.duration),
+      restoredFromVault: true,
+    };
+  }
+
+  _makeSeamlessCrossfadeBuffer(srcBuf) {
+    if (!srcBuf || !this.ctx || srcBuf.duration < 6) return srcBuf;
+    const sr = srcBuf.sampleRate;
+    const totalSamples = srcBuf.length;
+    const xfSec = Math.min(8.0, Math.max(1.5, srcBuf.duration * 0.12));
+    const xfSamples = Math.min(Math.floor(sr * xfSec), Math.floor(totalSamples / 3));
+    const outLen = totalSamples - xfSamples;
+    if (outLen <= sr * 2) return srcBuf;
+    const numCh = srcBuf.numberOfChannels;
+    const outBuf = this.ctx.createBuffer(numCh, outLen, sr);
+    for (let ch = 0; ch < numCh; ch++) {
+      const inp = srcBuf.getChannelData(ch);
+      const out = outBuf.getChannelData(ch);
+      // Equal-power raised-cosine overlap-discard crossfade: tail [outLen..outLen+xfSamples] blends into head [0..xfSamples]
+      for (let i = 0; i < xfSamples; i++) {
+        const theta = (i / xfSamples) * Math.PI * 0.5;
+        out[i] = inp[outLen + i] * Math.cos(theta) + inp[i] * Math.sin(theta);
+      }
+      for (let i = xfSamples; i < outLen; i++) {
+        out[i] = inp[i];
+      }
+    }
+    return outBuf;
+  }
+
+  _openTrackVaultDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('No IndexedDB'));
+      const req = indexedDB.open('solace_studio_vault', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('tracks')) {
+          db.createObjectStore('tracks');
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async _saveTrackToIndexedDb(name, mimeType, arrayBuffer) {
+    const db = await this._openTrackVaultDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('tracks', 'readwrite');
+      tx.objectStore('tracks').put({ name, mimeType, bytes: arrayBuffer, savedAt: Date.now() }, 'primary_sleep_master');
+      tx.oncomplete = () => { db.close(); resolve(true); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    });
+  }
+
+  async _loadTrackFromIndexedDb() {
+    const db = await this._openTrackVaultDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('tracks', 'readonly');
+      const req = tx.objectStore('tracks').get('primary_sleep_master');
+      req.onsuccess = () => { db.close(); resolve(req.result || null); };
+      req.onerror = () => { db.close(); reject(req.error); };
+    });
   }
 
   async ensureContext() {
@@ -574,10 +656,10 @@ export class SolaceAudioEngine {
 
       let curF0 = initF0;
       let curLpf = 315;
-      let curPulseHz = 0.88; // ~53 BPM gentle initial slow hum beat
-      let curPulseDepth = 0.34;
+      let curPulseHz = 0.085;
+      let curPulseDepth = 0.0; // Zero 48-60 BPM heartbeat pulse anywhere (beatless velvet horizon)
       let curMayerHz = 0.10;
-      let curMayerDepth = 0.16;
+      let curMayerDepth = 0.17;
       let curG2 = 0.22;
       let curG3 = 0.095;
       let curStageScale = 1.0;
@@ -598,10 +680,10 @@ export class SolaceAudioEngine {
 
         let tgtF0 = 62.0;
         let tgtLpf = 310;
-        let tgtPulseHz = 0.88;
-        let tgtPulseDepth = 0.34;
+        let tgtPulseHz = 0.085;
+        let tgtPulseDepth = 0.0;
         let tgtMayerHz = 0.10;
-        let tgtMayerDepth = 0.16;
+        let tgtMayerDepth = 0.17;
         let tgtG2 = 0.22;
         let tgtG3 = 0.095;
         let tgtScale = 1.0;
@@ -609,14 +691,11 @@ export class SolaceAudioEngine {
         if (st.stage === 'onset') {
           const driftFrac = Math.min(1, elapsedMin / 18);
           tgtF0 = hr !== null
-            ? Math.max(58, Math.min(86, 58 + (hr - 50) * 0.85))
-            : (74 - driftFrac * 12);
-          tgtPulseHz = hr !== null
-            ? Math.max(0.81, Math.min(0.95, (hr * 0.90) / 60))
-            : (0.91 - driftFrac * 0.08);
-          tgtPulseDepth = 0.34;
-          tgtMayerHz = 0.10;
-          tgtMayerDepth = 0.16;
+            ? Math.max(58, Math.min(82, 58 + (hr - 50) * 0.72))
+            : (72 - driftFrac * 10);
+          tgtPulseDepth = 0.0;
+          tgtMayerHz = 0.095; // Slow ~10.5-second ocean-horizon drift (zero fast pulse)
+          tgtMayerDepth = 0.17 - driftFrac * 0.05;
           tgtLpf = (isSpeaker ? 380 : 315) - driftFrac * 45;
           tgtG2 = isSpeaker ? 0.52 : 0.26;
           tgtG3 = isSpeaker ? 0.28 : 0.12;
@@ -624,10 +703,9 @@ export class SolaceAudioEngine {
         } else if (st.stage === 'nrem_deep') {
           tgtF0 = 58.0;
           tgtLpf = 245;
-          tgtPulseHz = 0.80; // Exact 48.0 BPM cortical slow-oscillation eigenfrequency
-          tgtPulseDepth = st.lateNight ? 0.16 : 0.25;
-          tgtMayerHz = 0.09;
-          tgtMayerDepth = 0.07;
+          tgtPulseDepth = 0.0;
+          tgtMayerHz = 0.08; // Ultra-slow 12.5-second horizon drift
+          tgtMayerDepth = 0.06;
           tgtG2 = 0.20;
           tgtG3 = 0.072;
           tgtScale = floor;
@@ -635,32 +713,29 @@ export class SolaceAudioEngine {
           // REM Dream-Sleep Velvet Horizon: 0% rhythmic beat, <195 Hz dark warmth, -5.5 dB whisper cushion
           tgtF0 = 55.0; // Pure A1 fundamental
           tgtLpf = 195;
-          tgtPulseHz = 0.80;
           tgtPulseDepth = 0.0;
           tgtMayerHz = 0.075;
-          tgtMayerDepth = 0.04;
+          tgtMayerDepth = 0.025;
           tgtG2 = 0.16;
           tgtG3 = 0.036;
           tgtScale = Math.max(0.22, floor * 0.68);
         } else if (st.stage === 'micro_arousal') {
-          // Hold current pitch completely steady so fragility never hears a pitch shift; flatten beat in 3s
+          // Hold current pitch completely steady so fragility never hears a pitch shift
           tgtF0 = curF0;
           tgtLpf = 185;
-          tgtPulseHz = 0.80;
           tgtPulseDepth = 0.0;
           tgtMayerHz = 0.08;
-          tgtMayerDepth = 0.03;
+          tgtMayerDepth = 0.025;
           tgtG2 = 0.145;
           tgtG3 = 0.034;
           tgtScale = Math.max(0.20, floor * 0.60);
         } else if (st.stage === 'nightmare_soothe') {
-          // Motionless REM tachycardia: zero fast beat, warm 0.10 Hz 40:60 baroreflex vagal wave
+          // Motionless REM spike: beatless warm 0.10 Hz 40:60 vagal ocean-horizon wave
           tgtF0 = 58.0;
           tgtLpf = 220;
-          tgtPulseHz = 0.80;
           tgtPulseDepth = 0.0;
           tgtMayerHz = 0.10;
-          tgtMayerDepth = 0.15;
+          tgtMayerDepth = 0.16;
           tgtG2 = 0.18;
           tgtG3 = 0.058;
           tgtScale = Math.max(0.28, floor * 0.84);
@@ -668,10 +743,9 @@ export class SolaceAudioEngine {
           // 'nrem_light' transitional quiet sleep
           tgtF0 = 58.0;
           tgtLpf = 220;
-          tgtPulseHz = 0.82;
-          tgtPulseDepth = 0.09;
+          tgtPulseDepth = 0.0;
           tgtMayerHz = 0.085;
-          tgtMayerDepth = 0.05;
+          tgtMayerDepth = 0.045;
           tgtG2 = 0.18;
           tgtG3 = 0.055;
           tgtScale = Math.max(0.25, floor * 0.82);
@@ -812,8 +886,8 @@ export class SolaceAudioEngine {
         });
       }, 17000);
 
-      // Smooth legato 60 -> 50 BPM sub-harmonic heartbeat swell (550 ms soft cosine attack, dissolves after 18 min)
-      let pulsePhase = 0;
+      // Beatless slow 11-second (0.091 Hz) ocean-horizon harmonic drift (dissolves into pure floating drone after 18 min)
+      let tidePhase = 0;
       let lastMs = performance.now();
       this.onsetLoopTimer = setInterval(() => {
         if (this.onsetModeRunning !== activeMode || !this.ctx) return;
@@ -821,12 +895,16 @@ export class SolaceAudioEngine {
         const dt = Math.min(0.2, Math.max(0.01, (tNow - lastMs) / 1000));
         lastMs = tNow;
         const elapsedMin = (tNow - this.onsetStartedAt) / 60000;
-        const bpm = Math.max(50, 60 - Math.min(1, elapsedMin / 15) * 10);
-        const depth = elapsedMin < 18 ? 0.18 * (1 - Math.max(0, elapsedMin - 12) / 8) : 0.0;
-        pulsePhase = (pulsePhase + 2 * Math.PI * (bpm / 60) * dt) % (2 * Math.PI);
-        const norm = (1.0 + depth * Math.sin(pulsePhase)) / Math.sqrt(1.0 + 0.5 * depth * depth);
-        padMaster.gain.setTargetAtTime(0.78 * norm, this.ctx.currentTime, 0.06);
-      }, 50);
+        const tideHz = Math.max(0.075, 0.095 - Math.min(1, elapsedMin / 15) * 0.02);
+        const depth = elapsedMin < 18 ? 0.14 * (1 - Math.max(0, elapsedMin - 12) / 8) : 0.0;
+        tidePhase = (tidePhase + tideHz * dt) % 1.0;
+        const tideZeroOne = tidePhase < 0.4
+          ? (0.5 - 0.5 * Math.cos((tidePhase / 0.4) * Math.PI))
+          : (0.5 + 0.5 * Math.cos(((tidePhase - 0.4) / 0.6) * Math.PI));
+        const tideSigned = tideZeroOne * 2.0 - 1.0;
+        const norm = (1.0 + depth * tideSigned) / Math.sqrt(1.0 + 0.5 * depth * depth);
+        padMaster.gain.setTargetAtTime(0.78 * norm, this.ctx.currentTime, 0.12);
+      }, 60);
 
       this.onsetNodes = created;
     } else if (resolvedMode === 'cello_harmonic_drone') {
@@ -1156,7 +1234,8 @@ export class SolaceAudioEngine {
   // ---- OPTIONAL MODULAR ADD-ON: NON-BREATHING BIOMETRIC SYNCED SLEEP PACER ----
   //  - Replaces synthetic 800-3500 Hz "breathing whoosh" with two clinical non-breathing entrainment layers:
   //    1. 'vagal_harmonic_tide': D2/A1 muted cello/sub-bass swell (<260 Hz) paced -4.5% below live rhythm -> 0.10 Hz 40:60 Mayer wave (Yoon & Choi 2023: 31% faster sleep onset; Tsai 2015; Van Diest 2014)
-  //    2. 'cardiac_pendulum': Warm felt-damped 55/110 Hz sub-bass hum beat (<175 Hz) paced -7% below live pulse -> 48 BPM / 0.80 Hz slow-wave lock (Choi 2021; Son 2025; Ngo 2013)
+  //    2. 'velvet_ocean_swell': Distant <420 Hz velvet brown/pink ocean tide rolling softly up on inhale (40%) and receding slowly on exhale (60%), zero sharp surf hiss (Sonic Cradle / Leslie 2019)
+  //    3. 'singing_bowl_halo': Floating warm Tibetan singing-bowl & Rhodes harmonic halo (110/165/220/330 Hz, zero strikes, zero heartbeat thump) blooming on inhale and melting on exhale (Goldsby et al. 2017 PMC5871151: 42% anxiety reduction)
   //  - Automatically dissolves to 0% during REM dream sleep and stirs so tonic REM is never disturbed!
   async startSyncedPacer({
     style = 'vagal_harmonic_tide',
@@ -1169,7 +1248,12 @@ export class SolaceAudioEngine {
     this.stopSyncedPacer(0.2);
 
     if (outputDevice) this.setOutputDevice(outputDevice);
-    this.pacerStyle = style === 'cardiac_pendulum' ? 'cardiac_pendulum' : 'vagal_harmonic_tide';
+    this.pacerStyle =
+      style === 'velvet_ocean_swell'
+        ? 'velvet_ocean_swell'
+        : style === 'singing_bowl_halo' || style === 'cardiac_pendulum'
+          ? 'singing_bowl_halo'
+          : 'vagal_harmonic_tide';
     this.pacerDepthPct = Math.max(10, Math.min(75, Number(depthPct) || 36));
     this.pacerKeepInDeep = keepInDeep !== false;
     this.pacerStage = stage || 'onset';
@@ -1181,14 +1265,21 @@ export class SolaceAudioEngine {
     this.pacerGain.gain.setValueAtTime(0.0001, now);
     this.pacerGain.gain.exponentialRampToValueAtTime(Math.max(0.0005, baseTarget), now + 2.5);
 
+    const initCutoff =
+      this.pacerStyle === 'singing_bowl_halo'
+        ? 320
+        : this.pacerStyle === 'velvet_ocean_swell'
+          ? 240
+          : 210;
+
     const lpf1 = this.ctx.createBiquadFilter();
     lpf1.type = 'lowpass';
-    lpf1.frequency.setValueAtTime(this.pacerStyle === 'cardiac_pendulum' ? 175 : 210, now);
+    lpf1.frequency.setValueAtTime(initCutoff, now);
     lpf1.Q.value = 0.707;
 
     const lpf2 = this.ctx.createBiquadFilter();
     lpf2.type = 'lowpass';
-    lpf2.frequency.setValueAtTime(this.pacerStyle === 'cardiac_pendulum' ? 175 : 210, now);
+    lpf2.frequency.setValueAtTime(initCutoff, now);
     lpf2.Q.value = 0.707;
 
     let panner = null;
@@ -1207,41 +1298,90 @@ export class SolaceAudioEngine {
     envGain.gain.setValueAtTime(0.5, now);
     envGain.connect(lpf1);
 
-    // Match consonant harmonic root to active base track (A1 = 55 Hz or D2 = 73.42 Hz — pure fifth/fourth consonance)
-    const useARoot = this.onsetModeRunning === 'biometric_rem_hum' || this.onsetModeRunning === 'cello_harmonic_drone' || this.pacerStyle === 'cardiac_pendulum';
-    const rootHz = useARoot ? 55.0 : 73.42;
+    if (this.pacerStyle === 'velvet_ocean_swell') {
+      // Distant Velvet Ocean Tide: never-looping deep brown + soft pink ocean swell + gentle 55 Hz sub-undertow (zero >450 Hz air/breath hiss)
+      const brownSurf = this._createContinuousNoiseNode('brown', now);
+      const pinkSurf = this._createContinuousNoiseNode('pink', now);
+      const subOsc = this.ctx.createOscillator();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(55.0, now);
 
-    const osc1 = this.ctx.createOscillator();
-    const osc2 = this.ctx.createOscillator();
-    const osc3 = this.ctx.createOscillator();
-    osc1.type = 'sine';
-    osc2.type = 'sine';
-    osc3.type = 'triangle';
-    osc1.frequency.setValueAtTime(rootHz, now);
-    osc2.frequency.setValueAtTime(rootHz * 2.0, now);
-    osc3.frequency.setValueAtTime(rootHz * 3.0, now); // Pure octave + fifth triad
+      const gBrown = this.ctx.createGain();
+      const gPink = this.ctx.createGain();
+      const gSub = this.ctx.createGain();
+      gBrown.gain.value = 0.72;
+      gPink.gain.value = 0.24;
+      gSub.gain.value = 0.16;
 
-    const g1 = this.ctx.createGain();
-    const g2 = this.ctx.createGain();
-    const g3 = this.ctx.createGain();
-    g1.gain.value = 0.55;
-    g2.gain.value = 0.26;
-    g3.gain.value = this.pacerStyle === 'cardiac_pendulum' ? 0.06 : 0.11;
+      brownSurf.connect(gBrown); gBrown.connect(envGain);
+      pinkSurf.connect(gPink); gPink.connect(envGain);
+      subOsc.connect(gSub); gSub.connect(envGain);
+      subOsc.start(now);
 
-    osc1.connect(g1); g1.connect(envGain);
-    osc2.connect(g2); g2.connect(envGain);
-    osc3.connect(g3); g3.connect(envGain);
-    osc1.start(now);
-    osc2.start(now);
-    osc3.start(now);
+      this.pacerNodes = [brownSurf, pinkSurf, subOsc, gBrown, gPink, gSub, envGain, lpf1, lpf2, ...(panner ? [panner] : [])];
+    } else if (this.pacerStyle === 'singing_bowl_halo') {
+      // Warm Tibetan Singing Bowl & Floating Rhodes Halo (zero strike, zero heartbeat thump, consonant 110/165/220/330 Hz)
+      const bowlPartials = [
+        { hz: 110.0, detune: 110.22, amp: 0.44 },
+        { hz: 164.81, detune: 165.0, amp: 0.26 },
+        { hz: 220.0, detune: 220.28, amp: 0.19 },
+        { hz: 329.63, detune: 329.85, amp: 0.09 },
+      ];
+      const bowlNodes = [];
+      bowlPartials.forEach((p) => {
+        const oa = this.ctx.createOscillator();
+        const ob = this.ctx.createOscillator();
+        oa.type = 'sine';
+        ob.type = 'sine';
+        oa.frequency.setValueAtTime(p.hz, now);
+        ob.frequency.setValueAtTime(p.detune, now);
+        const gp = this.ctx.createGain();
+        gp.gain.value = p.amp * 0.5;
+        oa.connect(gp);
+        ob.connect(gp);
+        gp.connect(envGain);
+        oa.start(now);
+        ob.start(now);
+        bowlNodes.push(oa, ob, gp);
+      });
+      this.pacerNodes = [...bowlNodes, envGain, lpf1, lpf2, ...(panner ? [panner] : [])];
+    } else {
+      // Match consonant harmonic root to active base track (A1 = 55 Hz or D2 = 73.42 Hz, pure fifth/fourth consonance)
+      const useARoot = this.onsetModeRunning === 'biometric_rem_hum' || this.onsetModeRunning === 'cello_harmonic_drone';
+      const rootHz = useARoot ? 55.0 : 73.42;
 
-    this.pacerNodes = [osc1, osc2, osc3, g1, g2, g3, envGain, lpf1, lpf2, ...(panner ? [panner] : [])];
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const osc3 = this.ctx.createOscillator();
+      osc1.type = 'sine';
+      osc2.type = 'sine';
+      osc3.type = 'triangle';
+      osc1.frequency.setValueAtTime(rootHz, now);
+      osc2.frequency.setValueAtTime(rootHz * 2.0, now);
+      osc3.frequency.setValueAtTime(rootHz * 3.0, now);
+
+      const g1 = this.ctx.createGain();
+      const g2 = this.ctx.createGain();
+      const g3 = this.ctx.createGain();
+      g1.gain.value = 0.55;
+      g2.gain.value = 0.26;
+      g3.gain.value = 0.11;
+
+      osc1.connect(g1); g1.connect(envGain);
+      osc2.connect(g2); g2.connect(envGain);
+      osc3.connect(g3); g3.connect(envGain);
+      osc1.start(now);
+      osc2.start(now);
+      osc3.start(now);
+
+      this.pacerNodes = [osc1, osc2, osc3, g1, g2, g3, envGain, lpf1, lpf2, ...(panner ? [panner] : [])];
+    }
 
     const startedMs = performance.now();
     let phase = 0;
     let cradlePhase = 0;
     let curStageScale = 1.0;
-    let curCycleSec = this.pacerStyle === 'cardiac_pendulum' ? 1.05 : 8.2;
+    let curCycleSec = 8.2;
     let lastMs = startedMs;
 
     this.pacerTimer = setInterval(() => {
@@ -1265,52 +1405,39 @@ export class SolaceAudioEngine {
       const userGain = this._percentToLinear(this.pacerDepthPct) * 0.52 * Math.max(0.0005, curStageScale);
       this.pacerGain.gain.setTargetAtTime(userGain, ct, 0.08);
 
-      if (this.pacerStyle === 'cardiac_pendulum') {
-        // Sub-Cardiac Slow Hum Pendulum: leads live pulse -7% downward from ~58 BPM -> 48 BPM (0.80 Hz)
-        let tgtBpm = 58 - Math.min(1, elapsedMin / 14) * 10;
-        if (typeof this.pacerLiveHr === 'number' && this.pacerLiveHr >= 44 && this.pacerLiveHr <= 95) {
-          tgtBpm = Math.max(48.0, Math.min(60.0, this.pacerLiveHr * 0.93));
-        }
-        if (this.pacerStage === 'nrem_deep') tgtBpm = 48.0;
-        const tgtPeriod = 60.0 / tgtBpm;
-        curCycleSec += (tgtPeriod - curCycleSec) * (1 - Math.exp(-dt / 5.0));
+      // Smooth Breath-Led Vagal Wave (zero heartbeat pulsing!): leads live breathing -4.5% downward into 0.10 Hz (4.0s lift / 6.0s long release)
+      const manualTarget = Math.max(6.5, (this.breathInSec || 4.0) + (this.breathOutSec || 6.0));
+      let tgtPeriod = 7.6 + Math.min(1, elapsedMin / 10) * (manualTarget - 7.6);
+      if (typeof this.pacerLiveBr === 'number' && this.pacerLiveBr >= 7 && this.pacerLiveBr <= 22) {
+        const ledBr = Math.max(6.0, this.pacerLiveBr * 0.955); // -4.5% sub-baseline closed-loop lead (Yoon & Choi 2023)
+        tgtPeriod = Math.min(10.5, Math.max(6.0, 60.0 / ledBr));
+      }
+      curCycleSec += (tgtPeriod - curCycleSec) * (1 - Math.exp(-dt / 6.0));
 
-        phase = (phase + (dt / curCycleSec) * Math.PI * 2) % (Math.PI * 2);
-        const depth = 0.42;
-        const norm = (1.0 + depth * Math.sin(phase)) / Math.sqrt(1.0 + 0.5 * depth * depth);
-        const cutoff = 128 + (0.5 + 0.5 * Math.sin(phase)) * 55;
-        envGain.gain.setTargetAtTime(0.52 * norm, ct, 0.04);
-        lpf1.frequency.setTargetAtTime(cutoff, ct, 0.05);
-        lpf2.frequency.setTargetAtTime(cutoff, ct, 0.05);
-      } else {
-        // Vagal Harmonic Tide: leads live breathing rhythm -4.5% downward into 0.10 Hz (10.0s: 4.0s lift / 6.0s long release)
-        const manualTarget = Math.max(6.5, (this.breathInSec || 4.0) + (this.breathOutSec || 6.0));
-        let tgtPeriod = 7.6 + Math.min(1, elapsedMin / 10) * (manualTarget - 7.6);
-        if (typeof this.pacerLiveBr === 'number' && this.pacerLiveBr >= 7 && this.pacerLiveBr <= 22) {
-          const ledBr = Math.max(6.0, this.pacerLiveBr * 0.955); // -4.5% sub-baseline closed-loop lead (Yoon & Choi 2023)
-          tgtPeriod = Math.min(10.5, Math.max(6.0, 60.0 / ledBr));
-        }
-        curCycleSec += (tgtPeriod - curCycleSec) * (1 - Math.exp(-dt / 6.0));
+      phase = (phase + dt / curCycleSec) % 1.0;
+      // Exact 40% gentle rise / 60% long vagal release (Van Diest et al. 2014)
+      const wave = phase < 0.4
+        ? (0.5 - 0.5 * Math.cos((phase / 0.4) * Math.PI))
+        : (0.5 + 0.5 * Math.cos(((phase - 0.4) / 0.6) * Math.PI));
+      this.currentBreathPhase = wave;
 
-        phase = (phase + dt / curCycleSec) % 1.0;
-        // Exact 40% gentle rise / 60% long vagal release (Van Diest et al. 2014)
-        const wave = phase < 0.4
-          ? (0.5 - 0.5 * Math.cos((phase / 0.4) * Math.PI))
-          : (0.5 + 0.5 * Math.cos(((phase - 0.4) / 0.6) * Math.PI));
-        this.currentBreathPhase = wave;
+      const isOcean = this.pacerStyle === 'velvet_ocean_swell';
+      const isBowl = this.pacerStyle === 'singing_bowl_halo';
+      const cutoff = isOcean
+        ? 145 + wave * 275 // Distant Velvet Ocean Tide: 145 Hz -> 420 Hz
+        : isBowl
+          ? 210 + wave * 230 // Warm Singing Bowl Halo: 210 Hz -> 440 Hz floating bronze bloom
+          : 125 + wave * 138; // Warm Chord Bloom: 125 Hz -> 263 Hz
+      const depth = isOcean ? 0.44 : isBowl ? 0.36 : 0.38;
+      const signed = wave * 2.0 - 1.0;
+      const norm = (1.0 + depth * signed) / Math.sqrt(1.0 + 0.5 * depth * depth);
+      envGain.gain.setTargetAtTime((isOcean ? 0.62 : isBowl ? 0.48 : 0.50) * norm, ct, 0.08);
+      lpf1.frequency.setTargetAtTime(cutoff, ct, 0.09);
+      lpf2.frequency.setTargetAtTime(cutoff, ct, 0.09);
 
-        const cutoff = 125 + wave * 138; // Sweeps 125 Hz -> 263 Hz (zero >350 Hz wind/breath hiss!)
-        const depth = 0.38;
-        const signed = wave * 2.0 - 1.0;
-        const norm = (1.0 + depth * signed) / Math.sqrt(1.0 + 0.5 * depth * depth);
-        envGain.gain.setTargetAtTime(0.50 * norm, ct, 0.08);
-        lpf1.frequency.setTargetAtTime(cutoff, ct, 0.09);
-        lpf2.frequency.setTargetAtTime(cutoff, ct, 0.09);
-
-        if (panner) {
-          cradlePhase = (cradlePhase + (dt / (curCycleSec * 2.0)) * Math.PI * 2) % (Math.PI * 2);
-          panner.pan.setTargetAtTime(Math.sin(cradlePhase) * 0.11, ct, 0.12);
-        }
+      if (panner) {
+        cradlePhase = (cradlePhase + (dt / (curCycleSec * 2.0)) * Math.PI * 2) % (Math.PI * 2);
+        panner.pan.setTargetAtTime(Math.sin(cradlePhase) * 0.11, ct, 0.12);
       }
     }, 45);
   }
@@ -1806,34 +1933,28 @@ export class SolaceAudioEngine {
     swellFilter.connect(swellGain);
     swellGain.connect(rescueGain);
 
-    // Layer 3: Grounding Consonant Low Harmonic Pad (110 Hz + 165 Hz + 220 Hz, <= 480 Hz LPF)
+    // Layer 3: Grounding Consonant Singing-Bowl & Warm Ambient Pad (55 + 110 + 165 + 220 Hz, <= 440 Hz LPF, zero heartbeat thump!)
     const padLpf = this.ctx.createBiquadFilter();
     padLpf.type = 'lowpass';
-    padLpf.frequency.value = 480;
+    padLpf.frequency.value = 340;
     const padGain = this.ctx.createGain();
-    padGain.gain.value = 0.08;
+    padGain.gain.value = 0.22;
     padLpf.connect(padGain);
     padGain.connect(rescueGain);
 
-    const padOscs = [110, 165, 220].map((hz) => {
+    const padOscs = [55, 110, 110.2, 164.81, 220].map((hz, idx) => {
       const o = this.ctx.createOscillator();
       o.type = 'sine';
       o.frequency.value = hz;
-      o.connect(padLpf);
+      const og = this.ctx.createGain();
+      og.gain.value = idx === 0 ? 0.42 : 0.22;
+      o.connect(og);
+      og.connect(padLpf);
       o.start(now);
-      return o;
-    });
+      return [o, og];
+    }).flat();
 
-    // Heartbeat pulse warm low-pass bus (strictly muffled <= 115 Hz)
-    const beatLpf = this.ctx.createBiquadFilter();
-    beatLpf.type = 'lowpass';
-    beatLpf.frequency.value = 115;
-    const beatBus = this.ctx.createGain();
-    beatBus.gain.value = 0.52;
-    beatLpf.connect(beatBus);
-    beatBus.connect(rescueGain);
-
-    this.rescueNodes = [brownSrc, pinkSrc, swellFilter, swellGain, pinkUnder, padLpf, padGain, ...padOscs, beatLpf, beatBus];
+    this.rescueNodes = [brownSrc, pinkSrc, swellFilter, swellGain, pinkUnder, padLpf, padGain, ...padOscs];
 
     const startedMs = performance.now();
     let cycleElapsed = 0;
@@ -1843,47 +1964,16 @@ export class SolaceAudioEngine {
       const tNow = performance.now();
       const dt = Math.min(0.2, Math.max(0.01, (tNow - lastTick) / 1000));
       lastTick = tNow;
-      cycleElapsed = (cycleElapsed + dt) % 10.0; // Exact 10.0s (0.10 Hz) baroreflex cycle
+      cycleElapsed = (cycleElapsed + dt) % 10.0; // Exact 10.0s (0.10 Hz) baroreflex cycle (4s gentle lift / 6s long release)
       const wave =
         cycleElapsed < 4.0
           ? 0.5 - 0.5 * Math.cos((cycleElapsed / 4.0) * Math.PI)
           : 0.5 + 0.5 * Math.cos(((cycleElapsed - 4.0) / 6.0) * Math.PI);
       const ct = this.ctx.currentTime;
-      swellFilter.frequency.setTargetAtTime(165 + wave * 135, ct, 0.14);
-      swellGain.gain.setTargetAtTime(0.22 + wave * 0.24, ct, 0.14);
+      swellFilter.frequency.setTargetAtTime(155 + wave * 155, ct, 0.14);
+      swellGain.gain.setTargetAtTime(0.20 + wave * 0.24, ct, 0.14);
+      padLpf.frequency.setTargetAtTime(220 + wave * 160, ct, 0.16);
     }, 50);
-
-    // Layer 1: Iso-Principle Slow Heartbeat Pulse (62 BPM -> 48 BPM over 180 seconds)
-    const scheduleBeat = () => {
-      if (!this.rescueRunning || !this.ctx || !this.rescueGain) return;
-      const t = this.ctx.currentTime;
-      const elapsedSec = (performance.now() - startedMs) / 1000;
-      const frac = Math.min(1, elapsedSec / 180);
-      const bpm = 62 - frac * 14; // 62 BPM down to 48 BPM
-      const intervalMs = Math.round((60 / bpm) * 1000);
-
-      // Soft muffled lub-dub (68->48 Hz & 60->45 Hz, 190ms apart)
-      const fireThump = (offsetSec, fStart, fEnd, amp) => {
-        const osc = this.ctx.createOscillator();
-        osc.type = 'sine';
-        const g = this.ctx.createGain();
-        const t0 = t + offsetSec;
-        osc.frequency.setValueAtTime(fStart, t0);
-        osc.frequency.exponentialRampToValueAtTime(fEnd, t0 + 0.14);
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.linearRampToValueAtTime(amp, t0 + 0.025);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
-        osc.connect(g);
-        g.connect(beatLpf);
-        osc.start(t0);
-        osc.stop(t0 + 0.22);
-      };
-      fireThump(0.0, 68, 48, 0.36);
-      fireThump(0.19, 60, 45, 0.26);
-
-      this.rescueBeatTimer = setTimeout(scheduleBeat, intervalMs);
-    };
-    this.rescueBeatTimer = setTimeout(scheduleBeat, 600);
   }
 
   stopCalmRescue(fadeSec = 18) {
@@ -2411,7 +2501,7 @@ export class RoomDecibelMonitor {
       this.onStatus({
         running: false,
         error: err?.name === 'NotAllowedError'
-          ? 'Microphone permission denied — click Allow in Windows/browser if you want live dB safety.'
+          ? 'Microphone permission denied. Click Allow in Windows or your browser if you want live room volume safety.'
           : (err?.message || 'Could not start built-in mic meter.'),
       });
       return false;
