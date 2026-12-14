@@ -16,24 +16,30 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261213a" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261213b" />
   <script>
     (function () {
-      var VER = '20261213a';
+      var VER = '20261213b';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
+          var tasks = [];
           if ('caches' in window) {
-            caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); });
+            tasks.push(caches.keys().then(function (ks) {
+              return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+            }).catch(function () {}));
           }
           if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.getRegistrations().then(function (rs) {
-              rs.forEach(function (r) { r.unregister(); });
-            });
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+              return Promise.all(rs.map(function (r) { return r.unregister(); }));
+            }).catch(function () {}));
           }
-          if (location.search.indexOf('v=' + VER) === -1) {
-            location.replace(location.pathname + '?v=' + VER);
-          }
+          var guard = new Promise(function (r) { setTimeout(r, 1500); });
+          Promise.race([Promise.all(tasks), guard]).then(function () {
+            if (location.search.indexOf('v=' + VER) === -1) {
+              location.replace(location.pathname + '?v=' + VER);
+            }
+          });
         }
       } catch (e) {}
     })();
@@ -504,7 +510,7 @@
               </div>
               <div id="cornerLampPickerRow" style="display:none;width:100%;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
                 <label for="selCornerLampCandidate" style="font-size:0.78rem;color:var(--text-soft);">Nearby Bluetooth devices:</label>
-                <select id="selCornerLampCandidate" style="min-width:210px;"></select>
+                <select id="selCornerLampCandidate" style="min-width:0;max-width:100%;flex:1;"></select>
                 <button class="btn btn-sm btn-primary" type="button" id="btnPairSelectedCornerLamp">Pair Selected Lamp</button>
               </div>
             </div>
@@ -635,9 +641,9 @@
                 </div>
 
                 <div class="remote-btn-grid">
-                  <button class="btn btn-sm btn-primary" type="button" data-quick="ac_sleep_cool">Sleep Cool 62&deg;F</button>
-                  <button class="btn btn-sm" type="button" data-quick="ac_step_up">Mild Cool 65&deg;F</button>
-                  <button class="btn btn-sm" type="button" data-quick="ac_winter_hold">Winter Hold 62&deg;F</button>
+                  <button class="btn btn-sm btn-primary" type="button" data-quick="ac_sleep_cool">Sleep Cool 60&deg;F</button>
+                  <button class="btn btn-sm" type="button" data-quick="ac_step_up">Cool Cap 63&deg;F</button>
+                  <button class="btn btn-sm" type="button" data-quick="ac_winter_hold">Winter Hold 60&deg;F</button>
                   <button class="btn btn-sm" type="button" data-quick="ac_heat_on">Morning Heat 68&deg;F</button>
                 </div>
 
@@ -661,7 +667,7 @@
                   <button class="btn btn-sm btn-primary" type="button" data-quick="preheat_start">Fireplace Heat On</button>
                   <button class="btn btn-sm btn-danger" type="button" data-quick="preheat_off">Fireplace Heat Off</button>
                 </div>
-                <button class="btn btn-sm" type="button" data-quick="cold_rescue_heat">10-Min Warm Pulse (Auto-Off)</button>
+                <button class="btn btn-sm" type="button" data-quick="cold_rescue_heat">4-Min Cool-Cap Pulse (Auto-Off)</button>
 
                 <div class="remote-btn-grid" style="margin-top:4px;">
                   <button class="btn btn-sm" type="button" data-quick="downstairs_heat_on">Downstairs Heat On</button>
@@ -691,7 +697,7 @@
 
                 <div class="remote-btn-grid cols-3">
                   <button class="btn btn-sm" type="button" id="btnRemoteVolDown">Vol -5%</button>
-                  <button class="btn btn-sm" type="button" data-quick="volume_mute_toggle">Mute</button>
+                  <button class="btn btn-sm" type="button" id="btnRemotePcMute" data-quick="volume_mute_toggle">Mute</button>
                   <button class="btn btn-sm" type="button" id="btnRemoteVolUp">Vol +5%</button>
                 </div>
 
@@ -737,7 +743,7 @@
                   <span class="choice-card-title">Bluetooth Bose Speaker</span>
                   <span class="badge teal">No Ear Pressure</span>
                 </div>
-                <div class="choice-card-desc">Uses open-air harmonic pulsing and room-tuned pink noise bursts, ideal for side sleepers. Keep your Bose speaker plugged in overnight.</div>
+                <div class="choice-card-desc">Uses open-air harmonic warmth and smooth masking optimized for room acoustics, ideal for side sleepers. Set your Bose speaker volume once as your max ceiling overnight.</div>
               </button>
               <button class="choice-card" data-output="headphones">
                 <div class="choice-card-top">
@@ -851,7 +857,7 @@
                 <div class="control-row">
                   <div>
                     <div class="control-label">Run Safely All Night (Biometric REM-Safe Mode)</div>
-                    <div class="control-help">Keeps a whisper-quiet (&lt;34 dB) low-frequency cushion all night instead of cutting to dead silence, and flattens any beat automatically during REM dream sleep.</div>
+                    <div class="control-help">Keeps a whisper-quiet (&lt;34 dB) low-frequency cushion all night instead of cutting to dead silence, and softens smoothly into low velvet tones during REM dream sleep.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkAllNightAudio" checked /><span class="switch-track"></span></label>
                 </div>
@@ -889,7 +895,7 @@
             </div>
 
             <div class="science-note">
-              <strong>Why this is safe all night for REM sleep:</strong> Penn Medicine's 2026 sleep-lab trial showed loud 40 to 50 dB full-band pink noise cuts REM dream sleep because high-pitched &gt;1 kHz hiss stimulates the ear canal during sensitive REM stages. Solace removes 100% of high-pitched hiss above 320 Hz overnight, stays completely beatless with zero rhythmic pulsing, and drops to a &lt;195 Hz whisper horizon whenever your armband sees REM dream sleep.
+              <strong>Why this is safe all night for REM sleep:</strong> Penn Medicine's 2026 sleep-lab trial showed loud 40 to 50 dB full-band pink noise cuts REM dream sleep because high-pitched &gt;1 kHz hiss stimulates the ear canal during sensitive REM stages. Solace removes 100% of high-pitched hiss above 420 Hz overnight, stays completely beatless with zero rhythmic pulsing, and drops to a &lt;195 Hz whisper horizon whenever your armband sees REM dream sleep.
             </div>
           </div>
 
@@ -1372,34 +1378,34 @@
               </div>
               <div class="control-row">
                 <div>
-                  <div class="control-label">Automatic Cold Rescue</div>
-                  <div class="control-help">Automatically warms your room up the instant your armband catches cold-restlessness signs, in both Winter and Summer.</div>
+                  <div class="control-label">Automatic Biometric Cold Rescue (Cool Ceiling Cap)</div>
+                  <div class="control-help">Watches for late-night cold sleep disruption from your armband, but NEVER warms above your 2&deg;F cooler sleeping cap (shutting off automatically if your pulse warms).</div>
                 </div>
-                <label class="switch"><input type="checkbox" id="chkColdGuard" /><span class="switch-track"></span></label>
+                <label class="switch"><input type="checkbox" id="chkColdGuard" checked /><span class="switch-track"></span></label>
               </div>
               <div class="control-row">
                 <div>
                   <div class="control-label">Summer Cold Rescue Action</div>
-                  <div class="control-help">In summer, nudge AC warmer or turn cooling off completely (winter always pulses Heat up automatically).</div>
+                  <div class="control-help">Capped strictly at your Cool Ceiling preset (never turns AC off or heats above your sleep ceiling).</div>
                 </div>
                 <select id="selColdGuardAction">
-                  <option value="step_up">Nudge Temp Warmer</option>
+                  <option value="step_up">Cap at Cool Ceiling (2&deg;F Drop Max)</option>
                   <option value="turn_off">Turn Wall AC Off</option>
                 </select>
               </div>
               <div class="slider-group">
                 <div class="slider-head">
-                  <span class="control-label">Summer Backup Cold Rescue Timer</span>
+                  <span class="control-label">Minimum Deep Sleep Before Cold Check</span>
                   <span class="control-val" id="valColdGuardHrs">4.5 hrs</span>
                 </div>
                 <input type="range" id="rngColdGuardHrs" min="2.5" max="6.5" step="0.5" value="4.5" />
               </div>
               <div class="control-row">
                 <div>
-                  <div class="control-label">Cold-Sleep Restlessness Auto-Warmup</div>
-                  <div class="control-help">When late-night cold restlessness appears, pulses Fireplace Heat gently for 10 minutes and turns it back off so you stay cool without waking up shivering.</div>
+                  <div class="control-label">Cold-Disrupted Restlessness Guard</div>
+                  <div class="control-help">In winter, only sends a tiny 4-min micro-pulse when your armband catches cool tossing (never 68&deg;F heat) and blocks heating at the first warm sign.</div>
                 </div>
-                <label class="switch"><input type="checkbox" id="chkColdGuardRestless" /><span class="switch-track"></span></label>
+                <label class="switch"><input type="checkbox" id="chkColdGuardRestless" checked /><span class="switch-track"></span></label>
               </div>
             </div>
 
@@ -1560,11 +1566,11 @@
                   </div>
                   <div class="field-stack">
                     <label for="inpRokuNightMacro">Bedtime Warm / Night Mode Remote Clicks</label>
-                    <input type="text" id="inpRokuNightMacro" value="Info,Down,Select,Down,Right,Back" />
+                    <input type="text" id="inpRokuNightMacro" value="Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info" />
                   </div>
                   <div class="field-stack">
                     <label for="inpRokuNormalMacro">Morning Back-to-Normal Remote Clicks</label>
-                    <input type="text" id="inpRokuNormalMacro" value="Info,Down,Select,Down,Left,Back" />
+                    <input type="text" id="inpRokuNormalMacro" value="Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info" />
                   </div>
                 </div>
               </details>
@@ -2317,6 +2323,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261213a"></script>
+  <script type="module" src="/js/app.js?v=20261213b"></script>
 </body>
 </html>
