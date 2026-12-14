@@ -8,7 +8,18 @@
  * - Secure bridge between the Surface Pro / Mac Bedroom Hub and all client devices
  */
 
+export const DEFAULT_WEEKLY_SCHEDULE = {
+  mon: { bedtime: '22:30', wakeTime: '06:20' },
+  tue: { bedtime: '22:30', wakeTime: '06:20' },
+  wed: { bedtime: '22:30', wakeTime: '06:20' },
+  thu: { bedtime: '22:30', wakeTime: '06:20' },
+  fri: { bedtime: '22:30', wakeTime: '06:20' },
+  sat: { bedtime: '22:30', wakeTime: '10:30' },
+  sun: { bedtime: '22:30', wakeTime: '10:30' },
+};
+
 export const DEFAULT_SETTINGS = {
+  settingsRev: 202612132,
   // Schedule & Wake Window
   bedtime: '22:30',
   wakeWindowStart: '06:20',
@@ -16,14 +27,28 @@ export const DEFAULT_SETTINGS = {
   weekendSleepInEnabled: true,
   weekendWakeStart: '10:30',
   weekendExtraHours: 4.1667,
+  weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
   autoDailySunAndHeat: false,
 
   // Falling Asleep Audio
   audioOutputDevice: 'bose_speaker', // 'bose_speaker' | 'headphones'
-  onsetSoundMode: 'pink_masking',
+  onsetSoundMode: 'studio_hypnotic_master',
   onsetVolumePct: 24,
+  allNightAudioEnabled: true,
+  allNightWhisperFloorPct: 55,
+  syncedPacerEnabled: true,
+  syncedPacerStyle: 'vagal_harmonic_tide', // 'vagal_harmonic_tide' | 'velvet_ocean_swell' | 'singing_bowl_halo'
+  syncedPacerDepthPct: 36,
+  syncedPacerKeepSteadyInDeep: true,
+  onsetRampEnabled: false,
+  onsetStartVolumePct: 12,
+  onsetPeakVolumePct: 75,
+  micDbGuardEnabled: false,
+  micMaxOnsetDb: 50,
+  micMaxDeepDb: 45,
+  micCalibrationOffsetDb: 5,
   onsetBreathInSec: 4.0,
   onsetBreathOutSec: 6.0,
   onsetAdaptivePace: true,
@@ -44,19 +69,31 @@ export const DEFAULT_SETTINGS = {
   hrJumpStopBpm: 8,
   movementCutoffPct: 18,
   cooldownSec: 25,
+  calmRescueEnabled: true,
+  calmRescueSpikeThreshold: 14,
+  calmRescueVolumePct: 24,
 
   // LIFX Bedroom Lighting (8:00 PM Mid-Dim Natural Sunset -> Lowest 1% ~630nm Red @ 10:30 PM -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
   sunsetDurationMin: 150,
   sunsetStartWarmthK: 2600,
+  sunsetStartBriPct: 45,
   sunsetEndZeroBlueRed: true,
   sunsetFinishByBedtime: false,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
-  sunriseDurationMin: 45,
+  sunriseDurationMin: 20,
   sunriseStartPct: 1,
   sunriseMaxPct: 85,
   sunriseEndWarmthK: 5000,
+  liveLightBriPct: 85,
+  liveLightWarmthPct: 85,
+  liveLightHue: 28,
+  liveLightSatPct: 0,
+  liveLightKelvin: 5000,
+  liveLightColorMode: 'white',
+  liveLightTarget: 'both',
+  cornerLampSync: true,
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Light 10-Min Morning Warm-Up)
   heatEnabled: true,
@@ -70,10 +107,11 @@ export const DEFAULT_SETTINGS = {
   acSeasonMode: 'summer_cool', // 'summer_cool' | 'winter_heat_hold'
   acCoolOnSleep: false,
   acDisplayLightOff: true,
-  acColdGuardEnabled: false,
+  acColdGuardEnabled: true,
   acColdGuardAction: 'step_up', // 'step_up' | 'turn_off'
   acColdGuardAfterHours: 4.5,
-  acColdGuardOnRestless: false,
+  acColdGuardOnRestless: true,
+  acColdGuardTimerFallback: false,
 
   // Future Water-Cooled Bed Pad (HydroSnooze or any IR water mattress cooler)
   bedPadEnabled: false,
@@ -101,7 +139,7 @@ export const DEFAULT_SETTINGS = {
   rokuTvAutoOffOnSleep: true,
   rokuTvMorningRestore: false,
   rokuTvOnlyRestoreIfUsed: true,
-  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Info',
+  rokuTvNightMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info',
   rokuTvNormalMacro: 'Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info',
   rokuTvStepDelayMs: 650,
 
@@ -125,7 +163,7 @@ export const DEFAULT_SETTINGS = {
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler — default 7:20 AM!)
   masterAllOffEnabled: false,
-  masterAllOffTime: '07:00',
+  masterAllOffTime: '07:20',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
   masterAllOffTargets: {
     heat: false,
@@ -150,7 +188,7 @@ export const DEFAULT_SETTINGS = {
     pandora: { enabled: false, onTime: '06:45', offTime: '07:00', days: 'all' },
   },
 
-  // Wake Chime Backup (+20% boosted McFarlane 108 BPM ~500 Hz anti-inertia melody)
+  // Wake Chime Backup (+20% boosted McFarlane 105 BPM ~500 Hz, 108s anti-inertia melody)
   wakeChimeEnabled: true,
   wakeChimeVolumePct: 55,
   dawnChorusEnabled: true,
@@ -180,6 +218,8 @@ function withStealthHeaders(resp) {
   const headers = new Headers(resp.headers);
   headers.set('x-robots-tag', STEALTH_ROBOTS_TAG);
   headers.set('referrer-policy', 'no-referrer');
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('x-frame-options', 'DENY');
   return new Response(resp.body, {
     status: resp.status,
     statusText: resp.statusText,
@@ -195,6 +235,8 @@ function json(data, status = 200, extraHeaders = {}) {
       'cache-control': 'private, no-store',
       'x-robots-tag': STEALTH_ROBOTS_TAG,
       'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
       ...extraHeaders,
     },
   });
@@ -441,13 +483,37 @@ function buildHubEffectiveSettings(settings, hubStatus) {
     const dayCfg = settings.weeklySchedule[activeWakeKey];
     const effBed = dayCfg.bedtime || settings.bedtime || '22:30';
     const effWake = dayCfg.wakeTime || settings.wakeWindowStart || '06:20';
-    return {
+    const baseWeekdayWake = parseClockMin(settings.wakeWindowStart || '06:20', 380);
+    const effWakeMin = parseClockMin(effWake, baseWeekdayWake);
+    let shiftMin = effWakeMin - baseWeekdayWake;
+    if (shiftMin > 720) shiftMin -= 1440;
+    if (shiftMin < -720) shiftMin += 1440;
+
+    const eff = {
       ...settings,
       bedtime: effBed,
       wakeWindowStart: effWake,
       wakeWindowEnd: shiftClockHHMM(effWake, 15),
       weekendSleepInEnabled: false,
     };
+    if (shiftMin !== 0) {
+      if (isMorningHHMM(settings.masterAllOffTime || '07:00')) {
+        eff.masterAllOffTime = shiftClockHHMM(settings.masterAllOffTime || '07:00', shiftMin);
+      }
+      if (settings.deviceSchedules && typeof settings.deviceSchedules === 'object') {
+        const nextSched = {};
+        for (const [k, cfg] of Object.entries(settings.deviceSchedules)) {
+          if (!cfg || typeof cfg !== 'object') continue;
+          nextSched[k] = {
+            ...cfg,
+            onTime: cfg.onTime && isMorningHHMM(cfg.onTime) ? shiftClockHHMM(cfg.onTime, shiftMin) : cfg.onTime,
+            offTime: cfg.offTime && isMorningHHMM(cfg.offTime) ? shiftClockHHMM(cfg.offTime, shiftMin) : cfg.offTime,
+          };
+        }
+        eff.deviceSchedules = nextSched;
+      }
+    }
+    return eff;
   }
 
   // Newer PC Hubs (hubBuild >= 2026121102) apply weekend shifts locally via weekendWakeStart / weekendExtraHours;
@@ -512,10 +578,70 @@ function buildHubEffectiveSettings(settings, hubStatus) {
   return eff;
 }
 
+function deepMergeSettingsObjects(baseObj, patchObj) {
+  const base = mergeSettings(baseObj);
+  const rawPatch = patchObj && typeof patchObj === 'object' ? patchObj : {};
+  const isStaleFullOverwrite =
+    Number(base.settingsRev || 0) >= 202612132 &&
+    rawPatch.settingsRev === undefined &&
+    'onsetSoundMode' in rawPatch &&
+    'syncedPacerEnabled' in rawPatch &&
+    'weeklySchedule' in rawPatch;
+  const patch = { ...rawPatch };
+  if (isStaleFullOverwrite) {
+    [
+      'onsetSoundMode',
+      'allNightAudioEnabled',
+      'syncedPacerEnabled',
+      'syncedPacerStyle',
+      'deepPinkEnabled',
+      'calmRescueEnabled',
+      'calmRescueVolumePct',
+      'acColdGuardEnabled',
+      'acColdGuardOnRestless',
+      'acColdGuardAction',
+      'acColdGuardTimerFallback',
+      'wakeWindowStart',
+      'wakeWindowEnd',
+      'settingsRev',
+    ].forEach((k) => delete patch[k]);
+  }
+  const merged = { ...base, ...patch };
+  merged.masterAllOffTargets = {
+    ...base.masterAllOffTargets,
+    ...(patch.masterAllOffTargets || {}),
+  };
+  const sched = {};
+  for (const [k, def] of Object.entries(base.deviceSchedules)) {
+    sched[k] = { ...def, ...((patch.deviceSchedules && patch.deviceSchedules[k]) || {}) };
+  }
+  merged.deviceSchedules = sched;
+  const weekly = {};
+  for (const [k, def] of Object.entries(base.weeklySchedule || DEFAULT_WEEKLY_SCHEDULE)) {
+    const dayPatch = (patch.weeklySchedule && patch.weeklySchedule[k]) || {};
+    if (isStaleFullOverwrite && ['mon', 'tue', 'wed', 'thu', 'fri'].includes(k)) {
+      weekly[k] = { ...def, ...dayPatch, wakeTime: def.wakeTime };
+    } else {
+      weekly[k] = { ...def, ...dayPatch };
+    }
+  }
+  merged.weeklySchedule = weekly;
+  if (patch.adaptiveLearner && typeof patch.adaptiveLearner === 'object') {
+    merged.adaptiveLearner = {
+      ...(base.adaptiveLearner || {}),
+      ...patch.adaptiveLearner,
+    };
+  }
+  return merged;
+}
+
 function mergeSettings(rawJson) {
   try {
     const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson || {};
     const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (merged.syncedPacerStyle === 'cardiac_pendulum') {
+      merged.syncedPacerStyle = 'singing_bowl_halo';
+    }
     merged.masterAllOffTargets = {
       ...DEFAULT_SETTINGS.masterAllOffTargets,
       ...(parsed.masterAllOffTargets || {}),
@@ -525,13 +651,61 @@ function mergeSettings(rawJson) {
       sched[k] = { ...def, ...((parsed.deviceSchedules && parsed.deviceSchedules[k]) || {}) };
     }
     merged.deviceSchedules = sched;
-    if (parsed.weeklySchedule && typeof parsed.weeklySchedule === 'object') {
-      merged.weeklySchedule = { ...parsed.weeklySchedule };
+    const weekly = {};
+    for (const [k, def] of Object.entries(DEFAULT_WEEKLY_SCHEDULE)) {
+      weekly[k] = { ...def, ...((parsed.weeklySchedule && parsed.weeklySchedule[k]) || {}) };
+    }
+    merged.weeklySchedule = weekly;
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612132) {
+      merged.onsetSoundMode = parsed.onsetSoundMode === 'custom_track' ? 'custom_track' : 'studio_hypnotic_master';
+      merged.allNightAudioEnabled = true;
+      merged.syncedPacerEnabled = true;
+      merged.syncedPacerStyle = 'vagal_harmonic_tide';
+      merged.deepPinkEnabled = false;
+      merged.calmRescueEnabled = true;
+      merged.calmRescueVolumePct = Math.min(Number(merged.calmRescueVolumePct ?? 24), Number(merged.onsetVolumePct ?? 24));
+      merged.acColdGuardEnabled = true;
+      merged.acColdGuardOnRestless = true;
+      merged.acColdGuardAction = 'step_up';
+      merged.acColdGuardTimerFallback = false;
+      merged.wakeWindowStart = '06:20';
+      merged.wakeWindowEnd = '06:35';
+      ['mon', 'tue', 'wed', 'thu', 'fri'].forEach((dk) => {
+        merged.weeklySchedule[dk] = {
+          ...merged.weeklySchedule[dk],
+          wakeTime: '06:20',
+        };
+      });
+      merged.settingsRev = 202612132;
     }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
+  if (!settingsRow?.settings_json) return mergeSettings(null);
+  let parsed = {};
+  try {
+    parsed = JSON.parse(settingsRow.settings_json || '{}');
+  } catch {
+    return mergeSettings(null);
+  }
+  const merged = mergeSettings(parsed);
+  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612132) {
+    const serialized = JSON.stringify(merged);
+    const nowIso = new Date().toISOString();
+    try {
+      await env.DB.prepare(
+        `UPDATE user_settings SET settings_json = ?, updated_at = ? WHERE user_id = ?`
+      )
+        .bind(serialized, nowIso, userId)
+        .run();
+      return { settings: merged, updatedAt: nowIso };
+    } catch {}
+  }
+  return { settings: merged, updatedAt: settingsRow.updated_at || null };
 }
 
 async function getAuthenticatedUser(req, env) {
@@ -892,6 +1066,12 @@ export default {
         return renderPrivateGateHtml(ownerExists);
       }
       const assetResp = await env.ASSETS.fetch(request);
+      const isHtmlAsset = pathname === '/' || pathname.endsWith('.html') || pathname === '/sw.js';
+      if (isHtmlAsset) {
+        const hdrs = new Headers(assetResp.headers);
+        hdrs.set('cache-control', 'private, no-cache');
+        return withStealthHeaders(new Response(assetResp.body, { status: assetResp.status, statusText: assetResp.statusText, headers: hdrs }));
+      }
       return withStealthHeaders(assetResp);
     }
 
@@ -973,12 +1153,24 @@ export default {
 
         const zipEntries = [];
         for (const item of distFiles) {
-          const assetUrl = new URL(`/hub-dist/${item.file}`, request.url);
-          const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
-          if (!assetRes.ok) {
-            return json({ error: `Missing hub bundle file: ${item.file}` }, 500);
+          let txt = null;
+          if (item.file === 'solace_hub.py') {
+            try {
+              const ghRes = await fetch(
+                'https://raw.githubusercontent.com/DickTurkey/solace-sleep/main/hub/solace_hub.py',
+                { headers: { 'cache-control': 'no-store' } }
+              );
+              if (ghRes.ok) txt = await ghRes.text();
+            } catch {}
           }
-          let txt = await assetRes.text();
+          if (txt === null) {
+            const assetUrl = new URL(`/hub-dist/${item.file}`, request.url);
+            const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: 'GET' }));
+            if (!assetRes.ok) {
+              return json({ error: `Missing hub bundle file: ${item.file}` }, 500);
+            }
+            txt = await assetRes.text();
+          }
           txt = txt.replace(/\r\n/g, '\n');
           if (item.crlf) txt = txt.replace(/\n/g, '\r\n');
           zipEntries.push({
@@ -1023,6 +1215,9 @@ export default {
         const settingsRow = await env.DB.prepare('SELECT settings_json, updated_at FROM user_settings WHERE user_id = ?')
           .bind(user.id)
           .first();
+        const resolved = settingsRow?.settings_json
+          ? await persistMigratedSettingsIfNeeded(env, user.id, settingsRow)
+          : { settings: mergeSettings(null), updatedAt: null };
         return json({
           user: {
             id: user.id,
@@ -1030,8 +1225,8 @@ export default {
             displayName: user.display_name,
             hubToken: user.hub_token,
           },
-          settings: mergeSettings(settingsRow?.settings_json),
-          settingsUpdatedAt: settingsRow?.updated_at || null,
+          settings: resolved.settings || mergeSettings(settingsRow?.settings_json),
+          settingsUpdatedAt: resolved.updatedAt || settingsRow?.updated_at || null,
         });
       }
 
@@ -1166,7 +1361,13 @@ export default {
         const row = await env.DB.prepare('SELECT settings_json, updated_at FROM user_settings WHERE user_id = ?')
           .bind(user.id)
           .first();
-        return json({ settings: mergeSettings(row?.settings_json), updatedAt: row?.updated_at || null });
+        const resolved = row?.settings_json
+          ? await persistMigratedSettingsIfNeeded(env, user.id, row)
+          : { settings: mergeSettings(null), updatedAt: null };
+        return json({
+          settings: resolved.settings || mergeSettings(row?.settings_json),
+          updatedAt: resolved.updatedAt || row?.updated_at || null,
+        });
       }
 
       if (pathname === '/api/settings' && request.method === 'PUT') {
@@ -1177,19 +1378,20 @@ export default {
         const existing = await env.DB.prepare('SELECT settings_json FROM user_settings WHERE user_id = ?')
           .bind(user.id)
           .first();
-        const merged = { ...mergeSettings(existing?.settings_json), ...(body.settings || body) };
+        const merged = deepMergeSettingsObjects(existing?.settings_json, body.settings || body);
         const serialized = JSON.stringify(merged);
         if (serialized.length > 32000) {
           return json({ error: 'Settings payload is too large.' }, 413);
         }
+        const nowIso = new Date().toISOString();
         await env.DB.prepare(
           `INSERT INTO user_settings (user_id, settings_json, updated_at)
-           VALUES (?, ?, datetime('now'))
-           ON CONFLICT(user_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = datetime('now')`
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at`
         )
-          .bind(user.id, serialized)
+          .bind(user.id, serialized, nowIso)
           .run();
-        return json({ settings: merged, updatedAt: new Date().toISOString() });
+        return json({ settings: merged, updatedAt: nowIso });
       }
 
       // ---- LEARNED REMOTE BUTTONS (Wall AC, Fireplace, Bed Cooler Pad) ----
@@ -1316,6 +1518,9 @@ export default {
       if (pathname === '/api/hub/heartbeat' && request.method === 'POST') {
         const body = await readJsonBody(request);
         const statusJson = JSON.stringify(stripBiometricsFromHubStatus(body?.status || {}));
+        if (statusJson.length > 65536) {
+          return json({ error: 'Heartbeat payload is too large.' }, 413);
+        }
         await env.DB.prepare(
           `INSERT INTO hub_status (user_id, status_json, last_seen_at)
            VALUES (?, ?, datetime('now'))
@@ -1324,7 +1529,7 @@ export default {
           .bind(user.id, statusJson)
           .run();
 
-        // Fetch pending remote commands queued from iPhone / Mac / Android / PC
+        // Atomically claim pending remote commands so a dropped /complete never re-triggers toggles
         const { results: pending } = await env.DB.prepare(
           `SELECT id, command_type, payload_json, created_at
            FROM hub_commands
@@ -1333,6 +1538,20 @@ export default {
         )
           .bind(user.id)
           .all();
+
+        const claimed = [];
+        for (const c of pending || []) {
+          try {
+            const upd = await env.DB.prepare(
+              `UPDATE hub_commands SET status = 'dispatched' WHERE id = ? AND user_id = ? AND status = 'pending'`
+            )
+              .bind(c.id, user.id)
+              .run();
+            if (!upd?.meta || Number(upd.meta.changes || 0) > 0) {
+              claimed.push(c);
+            }
+          } catch {}
+        }
 
         const settingsRow = await env.DB.prepare('SELECT settings_json, updated_at FROM user_settings WHERE user_id = ?')
           .bind(user.id)
@@ -1345,10 +1564,10 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121207,
+          latestHubBuild: 2026121302,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
-          commands: (pending || []).map((c) => ({
+          commands: claimed.map((c) => ({
             id: c.id,
             commandType: c.command_type,
             payload: JSON.parse(c.payload_json || '{}'),
@@ -1363,6 +1582,9 @@ export default {
         if (!commandType) return json({ error: 'Missing command type.' }, 400);
         const id = 'cmd_' + randomHex(10);
         const payloadJson = JSON.stringify(body?.payload || {});
+        if (payloadJson.length > 65536) {
+          return json({ error: 'Command payload is too large.' }, 413);
+        }
         await env.DB.prepare(
           'INSERT INTO hub_commands (id, user_id, command_type, payload_json) VALUES (?, ?, ?, ?)'
         )
