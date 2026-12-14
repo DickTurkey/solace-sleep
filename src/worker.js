@@ -191,6 +191,7 @@ export const DEFAULT_SETTINGS = {
   // Wake Chime Backup (+20% boosted McFarlane 105 BPM ~500 Hz, 108s anti-inertia melody)
   wakeChimeEnabled: true,
   wakeChimeVolumePct: 55,
+  wakeSoundLeadMin: 2,
   dawnChorusEnabled: true,
   dawnChorusMaxVolPct: 68,
   morningVolumeBoostPct: 20,
@@ -1564,7 +1565,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121305,
+          latestHubBuild: 2026121306,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: claimed.map((c) => ({
