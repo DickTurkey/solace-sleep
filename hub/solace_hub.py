@@ -76,7 +76,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121304
+HUB_BUILD = 2026121305
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -138,9 +138,25 @@ def _turn_windows_display_off_sync(minimize_solace: bool = False) -> Dict[str, A
             )
             time.sleep(0.35)
         import ctypes
+        time.sleep(0.5)
         _hold_windows_background_awake_allow_screen_off()
+        user32 = ctypes.windll.user32
         # HWND_BROADCAST = 0xFFFF, WM_SYSCOMMAND = 0x0112, SC_MONITORPOWER = 0xF170, 2 = Display Power Off
-        ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        try:
+            res_ptr = ctypes.c_ulong(0)
+            user32.SendMessageTimeoutW(0xFFFF, 0x0112, 0xF170, 2, 0x0002, 1500, ctypes.byref(res_ptr))
+        except Exception:
+            pass
+        try:
+            user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+        except Exception:
+            pass
+        try:
+            fg = user32.GetForegroundWindow()
+            if fg:
+                user32.SendMessageW(fg, 0x0112, 0xF170, 2)
+        except Exception:
+            pass
         return {"ok": True, "screenOff": True, "minimizedSolace": minimize_solace}
     except Exception as exc:
         return {"ok": False, "message": str(exc)}
@@ -1244,6 +1260,7 @@ class BestConPuckController:
                 devices = broadlink.discover(timeout=timeout)
 
             found_ips: List[str] = []
+            fresh_pucks: Dict[str, Any] = {}
             for d in devices or []:
                 if hasattr(d, "enter_learning") and hasattr(d, "send_data"):
                     try:
@@ -1251,7 +1268,7 @@ class BestConPuckController:
                     except Exception:
                         continue
                     ip = d.host[0]
-                    self.pucks[ip] = d
+                    fresh_pucks[ip] = d
                     if ip not in found_ips:
                         found_ips.append(ip)
 
@@ -1264,7 +1281,7 @@ class BestConPuckController:
                             d = broadlink.hello(cip, timeout=2)
                             if d and hasattr(d, "send_data"):
                                 d.auth()
-                                self.pucks[cip] = d
+                                fresh_pucks[cip] = d
                                 found_ips.append(cip)
                         except Exception:
                             continue
@@ -1272,13 +1289,14 @@ class BestConPuckController:
                     pass
 
             if found_ips:
+                self.pucks = fresh_pucks
                 try:
                     PUCK_IPS_FILE.write_text(json.dumps(found_ips), "utf-8")
                 except Exception:
                     pass
                 if not self.ip or self.ip not in self.pucks:
                     self.ip = found_ips[0]
-                    self.device = self.pucks[self.ip]
+                self.device = self.pucks[self.ip]
                 # Automatically assign 2nd / 3rd detected pucks (Downstairs + Cat Room Puck!)
                 other_ips = [x for x in found_ips if x != self.ip]
                 if other_ips and (not self.downstairs_ip or self.downstairs_ip not in self.pucks):
@@ -1364,6 +1382,18 @@ class BestConPuckController:
             target_dev.send_data(raw)
             return {"ok": True, "slotKey": slot_key}
         except Exception as exc:
+            # Router DHCP IP swap recovery: clear stale puck handles, rediscover once, and retry cleanly
+            try:
+                self.device = None
+                self.ip = None
+                self.pucks = {}
+                self.discover_sync(3)
+                retry_dev = self._pick_device_for_slot(slot_key, entry.get("deviceGroup", ""))
+                if retry_dev:
+                    retry_dev.send_data(base64.b64decode(entry["codeB64"]))
+                    return {"ok": True, "slotKey": slot_key, "recoveredIp": self.ip}
+            except Exception as retry_exc:
+                return {"ok": False, "message": f"Send error after puck rediscovery: {retry_exc}"}
             return {"ok": False, "message": f"Send error: {exc}"}
 
 
