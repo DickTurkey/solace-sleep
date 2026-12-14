@@ -132,6 +132,8 @@ export class OvernightSleepEngine {
     this.bedtimeReachedAtMs = null;
     this.didWakeTimeReached = false;
     this.skipAcLedTap = false;
+    this.forceImmediateWinddown = false;
+    this.hasCatPlug = false;
     this.sensorContactLostSec = 0;
     this.activeSunsetDurationMin = 150;
     this.didSunsetHoldLog = false;
@@ -274,7 +276,7 @@ export class OvernightSleepEngine {
     if (this.settings.bedPadEnabled && this.settings.bedPadPreCoolEnabled) {
       this._roomAction('bed_pad_precool', { level: 'high' });
     }
-    if (this.settings.catPadEnabled && this.settings.catPadAutoOnAtBedtime && !this.didCatPadOn) {
+    if (this.settings.catPadEnabled && this.settings.catPadAutoOnAtBedtime && !this.didCatPadOn && (this.hasCatPlug || this.settings.catPadPlugIp)) {
       this.didCatPadOn = true;
       this._roomAction('cat_pad_on', { plugIp: this.settings.catPadPlugIp || '' });
       this._logEvent("Turned on your cat's heated pad in his room so he stays cozy all night.");
@@ -415,7 +417,7 @@ export class OvernightSleepEngine {
         this._roomAction('preheat_off', { source: this.settings.heatSource });
         this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
       }
-      if (!this.didCatPadOff && this.settings.catPadEnabled && this.settings.catPadAutoOffAtWake && minsUntilWake <= -15 && minsUntilWake >= -180) {
+      if (!this.didCatPadOff && this.settings.catPadEnabled && this.settings.catPadAutoOffAtWake && (this.hasCatPlug || this.settings.catPadPlugIp) && minsUntilWake <= -15 && minsUntilWake >= -180) {
         this.didCatPadOff = true;
         this._roomAction('cat_pad_off', { plugIp: this.settings.catPadPlugIp || '' });
         this._logEvent("Morning auto shutoff: turned off your cat's heated pad.");
@@ -651,6 +653,22 @@ export class OvernightSleepEngine {
 
   updateSettings(settings) {
     this.settings = { ...settings };
+    if (this.running && !this.simulatedMode && this.phase === PHASES.ARMED_STANDBY && !this.didSunsetStart) {
+      const pos = this.computeSchedulePosition(this.settings);
+      this.scheduleStartPos = pos;
+      this.targetNightHours = this._computeNightDurationHours();
+      if (pos.stage === 'winddown') {
+        this._enterWinddownStage(pos, true);
+      } else if (pos.stage === 'post_bedtime') {
+        this._enterPostBedtimeStage(pos, true);
+      } else if (this.cb.onPhaseChange) {
+        this.cb.onPhaseChange(
+          PHASES.ARMED_STANDBY,
+          PHASES.ARMED_STANDBY,
+          `Schedule updated: waiting quietly until ${this._formatClock(pos.winddownStartMin)} to begin your sunset fade and sleep audio.`
+        );
+      }
+    }
   }
 
   _parseClockMinutes(str, fallback) {
@@ -670,6 +688,8 @@ export class OvernightSleepEngine {
     this.lastTickMs = this.startedAtMs;
     this.simulatedMode = !!opts.simulated;
     this.skipAcLedTap = !!opts.skipAcLedTap;
+    this.forceImmediateWinddown = !!opts.forceImmediateWinddown;
+    this.hasCatPlug = !!opts.hasCatPlug;
     this.targetNightHours = opts.targetNightHours || this._computeNightDurationHours();
 
     const pos = this.simulatedMode
@@ -740,6 +760,11 @@ export class OvernightSleepEngine {
 
     // Real session: jump straight to the exact current position in tonight's schedule!
     if (pos.stage === 'pre_winddown') {
+      if (this.forceImmediateWinddown) {
+        this._enterWinddownStage({ ...pos, stage: 'winddown', progress: 0 }, false);
+        this._startWakeClockWatcher();
+        return;
+      }
       this._setPhase(
         PHASES.ARMED_STANDBY,
         `Tonight's sleep schedule is armed early (${this._formatClock(Math.round(pos.nowMin))}). Waiting quietly until ${this._formatClock(pos.winddownStartMin)} to begin your warm sunset fade and sleep audio.`
@@ -883,6 +908,12 @@ export class OvernightSleepEngine {
    */
   ingest(reading) {
     if (!this.running || !this.settings) return;
+    // While armed early before tonight's scheduled wind-down start (e.g. clicked at 5:30 PM waiting for 7:30 or 8:30 PM),
+    // stay 100% quiet and hands-off until the scheduled wind-down time arrives!
+    if (!this.simulatedMode && this.phase === PHASES.ARMED_STANDBY && !this.didSunsetStart) {
+      this.lastTickMs = reading.t || Date.now();
+      return;
+    }
     const now = reading.t || Date.now();
     const dtSec =
       typeof reading.simDtSec === 'number'
@@ -1077,7 +1108,7 @@ export class OvernightSleepEngine {
     }
 
     const liveScheduleStage = this.simulatedMode ? 'winddown' : this.computeSchedulePosition(this.settings).stage;
-    if (!this.simulatedMode && liveScheduleStage === 'pre_winddown') {
+    if (!this.simulatedMode && liveScheduleStage === 'pre_winddown' && !this.forceImmediateWinddown) {
       // Armed early (e.g. 5:30 PM): hold quietly until evening wind-down clock arrives
       return;
     }
