@@ -66,13 +66,17 @@ IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
 PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
 LIFX_CACHE_FILE = BASE_DIR / "lifx_bulbs_local.json"
 CORNER_LAMP_CACHE_FILE = BASE_DIR / "corner_lamp_ble_local.json"
+ROKU_CACHE_FILE = BASE_DIR / "roku_ip_cache.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
+
+VERIFIED_ROKU_NIGHT_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info"
+VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info"
 
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121301
+HUB_BUILD = 2026121302
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -453,12 +457,15 @@ class CornerBleLampController:
         self.name: Optional[str] = None
         self.profile: Optional[str] = None
         self.write_char_uuid: Optional[str] = None
+        self.write_without_response: bool = True
         self.connected: bool = False
         self.sync_with_lifx: bool = True
         self.last_candidates: List[Dict[str, str]] = []
         self._client: Any = None
         self._op_lock = asyncio.Lock()
         self._active_ramp_task: Optional[asyncio.Task] = None
+        self._pending_hsbk: Optional[tuple] = None
+        self._hsbk_drain_task: Optional[asyncio.Task] = None
         self._load_cache()
 
     def _load_cache(self):
@@ -469,6 +476,7 @@ class CornerBleLampController:
                 self.name = str(d.get("name") or "").strip() or None
                 self.profile = str(d.get("profile") or "").strip() or None
                 self.write_char_uuid = str(d.get("writeCharUuid") or "").strip() or None
+                self.write_without_response = bool(d.get("writeWithoutResponse", True))
                 self.sync_with_lifx = bool(d.get("syncWithLifx", True))
             except Exception:
                 pass
@@ -482,6 +490,7 @@ class CornerBleLampController:
                         "name": self.name,
                         "profile": self.profile,
                         "writeCharUuid": self.write_char_uuid,
+                        "writeWithoutResponse": self.write_without_response,
                         "syncWithLifx": self.sync_with_lifx,
                     },
                     indent=2,
@@ -662,95 +671,123 @@ class CornerBleLampController:
                     writable_chars.append((svc_u, ch_u, "write-without-response" in props))
 
         # Priority 1: Ailofy / Govee / Ihoment 20-byte XOR characteristic
-        for _su, cu, _wnr in writable_chars:
+        for _su, cu, wnr in writable_chars:
             if "00010203-0405-0607-0809-0a0b0c0d2b11" in cu:
                 self.profile = "ailofy_xor20"
                 self.write_char_uuid = cu
+                self.write_without_response = bool(wnr)
                 return
 
         # Priority 2: BJ_LED / MohuanLED
         if "bj_led" in low_name or "mohuan" in low_name:
-            for _su, cu, _wnr in writable_chars:
+            for _su, cu, wnr in writable_chars:
                 if "ee01" in cu or "ffe1" in cu or "fff3" in cu:
                     self.profile = "bj_led"
                     self.write_char_uuid = cu
+                    self.write_without_response = bool(wnr)
                     return
 
         # Priority 3: Zengge / LEDnet
         if "lednet" in low_name or "zengge" in low_name:
-            for _su, cu, _wnr in writable_chars:
+            for _su, cu, wnr in writable_chars:
                 if "ff01" in cu or "fff3" in cu or "ffe1" in cu:
                     self.profile = "zengge"
                     self.write_char_uuid = cu
+                    self.write_without_response = bool(wnr)
                     return
 
         # Priority 4: BLEDOM / ELK-BLEDOM / LotusLamp (0xFFF3)
-        for _su, cu, _wnr in writable_chars:
+        for _su, cu, wnr in writable_chars:
             if "0000fff3-" in cu or cu.endswith("fff3"):
                 self.profile = "bledom"
                 self.write_char_uuid = cu
+                self.write_without_response = bool(wnr)
                 return
 
         # Priority 5: Triones / HappyLighting / Magic Lantern (0xFFD9 or 0xFFE1)
-        for _su, cu, _wnr in writable_chars:
+        for _su, cu, wnr in writable_chars:
             if "0000ffd9-" in cu or "0000ffe1-" in cu or "0000fff1-" in cu:
                 self.profile = "triones"
                 self.write_char_uuid = cu
+                self.write_without_response = bool(wnr)
                 return
 
         # Fallback: First non-GAP/GATT writable characteristic using dual BLEDOM+Triones frames
-        for su, cu, _wnr in writable_chars:
+        for su, cu, wnr in writable_chars:
             if not su.startswith("00001800-") and not su.startswith("00001801-"):
                 self.profile = "universal_dual"
                 self.write_char_uuid = cu
+                self.write_without_response = bool(wnr)
                 return
 
-    async def ensure_connected(self) -> bool:
+    async def disconnect_client(self):
+        async with self._op_lock:
+            if self._client is not None:
+                try:
+                    await self._client.disconnect()
+                except Exception:
+                    pass
+                self._client = None
+            self.connected = False
+
+    async def _ensure_connected_locked(self) -> bool:
         if BleakClient is None or not self.address:
             return False
         if self._client is not None and getattr(self._client, "is_connected", False):
             self.connected = True
             return True
-        try:
-            client = BleakClient(self.address, timeout=7.5)
-            await client.connect()
-            if getattr(client, "is_connected", False):
-                self._client = client
+        async with _get_ble_scan_lock():
+            if self._client is not None and getattr(self._client, "is_connected", False):
                 self.connected = True
-                self._detect_profile_from_services(client)
-                self._save_cache()
                 return True
-        except Exception as exc:
-            print(f"[CornerLamp] Connect standby ({self.address}): {exc}")
-        self.connected = False
-        self._client = None
-        return False
+            try:
+                client = BleakClient(self.address, timeout=7.5)
+                await client.connect()
+                if getattr(client, "is_connected", False):
+                    self._client = client
+                    self.connected = True
+                    self._detect_profile_from_services(client)
+                    self._save_cache()
+                    return True
+            except Exception as exc:
+                print(f"[CornerLamp] Connect standby ({self.address}): {exc}")
+            self.connected = False
+            self._client = None
+            return False
+
+    async def ensure_connected(self) -> bool:
+        async with self._op_lock:
+            return await self._ensure_connected_locked()
 
     async def _write_packets(self, packets: List[bytes]) -> bool:
         async with self._op_lock:
-            if not await self.ensure_connected() or not self.write_char_uuid:
-                return False
-            try:
-                for pkt in packets:
-                    await self._client.write_gatt_char(self.write_char_uuid, pkt, response=False)
-                    await asyncio.sleep(0.035)
-                return True
-            except Exception:
-                # Retry once with response=True or fresh reconnect
-                try:
-                    for pkt in packets:
-                        await self._client.write_gatt_char(self.write_char_uuid, pkt, response=True)
-                        await asyncio.sleep(0.035)
-                    return True
-                except Exception as exc:
-                    print(f"[CornerLamp] Write retry note: {exc}")
-                    self.connected = False
-                    try:
-                        await self._client.disconnect()
-                    except Exception:
-                        pass
-                    self._client = None
+            for attempt in range(2):
+                if not await self._ensure_connected_locked() or not self.write_char_uuid:
                     return False
+                try:
+                    resp_flag = not self.write_without_response
+                    for pkt in packets:
+                        await self._client.write_gatt_char(self.write_char_uuid, pkt, response=resp_flag)
+                        await asyncio.sleep(0.03)
+                    return True
+                except Exception:
+                    try:
+                        alt_flag = self.write_without_response
+                        for pkt in packets:
+                            await self._client.write_gatt_char(self.write_char_uuid, pkt, response=alt_flag)
+                            await asyncio.sleep(0.03)
+                        self.write_without_response = not alt_flag
+                        return True
+                    except Exception as exc:
+                        print(f"[CornerLamp] Write retry ({attempt + 1}/2): {exc}")
+                        self.connected = False
+                        try:
+                            if self._client is not None:
+                                await self._client.disconnect()
+                        except Exception:
+                            pass
+                        self._client = None
+            return False
 
     async def set_power(self, on: bool) -> bool:
         if not self.address:
@@ -799,17 +836,34 @@ class CornerBleLampController:
             pkts.append(bytes([0x71, 0x23, 0x0F, 0xA3]))
             pkts.append(bytes(body))
         elif prof == "bledom":
+            bri100 = max(1, min(100, int(round(bri_pct))))
             pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]))
+            pkts.append(bytes([0x7E, 0x00, 0x01, bri100, 0x00, 0x00, 0x00, 0x00, 0xEF]))
             pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF]))
         elif prof == "triones":
             pkts.append(bytes([0xCC, 0x23, 0x33]))
             pkts.append(bytes([0x56, r, g, b, 0x00, 0xF0, 0xAA]))
         else:
+            bri100 = max(1, min(100, int(round(bri_pct))))
             pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]))
+            pkts.append(bytes([0x7E, 0x00, 0x01, bri100, 0x00, 0x00, 0x00, 0x00, 0xEF]))
             pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF]))
             pkts.append(bytes([0xCC, 0x23, 0x33]))
             pkts.append(bytes([0x56, r, g, b, 0x00, 0xF0, 0xAA]))
         return await self._write_packets(pkts)
+
+    def schedule_hsbk(self, hue_deg: float, sat_pct: float, bri_pct: float, kelvin: int = 3500):
+        self._pending_hsbk = (hue_deg, sat_pct, bri_pct, kelvin)
+        if self._hsbk_drain_task and not self._hsbk_drain_task.done():
+            return
+
+        async def _drain():
+            while self._pending_hsbk is not None:
+                args = self._pending_hsbk
+                self._pending_hsbk = None
+                await self.set_hsbk(*args)
+
+        self._hsbk_drain_task = asyncio.create_task(_drain())
 
     def cancel_ramp(self):
         if self._active_ramp_task and not self._active_ramp_task.done():
@@ -1127,6 +1181,22 @@ class RokuTvController:
         self.ip: Optional[str] = None
         self.name: Optional[str] = None
         self.last_power_mode: Optional[str] = None
+        self._load_cache()
+
+    def _load_cache(self):
+        if ROKU_CACHE_FILE.exists():
+            try:
+                d = json.loads(ROKU_CACHE_FILE.read_text("utf-8"))
+                self.ip = str(d.get("ip") or "").strip() or None
+                self.name = str(d.get("name") or "").strip() or None
+            except Exception:
+                pass
+
+    def _save_cache(self):
+        try:
+            ROKU_CACHE_FILE.write_text(json.dumps({"ip": self.ip, "name": self.name}, indent=2), "utf-8")
+        except Exception:
+            pass
 
     def discover_sync(self, timeout: float = 2.5) -> List[str]:
         """Auto-find Roku TVs on home Wi-Fi via standard SSDP discovery."""
@@ -1142,6 +1212,12 @@ class RokuTvController:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.settimeout(0.4)
         try:
+            lan = _get_local_lan_ip()
+            if lan:
+                try:
+                    sock.bind((lan, 0))
+                except Exception:
+                    pass
             sock.sendto(msg, ("239.255.255.250", 1900))
             deadline = time.time() + timeout
             while time.time() < deadline:
@@ -1161,6 +1237,7 @@ class RokuTvController:
 
         if found and not self.ip:
             self.ip = found[0]
+            self._save_cache()
         return found
 
     async def get_device_info(self, explicit_ip: str = "") -> Dict[str, Any]:
@@ -1185,6 +1262,7 @@ class RokuTvController:
             self.ip = ip
             self.name = name
             self.last_power_mode = power_mode or "Unknown"
+            self._save_cache()
             is_on = power_mode.lower() == "poweron"
             return {"ok": True, "ip": ip, "name": name, "powerMode": self.last_power_mode, "isOn": is_on}
         except Exception as exc:
@@ -1266,7 +1344,7 @@ class RokuTvController:
     async def set_night_mode(
         self,
         explicit_ip: str = "",
-        macro_str: str = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Info",
+        macro_str: str = VERIFIED_ROKU_NIGHT_MACRO,
         delay_ms: int = 650,
         ir_puck: Optional[BestConPuckController] = None,
         loop=None,
@@ -1291,6 +1369,7 @@ class RokuTvController:
         ir_puck: Optional[BestConPuckController] = None,
         loop=None,
         used_night_mode: bool = False,
+        allow_ir_toggle: bool = False,
     ) -> Dict[str, Any]:
         ip = await self._resolve_ip(explicit_ip, loop)
         if ip:
@@ -1300,15 +1379,15 @@ class RokuTvController:
             ok = await self._send_ecp_key(ip, "PowerOff")
             self.last_power_mode = "DisplayOff" if ok else self.last_power_mode
             return {"ok": ok, "ip": ip, "mode": "wifi"}
-        if ir_puck and loop and used_night_mode and "tv_power" in ir_puck.codes:
+        if allow_ir_toggle and ir_puck and loop and used_night_mode and "tv_power" in ir_puck.codes:
             return await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
-        return {"ok": False, "message": "Roku TV not connected over Wi-Fi (and no IR backup button paired)."}
+        return {"ok": False, "message": "Roku TV not connected over Wi-Fi right now."}
 
     async def morning_restore_normal(
         self,
         explicit_ip: str = "",
-        macro_str: str = "Info,Down,Select,Down,Left,Back",
-        delay_ms: int = 600,
+        macro_str: str = VERIFIED_ROKU_NORMAL_MACRO,
+        delay_ms: int = 650,
         wake_wait_sec: float = 6.0,
         ir_puck: Optional[BestConPuckController] = None,
         loop=None,
@@ -1421,24 +1500,24 @@ using System;
 using System.Runtime.InteropServices;
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioEndpointVolume {
-    int RegisterControlChangeNotify(IntPtr pNotify);
-    int UnregisterControlChangeNotify(IntPtr pNotify);
-    int GetChannelCount(out int pnChannelCount);
-    int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
-    int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
-    int GetMasterVolumeLevel(out float pfLevelDB);
-    int GetMasterVolumeLevelScalar(out float pfLevel);
-    int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
-    int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
-    int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
-    int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
-    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
-    int GetMute(out bool pbMute);
+    [PreserveSig] int RegisterControlChangeNotify(IntPtr pNotify);
+    [PreserveSig] int UnregisterControlChangeNotify(IntPtr pNotify);
+    [PreserveSig] int GetChannelCount(out int pnChannelCount);
+    [PreserveSig] int SetMasterVolumeLevel(float fLevelDB, IntPtr pguidEventContext);
+    [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, IntPtr pguidEventContext);
+    [PreserveSig] int GetMasterVolumeLevel(out float pfLevelDB);
+    [PreserveSig] int GetMasterVolumeLevelScalar(out float pfLevel);
+    [PreserveSig] int SetChannelVolumeLevel(uint nChannel, float fLevelDB, IntPtr pguidEventContext);
+    [PreserveSig] int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, IntPtr pguidEventContext);
+    [PreserveSig] int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+    [PreserveSig] int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, IntPtr pguidEventContext);
+    [PreserveSig] int GetMute(out bool pbMute);
 }
 [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolume aev); }
+interface IMMDevice { [PreserveSig] int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolume aev); }
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumerator { int NotImpl1(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice); }
+interface IMMDeviceEnumerator { [PreserveSig] int NotImpl1(); [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice); }
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject {}
 public class AudioCtrl {
     static IAudioEndpointVolume GetAev() {
@@ -1449,9 +1528,9 @@ public class AudioCtrl {
         return aev;
     }
     public static float GetVol() { float v; GetAev().GetMasterVolumeLevelScalar(out v); return v; }
-    public static void SetVol(float v) { GetAev().SetMasterVolumeLevelScalar(v, Guid.Empty); }
+    public static void SetVol(float v) { GetAev().SetMasterVolumeLevelScalar(v, IntPtr.Zero); }
     public static bool GetMute() { bool m; GetAev().GetMute(out m); return m; }
-    public static void SetMute(bool m) { GetAev().SetMute(m, Guid.Empty); }
+    public static void SetMute(bool m) { GetAev().SetMute(m, IntPtr.Zero); }
 }
 "@
 Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
@@ -1462,6 +1541,8 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
                 capture_output=True, text=True, timeout=6,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if proc.returncode != 0:
+                print(f"[AudioCtrl] PowerShell exit {proc.returncode}: {(proc.stderr or '').strip()}")
             out = (proc.stdout or "").strip()
             m_v = re.search(r"VOL=(\d+)", out)
             m_m = re.search(r"MUTE=(True|False)", out, re.I)
@@ -1496,7 +1577,7 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
                 return res
         return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
 
-    def set_volume_sync(self, pct: int) -> Dict[str, Any]:
+    def set_volume_sync(self, pct: int, allow_vk_fallback: bool = True) -> Dict[str, Any]:
         target = max(0, min(100, int(pct)))
         if sys.platform == "darwin":
             try:
@@ -1511,6 +1592,8 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
             res = self._win_ps_volume(set_pct=target)
             if res:
                 return res
+            if not allow_vk_fallback:
+                return {"ok": False, "message": "Skipped keyboard volume fallback while Windows Quiet Mode is active."}
             # Clean fallback via Windows system volume keys (each tap = 2%)
             try:
                 self._win_press_vk(self.WIN_VK["vol_down"], 50)
@@ -1525,11 +1608,11 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
         self.volume_pct = target
         return {"ok": True, "volumePct": self.volume_pct, "muted": self.muted}
 
-    def step_volume_sync(self, delta: int) -> Dict[str, Any]:
+    def step_volume_sync(self, delta: int, allow_vk_fallback: bool = True) -> Dict[str, Any]:
         self.get_volume_sync()
-        return self.set_volume_sync(self.volume_pct + int(delta))
+        return self.set_volume_sync(self.volume_pct + int(delta), allow_vk_fallback=allow_vk_fallback)
 
-    def toggle_mute_sync(self) -> Dict[str, Any]:
+    def toggle_mute_sync(self, allow_vk_fallback: bool = True) -> Dict[str, Any]:
         next_mute = not self.muted
         if sys.platform == "darwin":
             try:
@@ -1542,6 +1625,8 @@ Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
             res = self._win_ps_volume(set_mute=next_mute)
             if res:
                 return res
+            if not allow_vk_fallback:
+                return {"ok": False, "message": "Skipped keyboard mute fallback while Windows Quiet Mode is active."}
             try:
                 self._win_press_vk(self.WIN_VK["mute"], 1)
                 self.muted = next_mute
@@ -1639,74 +1724,101 @@ using System.Runtime.InteropServices;
 
 [Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ISimpleAudioVolume {{
-    int SetMasterVolume(float fLevel, ref Guid EventContext);
-    int GetMasterVolume(out float pfLevel);
-    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
-    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+    [PreserveSig] int SetMasterVolume(float fLevel, ref Guid EventContext);
+    [PreserveSig] int GetMasterVolume(out float pfLevel);
+    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
+    [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
 }}
 [Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioSessionControl2 {{
-    int NotImpl0(); int NotImpl1(); int NotImpl2(); int NotImpl3(); int NotImpl4();
-    int NotImpl5(); int NotImpl6(); int NotImpl7(); int NotImpl8();
-    int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
-    int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
-    int GetProcessId(out uint pRetVal);
-    int IsSystemSoundsSession();
-    int SetDuckingPreference([MarshalAs(UnmanagedType.Bool)] bool optOut);
+    [PreserveSig] int NotImpl0(); [PreserveSig] int NotImpl1(); [PreserveSig] int NotImpl2(); [PreserveSig] int NotImpl3(); [PreserveSig] int NotImpl4();
+    [PreserveSig] int NotImpl5(); [PreserveSig] int NotImpl6(); [PreserveSig] int NotImpl7(); [PreserveSig] int NotImpl8();
+    [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+    [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+    [PreserveSig] int GetProcessId(out uint pRetVal);
+    [PreserveSig] int IsSystemSoundsSession();
+    [PreserveSig] int SetDuckingPreference([MarshalAs(UnmanagedType.Bool)] bool optOut);
 }}
 [Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioSessionEnumerator {{
-    int GetCount(out int SessionCount);
-    int GetSession(int SessionCount, [MarshalAs(UnmanagedType.IUnknown)] out object Session);
+    [PreserveSig] int GetCount(out int SessionCount);
+    [PreserveSig] int GetSession(int SessionCount, [MarshalAs(UnmanagedType.IUnknown)] out object Session);
 }}
 [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioSessionManager2 {{
-    int NotImpl1(); int NotImpl2();
-    int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
+    [PreserveSig] int NotImpl1(); [PreserveSig] int NotImpl2();
+    [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
 }}
 [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceS {{ int Activate(ref Guid id, int clsCtx, IntPtr p, out IAudioSessionManager2 mgr); }}
+interface IMMDeviceS {{ [PreserveSig] int Activate(ref Guid id, int clsCtx, IntPtr p, out IAudioSessionManager2 mgr); }}
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollectionS {{
+    [PreserveSig] int GetCount(out int pcDevices);
+    [PreserveSig] int Item(int nDevice, out IMMDeviceS ppDevice);
+}}
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumeratorS {{ int NotImpl1(); int GetDefaultAudioEndpoint(int flow, int role, out IMMDeviceS dev); }}
+interface IMMDeviceEnumeratorS {{
+    [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollectionS ppDevices);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDeviceS dev);
+}}
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDevEnumS {{}}
 
 public class WinQuietCtrl {{
-    public static int Apply(bool muteOthers) {{
+    static int ApplyToDevice(IMMDeviceS dev, bool muteOthers) {{
+        if (dev == null) return 0;
         int changed = 0;
-        var en = (IMMDeviceEnumeratorS)(new MMDevEnumS());
-        IMMDeviceS dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
         Guid iid = typeof(IAudioSessionManager2).GUID;
-        IAudioSessionManager2 mgr; dev.Activate(ref iid, 23, IntPtr.Zero, out mgr);
-        IAudioSessionEnumerator se; mgr.GetSessionEnumerator(out se);
-        int count; se.GetCount(out count);
+        IAudioSessionManager2 mgr;
+        if (dev.Activate(ref iid, 23, IntPtr.Zero, out mgr) != 0 || mgr == null) return 0;
+        IAudioSessionEnumerator se;
+        if (mgr.GetSessionEnumerator(out se) != 0 || se == null) return 0;
+        int count = 0;
+        if (se.GetCount(out count) != 0) return 0;
         Guid empty = Guid.Empty;
         for (int i = 0; i < count; i++) {{
-            object obj; se.GetSession(i, out obj);
+            object obj;
+            if (se.GetSession(i, out obj) != 0 || obj == null) continue;
             var ctl2 = obj as IAudioSessionControl2;
             var vol = obj as ISimpleAudioVolume;
             if (ctl2 == null || vol == null) continue;
             bool isSys = (ctl2.IsSystemSoundsSession() == 0);
-            uint pid = 0; ctl2.GetProcessId(out pid);
-            string pname = "";
-            if (pid > 0) {{
-                try {{ pname = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }} catch {{}}
-            }}
             if (isSys) {{
-                // Mute ONLY the Windows System Sounds session (notifications, beeps, dings).
-                // NEVER mute any browser/app session and NEVER override master/Bose Bluetooth volume!
                 vol.SetMasterVolume(muteOthers ? 0.0f : 0.25f, ref empty);
                 vol.SetMute(muteOthers, ref empty);
                 changed++;
             }} else if (muteOthers) {{
-                // Guarantee sleep audio sessions stay unmuted without touching their volume level!
                 vol.SetMute(false, ref empty);
+            }}
+        }}
+        return changed;
+    }}
+
+    public static int Apply(bool muteOthers) {{
+        int changed = 0;
+        var en = (IMMDeviceEnumeratorS)(new MMDevEnumS());
+        IMMDeviceCollectionS col;
+        if (en.EnumAudioEndpoints(0, 1, out col) == 0 && col != null) {{
+            int dCount = 0;
+            col.GetCount(out dCount);
+            for (int d = 0; d < dCount; d++) {{
+                IMMDeviceS dev;
+                if (col.Item(d, out dev) == 0 && dev != null) {{
+                    changed += ApplyToDevice(dev, muteOthers);
+                }}
+            }}
+        }} else {{
+            for (int role = 0; role <= 2; role++) {{
+                IMMDeviceS dev;
+                if (en.GetDefaultAudioEndpoint(0, role, out dev) == 0 && dev != null) {{
+                    changed += ApplyToDevice(dev, muteOthers);
+                }}
             }}
         }}
         return changed;
     }}
 }}
 "@
-Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction SilentlyContinue
+Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop
 $n = [WinQuietCtrl]::Apply({flag})
 Write-Output ("QUIET_SESSIONS=" + $n)
 """
@@ -1716,7 +1828,9 @@ Write-Output ("QUIET_SESSIONS=" + $n)
                 capture_output=True, text=True, timeout=8,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            return {"ok": True, "quiet": quiet, "output": (proc.stdout or "").strip()}
+            if proc.returncode != 0:
+                print(f"[WinQuietCtrl] PowerShell exit {proc.returncode}: {(proc.stderr or '').strip()}")
+            return {"ok": proc.returncode == 0, "quiet": quiet, "output": (proc.stdout or "").strip()}
         except Exception as exc:
             return {"ok": False, "quiet": quiet, "message": str(exc)}
 
@@ -1760,19 +1874,40 @@ class HubClockScheduler:
         return 3 <= h < 12
 
     def _weekend_shift_minutes(self, settings: Dict[str, Any], weekday_idx: int) -> int:
-        # Python weekday(): 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        # Python weekday(): 0=Mon .. 4=Fri, 5=Sat, 6=Sun -> weeklySchedule key order
+        key_order = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
         s = settings or {}
+        base_str = str(s.get("wakeWindowStart", "06:20") or "06:20").strip()
+        mb = re.match(r"^(\d{1,2}):(\d{2})$", base_str)
+        bs_min = (int(mb.group(1)) * 60 + int(mb.group(2))) if mb else 380
+
+        ws = s.get("weeklySchedule")
+        day_key = key_order[weekday_idx % 7]
+        if isinstance(ws, dict) and isinstance(ws.get(day_key), dict) and ws[day_key].get("wakeTime"):
+            w_str = str(ws[day_key]["wakeTime"]).strip()
+            mw = re.match(r"^(\d{1,2}):(\d{2})$", w_str)
+            if mw:
+                wk_min = int(mw.group(1)) * 60 + int(mw.group(2))
+                diff = wk_min - bs_min
+                if diff > 720:
+                    diff -= 1440
+                elif diff < -720:
+                    diff += 1440
+                return diff
+
         if not s.get("weekendSleepInEnabled", True):
             return 0
         if weekday_idx in (5, 6):
             wknd_str = str(s.get("weekendWakeStart", "") or "").strip()
-            base_str = str(s.get("wakeWindowStart", "06:20") or "06:20").strip()
             mw = re.match(r"^(\d{1,2}):(\d{2})$", wknd_str)
-            mb = re.match(r"^(\d{1,2}):(\d{2})$", base_str)
             if mw and mb:
                 wk_min = int(mw.group(1)) * 60 + int(mw.group(2))
-                bs_min = int(mb.group(1)) * 60 + int(mb.group(2))
-                return (wk_min - bs_min) % 1440
+                diff = wk_min - bs_min
+                if diff > 720:
+                    diff -= 1440
+                elif diff < -720:
+                    diff += 1440
+                return diff
             try:
                 hrs = float(s.get("weekendExtraHours", 4.1667))
             except Exception:
@@ -1786,11 +1921,11 @@ class HubClockScheduler:
             now = datetime.now()
             upcoming_wday = (now.weekday() + 1) % 7 if now.hour >= 12 else now.weekday()
             shift = self._weekend_shift_minutes(s, upcoming_wday)
-            base_t = str(s.get("masterAllOffTime", "07:00")).strip()
+            base_t = str(s.get("masterAllOffTime", "07:20")).strip()
             eff_t = self._shift_hhmm(base_t, shift) or base_t
             base_wake = str(s.get("wakeWindowStart", "06:20")).strip()
             eff_wake = self._shift_hhmm(base_wake, shift) or base_wake
-            tag = f" (Weekend {self._fmt_12h(eff_wake)} wake)" if shift > 0 else ""
+            tag = f" ({self._fmt_12h(eff_wake)} wake)" if shift != 0 else ""
             return f"Master All-Off armed for {self._fmt_12h(eff_t)}{tag}"
         return "Manual Start Only (starts when you click Begin Tonight's Sleep)"
 
@@ -1849,11 +1984,11 @@ class HubClockScheduler:
                         "startBriPct": 45.0,
                         "initialProgress": init_prog,
                     })
-                    if s.get("rokuTvEnabled", True) and s.get("rokuTvNightModeAtBedtime", True):
+                    if s.get("rokuTvEnabled", True) and s.get("rokuTvNightModeAtBedtime", False):
                         await self.hub.execute_command("tv_night_mode_on", {
                             "ip": s.get("rokuTvIp", ""),
-                            "macro": s.get("rokuTvNightMacro", "Info,Down,Select,Down,Right,Back"),
-                            "delayMs": s.get("rokuTvStepDelayMs", 600),
+                            "macro": s.get("rokuTvNightMacro", VERIFIED_ROKU_NIGHT_MACRO),
+                            "delayMs": s.get("rokuTvStepDelayMs", 650),
                         })
 
             weekend_shift = self._weekend_shift_minutes(s, wday)
@@ -1975,8 +2110,8 @@ class HubClockScheduler:
             if turn_on:
                 await self.hub.execute_command("tv_night_mode_on", {
                     "ip": s.get("rokuTvIp", ""),
-                    "macro": s.get("rokuTvNightMacro", "Info,Down,Select,Down,Right,Back"),
-                    "delayMs": s.get("rokuTvStepDelayMs", 600),
+                    "macro": s.get("rokuTvNightMacro", VERIFIED_ROKU_NIGHT_MACRO),
+                    "delayMs": s.get("rokuTvStepDelayMs", 650),
                 })
             else:
                 await self.hub.execute_command("tv_power_off", {"ip": s.get("rokuTvIp", "")})
@@ -2007,6 +2142,8 @@ class CoospoArmbandMonitor:
         self.rmssd: Optional[int] = None
         self.br: Optional[float] = None
         self.movement: float = 0.0
+        self.last_packet_ts: float = 0.0
+        self.packet_seq: int = 0
         self._smooth_move: float = 2.0
         self._last_hr: Optional[int] = None
         self._rr_buf: List[tuple] = []
@@ -2027,13 +2164,37 @@ class CoospoArmbandMonitor:
         if has_energy:
             idx += 2
         now = time.time()
+        self.last_packet_ts = now
+        self.packet_seq += 1
+        present = (hr > 30) and (contact_detected if contact_supported else True)
+        self.present = present
+        if not present:
+            self.hr = None
+            self._last_hr = None
+            self.rmssd = None
+            self.br = None
+            self.movement = 0.0
+            self._smooth_move = 0.0
+            self._rr_buf.clear()
+            self._hr_buf.clear()
+            return
+
         if has_rr:
+            packet_rrs: List[float] = []
             while idx + 1 < len(data):
                 rr_raw = struct.unpack_from("<H", data, idx)[0]
                 idx += 2
                 rr_ms = (rr_raw / 1024.0) * 1000.0
                 if 320 <= rr_ms <= 1900:
-                    self._rr_buf.append((now, rr_ms))
+                    packet_rrs.append(rr_ms)
+            # Space multi-RR intervals backward sequentially so peak timing isn't collapsed onto one instant
+            t_beat = now
+            pts_rev = []
+            for rr_ms in reversed(packet_rrs):
+                pts_rev.append((t_beat, rr_ms))
+                t_beat -= rr_ms / 1000.0
+            for pt in reversed(pts_rev):
+                self._rr_buf.append(pt)
             cutoff = now - 60.0
             self._rr_buf = [x for x in self._rr_buf if x[0] >= cutoff]
 
@@ -2046,7 +2207,6 @@ class CoospoArmbandMonitor:
             self.movement = min(100.0, round(self._smooth_move, 1))
         self._last_hr = hr
         self.hr = int(hr)
-        self.present = contact_detected if contact_supported else (hr > 28)
         self.rmssd = self._calc_rmssd()
         self.br = self._calc_rsa_br()
 
@@ -2131,6 +2291,13 @@ class CoospoArmbandMonitor:
             finally:
                 self.connected = False
                 self.present = False
+                self.hr = None
+                self._last_hr = None
+                self.rmssd = None
+                self.br = None
+                self.movement = 0.0
+                self._rr_buf.clear()
+                self._hr_buf.clear()
                 await asyncio.sleep(5.0)
 
 
@@ -2155,12 +2322,15 @@ class SolaceBedroomHub:
         self.last_ui_event: Optional[Dict[str, Any]] = None
         self._cloud_sync_task: Optional[asyncio.Task] = None
         rt = self._load_runtime_state()
-        default_night_silenced = datetime.now().hour >= 21 or datetime.now().hour < 8
-        self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", default_night_silenced))
-        self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False))
-        self.sleep_session_active: bool = bool(rt.get("sleep_session_active", False))
+        rt_updated = float(rt.get("updated_at", 0) or 0)
+        rt_fresh = (time.time() - rt_updated) < (14 * 3600) if rt_updated > 0 else False
+        self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", False))
+        self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False)) and rt_fresh
+        self.sleep_session_active: bool = bool(rt.get("sleep_session_active", False)) and rt_fresh
         self.fireplace_heat_active: bool = bool(rt.get("fireplace_heat_active", False))
         self._night_auto_dark_date: str = str(rt.get("night_auto_dark_date", ""))
+        self._preheat_auto_off_task: Optional[asyncio.Task] = None
+        self._cold_rescue_task: Optional[asyncio.Task] = None
 
     def _load_runtime_state(self) -> Dict[str, Any]:
         if RUNTIME_STATE_FILE.exists():
@@ -2198,7 +2368,7 @@ class SolaceBedroomHub:
         return {
             "autoDailySunAndHeat": False,
             "masterAllOffEnabled": False,
-            "masterAllOffTime": "07:00",
+            "masterAllOffTime": "07:20",
             "masterAllOffDays": "all",
             "masterAllOffTargets": {
                 "heat": False, "ac": True, "downstairs": True, "bedPad": True,
@@ -2239,6 +2409,8 @@ class SolaceBedroomHub:
 
     def get_status_dict(self, include_live_hr: bool = True) -> Dict[str, Any]:
         # Strictly ZERO heart-rate recording: cloud heartbeats strip hr & rmssd completely!
+        hr_age_sec = round(max(0.0, time.time() - self.armband.last_packet_ts), 1) if self.armband.last_packet_ts > 0 else None
+        armband_present = bool(self.armband.present and (hr_age_sec is None or hr_age_sec <= 8.0))
         st: Dict[str, Any] = {
             "ok": True,
             "zeroHrStored": True,
@@ -2265,10 +2437,12 @@ class SolaceBedroomHub:
             "rokuTvPowerMode": self.roku.last_power_mode,
             "learnedSlots": list(self.puck.codes.keys()),
             "armbandConnected": self.armband.connected,
-            "armbandPresent": self.armband.present,
+            "armbandPresent": armband_present,
             "armbandName": self.armband.device_name,
-            "br": self.armband.br,
-            "movement": self.armband.movement,
+            "packetSeq": self.armband.packet_seq,
+            "hrAgeSec": hr_age_sec,
+            "br": self.armband.br if armband_present else None,
+            "movement": self.armband.movement if armband_present else 0.0,
             "pcVolumePct": self.audio_ctrl.volume_pct,
             "pcMuted": self.audio_ctrl.muted,
             "pandoraActive": self.pandora.active,
@@ -2284,8 +2458,8 @@ class SolaceBedroomHub:
             "hubBuild": HUB_BUILD,
         }
         if include_live_hr:
-            st["hr"] = self.armband.hr
-            st["rmssd"] = self.armband.rmssd
+            st["hr"] = self.armband.hr if armband_present else None
+            st["rmssd"] = self.armband.rmssd if armband_present else None
         return st
 
     async def execute_command(self, command_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -2306,6 +2480,7 @@ class SolaceBedroomHub:
             name = str(payload.get("name", "") or "").strip()
             if not addr:
                 return {"ok": False, "message": "Missing Bluetooth lamp address."}
+            await self.corner_lamp.disconnect_client()
             self.corner_lamp.address = addr
             if name:
                 self.corner_lamp.name = name
@@ -2390,16 +2565,22 @@ class SolaceBedroomHub:
 
         if command_type == "light_off":
             target = str(payload.get("target", "both") or "both").lower()
+            corner_ok = True
             if target in ("both", "lifx"):
                 self.lifx.cancel_ramp()
                 self.lifx.set_power(False, duration_ms=1200)
             if target == "corner" or (target == "both" and self.corner_lamp.sync_with_lifx):
                 self.corner_lamp.cancel_ramp()
                 if self.corner_lamp.address:
-                    asyncio.create_task(self.corner_lamp.set_power(False))
+                    if target == "corner":
+                        corner_ok = await self.corner_lamp.set_power(False)
+                    else:
+                        asyncio.create_task(self.corner_lamp.set_power(False))
                 elif "corner_lamp_off" in self.puck.codes:
                     await loop.run_in_executor(None, self.puck.send_slot_sync, "corner_lamp_off")
-            return {"ok": True}
+                elif target == "corner":
+                    corner_ok = False
+            return {"ok": corner_ok if target == "corner" else True}
 
         if command_type == "light_set":
             bri = max(0.0, min(100.0, float(payload.get("brightnessPct", 70))))
@@ -2415,9 +2596,15 @@ class SolaceBedroomHub:
             if bri <= 0.5 or payload.get("power") is False:
                 if use_lifx:
                     self.lifx.set_power(False, duration_ms=dur_ms)
+                corner_ok = True
                 if use_corner and self.corner_lamp.address:
-                    asyncio.create_task(self.corner_lamp.set_power(False))
-                return {"ok": True, "brightnessPct": 0, "power": False}
+                    if target == "corner":
+                        corner_ok = await self.corner_lamp.set_power(False)
+                    else:
+                        asyncio.create_task(self.corner_lamp.set_power(False))
+                elif target == "corner":
+                    corner_ok = False
+                return {"ok": corner_ok if target == "corner" else True, "brightnessPct": 0, "power": False}
             if warmth <= 25.0:
                 u = warmth / 25.0
                 hue = 12.0 * u
@@ -2436,9 +2623,15 @@ class SolaceBedroomHub:
             if use_lifx:
                 self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
                 self.lifx.set_power(True, duration_ms=dur_ms)
+            corner_ok = True
             if use_corner and self.corner_lamp.address:
-                asyncio.create_task(self.corner_lamp.set_hsbk(hue, sat, bri, kel))
-            return {"ok": True, "brightnessPct": round(bri), "warmthPct": round(warmth), "kelvin": kel}
+                if target == "corner":
+                    corner_ok = await self.corner_lamp.set_hsbk(hue, sat, bri, kel)
+                else:
+                    self.corner_lamp.schedule_hsbk(hue, sat, bri, kel)
+            elif target == "corner":
+                corner_ok = False
+            return {"ok": corner_ok if target == "corner" else True, "brightnessPct": round(bri), "warmthPct": round(warmth), "kelvin": kel}
 
         if command_type == "light_hsbk":
             dur_ms = max(120, min(5000, int(payload.get("durationMs", 350))))
@@ -2453,19 +2646,31 @@ class SolaceBedroomHub:
             if payload.get("power") is False or bri <= 0.4:
                 if use_lifx:
                     self.lifx.set_power(False, duration_ms=dur_ms)
+                corner_ok = True
                 if use_corner and self.corner_lamp.address:
-                    asyncio.create_task(self.corner_lamp.set_power(False))
-                return {"ok": True, "power": False, "brightnessPct": 0, "target": target}
+                    if target == "corner":
+                        corner_ok = await self.corner_lamp.set_power(False)
+                    else:
+                        asyncio.create_task(self.corner_lamp.set_power(False))
+                elif target == "corner":
+                    corner_ok = False
+                return {"ok": corner_ok if target == "corner" else True, "power": False, "brightnessPct": 0, "target": target}
             hue = float(payload.get("hue", 30.0)) % 360.0
             sat = max(0.0, min(100.0, float(payload.get("saturation", 0.0))))
             kel = max(1500, min(9000, int(payload.get("kelvin", 3500))))
             if use_lifx:
                 self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
                 self.lifx.set_power(True, duration_ms=dur_ms)
+            corner_ok = True
             if use_corner and self.corner_lamp.address:
-                asyncio.create_task(self.corner_lamp.set_hsbk(hue, sat, bri, kel))
+                if target == "corner":
+                    corner_ok = await self.corner_lamp.set_hsbk(hue, sat, bri, kel)
+                else:
+                    self.corner_lamp.schedule_hsbk(hue, sat, bri, kel)
+            elif target == "corner":
+                corner_ok = False
             return {
-                "ok": True,
+                "ok": corner_ok if target == "corner" else True,
                 "power": True,
                 "hue": round(hue, 1),
                 "saturation": round(sat, 1),
@@ -2537,11 +2742,12 @@ class SolaceBedroomHub:
                 return res
             return {"ok": True, "alreadySilenced": True}
 
-        if command_type in ("ac_sleep_cool", "ac_winter_hold"):
+        if command_type in ("ac_sleep_cool", "ac_winter_hold", "ac_heat_on"):
             if payload.get("displayOff", True) and not self.ac_led_silenced and "ac_display_off" in self.puck.codes:
                 r_led = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
                 if r_led.get("ok"):
                     self.ac_led_silenced = True
+                    self._save_runtime_state()
                 await asyncio.sleep(0.85)
             return await loop.run_in_executor(None, self.puck.send_slot_sync, command_type)
 
@@ -2550,15 +2756,20 @@ class SolaceBedroomHub:
                 r_led = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
                 if r_led.get("ok"):
                     self.ac_led_silenced = True
+                    self._save_runtime_state()
                 await asyncio.sleep(0.85)
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_step_up")
 
         if command_type == "ac_off":
             res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
-            self.ac_led_silenced = False
+            if res.get("ok"):
+                self.ac_led_silenced = False
+                self._save_runtime_state()
             return res
 
         if command_type == "preheat_start":
+            if self._cold_rescue_task and not self._cold_rescue_task.done():
+                self._cold_rescue_task.cancel()
             source = payload.get("source", "fireplace_only")
             auto_off_min = max(5, min(90, int(payload.get("autoOffMin", 25))))
             results = []
@@ -2592,12 +2803,18 @@ class SolaceBedroomHub:
             return {"ok": any(r.get("ok") for r in results), "results": results, "autoOffMin": auto_off_min}
 
         if command_type == "ac_heat_boost_off":
-            return await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+            if res.get("ok"):
+                self.ac_led_silenced = False
+                self._save_runtime_state()
+            return res
 
         if command_type == "preheat_off":
             prev_task = getattr(self, "_preheat_auto_off_task", None)
             if prev_task and not prev_task.done():
                 prev_task.cancel()
+            if self._cold_rescue_task and not self._cold_rescue_task.done():
+                self._cold_rescue_task.cancel()
             source = payload.get("source", "fireplace_only")
             results = []
             if source in ("fireplace_only", "both_boost"):
@@ -2611,34 +2828,44 @@ class SolaceBedroomHub:
                 else:
                     results.append({"ok": True, "alreadyOff": True})
             if source in ("ac_heat_only", "both_boost"):
-                results.append(await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off"))
+                r_ac = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+                if r_ac.get("ok"):
+                    self.ac_led_silenced = False
+                    self._save_runtime_state()
+                results.append(r_ac)
             return {"ok": any(r.get("ok") for r in results), "results": results}
 
         if command_type == "cold_rescue_heat":
-            # Automatic armband-triggered heat pulse when sleeper shows cold stress!
-            pulse_min = max(3, min(30, int(payload.get("pulseMin", 10))))
+            # Automatic armband-triggered micro-pulse capped strictly below max sleep temp (NEVER blasts 68°F morning AC heat!)
+            pulse_min = max(2, min(10, int(payload.get("pulseMin", 4))))
+            if self._cold_rescue_task and not self._cold_rescue_task.done():
+                self._cold_rescue_task.cancel()
             if not self.fireplace_heat_active:
                 res = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
                 if res.get("ok"):
                     self.fireplace_heat_active = True
                     self._save_runtime_state()
-                else:
-                    res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_heat_on")
             else:
                 res = {"ok": True, "alreadyActive": True}
 
             async def _auto_off_rescue():
-                await asyncio.sleep(pulse_min * 60)
-                if self.fireplace_heat_active:
-                    r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
-                    if r_off.get("ok"):
-                        self.fireplace_heat_active = False
-                        self._save_runtime_state()
+                try:
+                    await asyncio.sleep(pulse_min * 60)
+                    if self.fireplace_heat_active:
+                        r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+                        if r_off.get("ok"):
+                            self.fireplace_heat_active = False
+                            self._save_runtime_state()
+                except asyncio.CancelledError:
+                    pass
 
-            asyncio.create_task(_auto_off_rescue())
+            if res.get("ok"):
+                self._cold_rescue_task = asyncio.create_task(_auto_off_rescue())
             return {"ok": res.get("ok", False), "pulseMin": pulse_min}
 
         if command_type == "cold_rescue_heat_off":
+            if self._cold_rescue_task and not self._cold_rescue_task.done():
+                self._cold_rescue_task.cancel()
             if self.fireplace_heat_active:
                 r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
                 if r_off.get("ok"):
@@ -2700,8 +2927,8 @@ class SolaceBedroomHub:
         if command_type == "tv_night_mode_on":
             return await self.roku.set_night_mode(
                 explicit_ip=str(payload.get("ip", "")),
-                macro_str=str(payload.get("macro", "Info,Down,Select,Down,Right,Back")),
-                delay_ms=int(payload.get("delayMs", 600)),
+                macro_str=str(payload.get("macro", VERIFIED_ROKU_NIGHT_MACRO)),
+                delay_ms=int(payload.get("delayMs", 650)),
                 ir_puck=self.puck,
                 loop=loop,
                 force=bool(payload.get("force", False)),
@@ -2734,8 +2961,8 @@ class SolaceBedroomHub:
         if command_type == "tv_morning_restore":
             return await self.roku.morning_restore_normal(
                 explicit_ip=str(payload.get("ip", "")),
-                macro_str=str(payload.get("macro", "Info,Down,Select,Down,Left,Back")),
-                delay_ms=int(payload.get("delayMs", 600)),
+                macro_str=str(payload.get("macro", VERIFIED_ROKU_NORMAL_MACRO)),
+                delay_ms=int(payload.get("delayMs", 650)),
                 wake_wait_sec=float(payload.get("wakeWaitSec", 6.0)),
                 ir_puck=self.puck,
                 loop=loop,
@@ -2762,14 +2989,14 @@ class SolaceBedroomHub:
 
         if command_type == "volume_set":
             pct = int(payload.get("volumePct", 55))
-            return await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, pct)
+            return await loop.run_in_executor(None, self.audio_ctrl.set_volume_sync, pct, not self.windows_quiet_active)
 
         if command_type == "volume_step":
             delta = int(payload.get("delta", 5))
-            return await loop.run_in_executor(None, self.audio_ctrl.step_volume_sync, delta)
+            return await loop.run_in_executor(None, self.audio_ctrl.step_volume_sync, delta, not self.windows_quiet_active)
 
         if command_type == "volume_mute_toggle":
-            return await loop.run_in_executor(None, self.audio_ctrl.toggle_mute_sync)
+            return await loop.run_in_executor(None, self.audio_ctrl.toggle_mute_sync, not self.windows_quiet_active)
 
         if command_type in ("media_play_pause", "media_next", "media_prev", "media_stop"):
             act = command_type.replace("media_", "")
@@ -2790,15 +3017,15 @@ class SolaceBedroomHub:
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
 
         if command_type == "turn_screen_off":
-            delay_sec = max(0.0, min(60.0, float(payload.get("delaySec", 1.0))))
+            delay_sec = max(0.4, min(60.0, float(payload.get("delaySec", 1.0))))
             minimize_solace = bool(payload.get("minimizeSolace", False))
 
             async def _delayed_off():
-                if delay_sec > 0:
-                    await asyncio.sleep(delay_sec)
+                await asyncio.sleep(delay_sec)
                 await loop.run_in_executor(None, _turn_windows_display_off_sync, minimize_solace)
 
             if delay_sec <= 1.5:
+                await asyncio.sleep(delay_sec)
                 return await loop.run_in_executor(None, _turn_windows_display_off_sync, minimize_solace)
             asyncio.create_task(_delayed_off())
             return {"ok": True, "scheduledScreenOffSec": delay_sec}
@@ -2806,10 +3033,11 @@ class SolaceBedroomHub:
         if command_type == "self_update":
             if not sys.platform.startswith("win"):
                 return {"ok": False, "message": "Automatic Windows background update only runs on Windows PC."}
-            upd_url = str(
-                payload.get("url")
-                or "https://github.com/DickTurkey/solace-sleep/releases/latest/download/SolaceSleepSetup.exe"
-            )
+            default_upd_url = "https://github.com/DickTurkey/solace-sleep/releases/latest/download/SolaceSleepSetup.exe"
+            upd_url = str(payload.get("url") or default_upd_url).strip()
+            allowed_prefixes = ("https://github.com/DickTurkey/solace-sleep/", "https://solacesleep.us/")
+            if any(ch in upd_url for ch in ("'", '"', " ", "\t", "\n", "\r", ";", "`")) or not upd_url.startswith(allowed_prefixes):
+                return {"ok": False, "message": "Invalid update download URL."}
             ps_upd = (
                 "$ProgressPreference = 'SilentlyContinue'; "
                 "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
@@ -2838,6 +3066,11 @@ class SolaceBedroomHub:
 
         # --- Master Daily All-Off Shutoff (7:20 AM or Manual 1-Tap Turn Everything Off!) ---
         if command_type == "master_all_off":
+            if self._cold_rescue_task and not self._cold_rescue_task.done():
+                self._cold_rescue_task.cancel()
+            prev_preheat = getattr(self, "_preheat_auto_off_task", None)
+            if prev_preheat and not prev_preheat.done():
+                prev_preheat.cancel()
             raw_targets = payload.get("targets") or self.settings.get("masterAllOffTargets") or {}
             t = {
                 "heat": raw_targets.get("heat", True),
@@ -2850,7 +3083,7 @@ class SolaceBedroomHub:
                 "music": raw_targets.get("music", True),
             }
             done = []
-            if (t["heat"] or self.fireplace_heat_active) and self.fireplace_heat_active:
+            if t["heat"] and self.fireplace_heat_active:
                 r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
                 if r_fp.get("ok"):
                     self.fireplace_heat_active = False
@@ -2858,8 +3091,10 @@ class SolaceBedroomHub:
                 await asyncio.sleep(0.4)
                 done.append("heat")
             if t["ac"]:
-                await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
-                self.ac_led_silenced = False
+                r_ac = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+                if r_ac.get("ok"):
+                    self.ac_led_silenced = False
+                    self._save_runtime_state()
                 await asyncio.sleep(0.4)
                 done.append("ac")
             if t["downstairs"]:
@@ -2986,12 +3221,22 @@ class SolaceBedroomHub:
                                 self._save_cached_settings(data["settings"])
                             if data.get("settingsUpdatedAt"):
                                 self.settings_updated_at = data["settingsUpdatedAt"]
+                            ran_corner_cmd = False
                             for cmd in data.get("commands", []):
                                 result = await self.execute_command(cmd["commandType"], cmd.get("payload") or {})
+                                if cmd["commandType"] in ("discover_corner_lamp", "pair_corner_lamp"):
+                                    ran_corner_cmd = True
                                 await sess.post(
                                     f"{cloud_url}/api/hub/command/{cmd['id']}/complete",
                                     headers=headers,
                                     json={"ok": result.get("ok", True), "result": result},
+                                    timeout=10,
+                                )
+                            if ran_corner_cmd:
+                                await sess.post(
+                                    f"{cloud_url}/api/hub/heartbeat",
+                                    headers=headers,
+                                    json={"status": self.get_status_dict(include_live_hr=False)},
                                     timeout=10,
                                 )
             except Exception as exc:
@@ -3045,7 +3290,7 @@ class SolaceBedroomHub:
         """Continuously keeps newly-spawned Windows background apps & System Sounds muted at 0 dB overnight."""
         loop = asyncio.get_running_loop()
         while True:
-            await asyncio.sleep(20.0)
+            await asyncio.sleep(120.0)
             if self.windows_quiet_active and sys.platform.startswith("win"):
                 try:
                     await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, True)
@@ -3074,7 +3319,9 @@ class SolaceBedroomHub:
     async def overnight_sleep_guardian_loop(self):
         """Hardware-level Consolidated Stage N2 sleep detector via Coospo armband: turns LIFX 0% off & Roku TV off ONLY once genuinely asleep."""
         baseline_samples: List[int] = []
+        baseline_rmssd_samples: List[int] = []
         baseline_hr: Optional[float] = None
+        baseline_rmssd: Optional[float] = None
         calm_drop_sec: float = 0.0
         calm_floor_sec: float = 0.0
         unbroken_quiet_sec: float = 0.0
@@ -3089,7 +3336,9 @@ class SolaceBedroomHub:
                 in_sleep_hours = now.hour >= 20 or now.hour < 11
                 if not in_sleep_hours or not self.sleep_session_active:
                     baseline_samples.clear()
+                    baseline_rmssd_samples.clear()
                     baseline_hr = None
+                    baseline_rmssd = None
                     calm_drop_sec = 0.0
                     calm_floor_sec = 0.0
                     unbroken_quiet_sec = 0.0
@@ -3097,10 +3346,11 @@ class SolaceBedroomHub:
                     epoch_means.clear()
                     recent_hrs.clear()
                     continue
-                night_key = (now.strftime("%Y-%m-%d") if now.hour >= 12 else f"am-{now.strftime('%Y-%m-%d')}")
+                night_key = (now - timedelta(hours=12)).strftime("%Y-%m-%d")
                 if self._night_auto_dark_date == night_key:
                     continue
-                if not (self.armband.connected and self.armband.present and self.armband.hr and self.armband.hr > 35):
+                hr_age = (time.time() - self.armband.last_packet_ts) if self.armband.last_packet_ts > 0 else 999.0
+                if hr_age > 8.0 or not (self.armband.connected and self.armband.present and self.armband.hr and self.armband.hr > 35):
                     continue
                 hr = int(self.armband.hr)
                 now_ts = time.time()
@@ -3126,9 +3376,13 @@ class SolaceBedroomHub:
 
                 if baseline_hr is None:
                     baseline_samples.append(hr)
+                    if self.armband.rmssd is not None:
+                        baseline_rmssd_samples.append(int(self.armband.rmssd))
                     if len(baseline_samples) >= 5:
                         s_base = sorted(baseline_samples)
                         baseline_hr = float(s_base[min(len(s_base) - 1, int(len(s_base) * 0.75))])
+                        if baseline_rmssd_samples:
+                            baseline_rmssd = float(sum(baseline_rmssd_samples) / len(baseline_rmssd_samples))
                     continue
 
                 body_shift = self.armband.movement >= 13.5
@@ -3148,10 +3402,15 @@ class SolaceBedroomHub:
                     unbroken_quiet_sec += 5.0
 
                 req_drop = max(3.5, baseline_hr * 0.055)
-                has_drop = (mean_60s <= baseline_hr - req_drop) or (
-                    self.armband.rmssd is not None and self.armband.rmssd >= 40 and mean_60s <= baseline_hr - 2.0
+                vagal_rise = (
+                    self.armband.rmssd is not None
+                    and baseline_rmssd is not None
+                    and self.armband.rmssd >= baseline_rmssd * 1.15
                 )
-                near_floor = mean_60s <= 68.0 and (mean_60s <= baseline_hr - 1.2 or mean_60s <= 62.0)
+                has_drop = (mean_60s <= baseline_hr - req_drop) or (vagal_rise and mean_60s <= baseline_hr - 2.0)
+                near_floor = mean_60s <= 68.0 and (
+                    mean_60s <= baseline_hr - 2.0 or (vagal_rise and mean_60s <= baseline_hr - 1.2)
+                )
 
                 if not body_shift and not orienting_spike and has_drop:
                     calm_drop_sec += 5.0
@@ -3204,6 +3463,10 @@ class SolaceBedroomHub:
         roku_ips = await loop.run_in_executor(None, self.roku.discover_sync, 1.8)
         if roku_ips:
             await self.roku.get_device_info(roku_ips[0])
+        elif self.roku.ip:
+            await self.roku.get_device_info(self.roku.ip)
+        if self.corner_lamp.address:
+            asyncio.create_task(self.corner_lamp.ensure_connected())
         puck_str = f"Ready ({len(self.puck.pucks)} found: {puck['ip']}{', downstairs ' + puck['downstairsIp'] if puck.get('downstairsIp') else ''})" if puck else "Standby"
         roku_str = f"{self.roku.name} ({self.roku.ip})" if self.roku.ip else "Standby"
         await loop.run_in_executor(None, self.audio_ctrl.get_volume_sync)
