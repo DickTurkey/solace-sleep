@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213f';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213f';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213f';
-import { BleArmbandManager } from './ble-armband.js?v=20261213f';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213f';
-import { OvernightSimulator } from './simulator.js?v=20261213f';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213f';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213g';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213g';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213g';
+import { BleArmbandManager } from './ble-armband.js?v=20261213g';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213g';
+import { OvernightSimulator } from './simulator.js?v=20261213g';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213g';
 
-const LATEST_HUB_BUILD = 2026121305;
+const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
@@ -714,6 +714,22 @@ class SolaceApp {
     if (this.onsetPreviewPlaying) this._toggleOnsetPreview(false);
     if (this.pacerPreviewPlaying) this._togglePacerPreview(false);
 
+    if (!simulated) {
+      // Bedtime safety check: never start the night silently on an outdated bedroom helper
+      const runningBuild = Number(this.lastHubStatus?.hubBuild || 0);
+      if (runningBuild && runningBuild < LATEST_HUB_BUILD) {
+        const goAnyway = window.confirm(
+          'Your bedroom helper on this PC is out of date, so the light, fireplace, and AC may not respond tonight.\n\n' +
+            'Press Cancel, then tap "Update PC Helper" and run the installer (takes about 10 seconds).\n' +
+            'Press OK only if you want to start the night anyway.'
+        );
+        if (!goAnyway) return;
+      }
+      // Refresh the bulb and remote puck Wi-Fi addresses before every night
+      this.api.sendHubCommand('discover_lights', {}, this.settings.localHubUrl).catch(() => {});
+      this.api.sendHubCommand('discover_puck', {}, this.settings.localHubUrl).catch(() => {});
+    }
+
     // Unlock audio engine immediately on user gesture (stays unlocked even if armed early at 5:30 PM!)
     await this.audio.ensureContext();
     this.audio.setOutputDevice(this.settings.audioOutputDevice);
@@ -882,6 +898,7 @@ class SolaceApp {
     this._releaseWakeLock();
     clearTimeout(this._tvOffVerifyTimer1);
     clearTimeout(this._tvOffVerifyTimer2);
+    clearTimeout(this._lightOffVerifyTimer);
     const record = this.sleepEngine.stop(true);
     this._renderHardwareCheckCards();
 
@@ -1096,7 +1113,10 @@ class SolaceApp {
       return;
     }
     if (action === 'wake_chime') {
-      this.audio.playGentleWakeChime(payload.volumePct || this.settings.wakeChimeVolumePct);
+      this.audio.playGentleWakeChime(payload.volumePct || this.settings.wakeChimeVolumePct, {
+        fadeInSec: payload.fadeInSec,
+        durationSec: payload.durationSec,
+      });
       return;
     }
     if (action === 'stop_sleep_audio') {
@@ -1153,7 +1173,18 @@ class SolaceApp {
     }
 
     // Send real bedroom command to Local Hub (or Cloud Relay)
+    if (action === 'sunrise_start') {
+      clearTimeout(this._lightOffVerifyTimer);
+    }
     const res = await this.api.sendHubCommand(action, payload, this.settings.localHubUrl);
+    if (action === 'light_off' && this.sleepEngine.running && this.sleepEngine.asleepConfirmed && !this.sleepEngine.didSunrise) {
+      clearTimeout(this._lightOffVerifyTimer);
+      this._lightOffVerifyTimer = setTimeout(() => {
+        if (this.sleepEngine.running && this.sleepEngine.asleepConfirmed && !this.sleepEngine.didSunrise) {
+          this.api.sendHubCommand('light_off', { reason: 'Sleep confirmed backup check' }, this.settings.localHubUrl).catch(() => {});
+        }
+      }, 5000);
+    }
     if (action === 'tv_power_off') {
       this._tvPoweredOffTonight = true;
       if ($('hwSubRoku')) {
