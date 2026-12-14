@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261212k';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261212k';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261212k';
-import { BleArmbandManager } from './ble-armband.js?v=20261212k';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261212k';
-import { OvernightSimulator } from './simulator.js?v=20261212k';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261212k';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213a';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213a';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213a';
+import { BleArmbandManager } from './ble-armband.js?v=20261213a';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213a';
+import { OvernightSimulator } from './simulator.js?v=20261213a';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213a';
 
-const LATEST_HUB_BUILD = 2026121208;
+const LATEST_HUB_BUILD = 2026121301;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
@@ -59,6 +59,10 @@ const REMOTE_SLOTS = [
   { key: 'tv_right', label: 'Roku Right Arrow', group: 'tv', hint: 'Press Right Arrow on your Roku remote' },
   { key: 'tv_ok', label: 'Roku OK / Select', group: 'tv', hint: 'Press OK / Select on your Roku remote' },
   { key: 'tv_back', label: 'Roku Back', group: 'tv', hint: 'Press Back on your Roku remote' },
+  // Optional Alfolive Corner Lamp IR Remote Backup (only needed if using its physical IR remote instead of Bluetooth)
+  { key: 'corner_lamp_on', label: 'Corner Lamp IR On (Optional)', group: 'corner_lamp', hint: 'Optional backup: point your Alfolive physical remote at the BestCon puck and press On' },
+  { key: 'corner_lamp_red', label: 'Corner Lamp IR Red (Optional)', group: 'corner_lamp', hint: 'Optional backup: point your Alfolive physical remote at the BestCon puck and press Red' },
+  { key: 'corner_lamp_off', label: 'Corner Lamp IR Off (Optional)', group: 'corner_lamp', hint: 'Optional backup: point your Alfolive physical remote at the BestCon puck and press Off' },
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -123,6 +127,7 @@ class SolaceApp {
   async init() {
     this._bindNavigation();
     this._bindTonightControls();
+    this._bindRemotesAndLightStudio();
     this._bindCatSpaControls();
     this._bindAudioControls();
     this._bindRoomControls();
@@ -147,6 +152,20 @@ class SolaceApp {
     this.settings = mergeWithDefaults(settings);
     this._applySettingsToUI();
     this._renderAccountState(user);
+
+    // Restore any permanently saved downloaded studio WAV/FLAC/M4A/MP3 track from browser IndexedDB vault
+    this.audio.restoreSavedCustomTrack().then((restored) => {
+      if (restored) {
+        const mins = Math.floor(restored.durationSec / 60);
+        const secs = String(restored.durationSec % 60).padStart(2, '0');
+        if ($('customTrackStatus')) {
+          $('customTrackStatus').textContent = `Vault ready: "${restored.name}" (${mins}:${secs}, seamless 8-sec crossfade loop active).`;
+        }
+        if ($('customTrackDesc')) {
+          $('customTrackDesc').textContent = `Saved in vault: "${restored.name}" (${mins}:${secs}). Loops seamlessly with zero cuts and softens automatically once asleep.`;
+        }
+      }
+    }).catch(() => {});
 
     // Load saved sessions & learned IR buttons
     await this._refreshSessions();
@@ -257,6 +276,13 @@ class SolaceApp {
         const skipAcLedTap = !!$('chkModalAcLedAlreadyOff')?.checked;
         this._closePreSleepModal();
         this._startSleepSession(false, { skipAcLedTap });
+      });
+    }
+    if ($('btnStartImmediateWinddown')) {
+      $('btnStartImmediateWinddown').addEventListener('click', () => {
+        const skipAcLedTap = !!$('chkModalAcLedAlreadyOff')?.checked;
+        this._closePreSleepModal();
+        this._startSleepSession(false, { skipAcLedTap, forceImmediateWinddown: true });
       });
     }
     if ($('preSleepModal')) {
@@ -469,6 +495,16 @@ class SolaceApp {
       });
     });
 
+    if ($('btnOpenLightStudio')) {
+      $('btnOpenLightStudio').addEventListener('click', () => this.switchView('remotes'));
+    }
+    if ($('btnTogglePacerOverlayTonight')) {
+      $('btnTogglePacerOverlayTonight').addEventListener('click', () => this._togglePacerOverlayPill());
+    }
+    if ($('btnTogglePacerOverlayRemote')) {
+      $('btnTogglePacerOverlayRemote').addEventListener('click', () => this._togglePacerOverlayPill());
+    }
+
     if ($('rngLiveSleepVol')) {
       $('rngLiveSleepVol').addEventListener('input', (e) => {
         const v = Math.max(1, Math.min(100, Number(e.target.value) || 24));
@@ -600,9 +636,16 @@ class SolaceApp {
               ? `${activeMeta.wakeShort} • Sunrise`
               : `${activeMeta.wakeShort} • Bedtime Ready`;
     }
+    if ($('btnStartImmediateWinddown')) {
+      $('btnStartImmediateWinddown').style.display = pos.stage === 'pre_winddown' ? 'inline-flex' : 'none';
+    }
+    if ($('btnConfirmStartNight')) {
+      $('btnConfirmStartNight').textContent =
+        pos.stage === 'pre_winddown' ? `Arm for ${windLabel} Schedule` : 'All Set, Start Sleep Now';
+    }
     if ($('preSleepScheduleBanner')) {
       if (pos.stage === 'pre_winddown') {
-        $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} Armed Early:</strong> Nothing changes yet. Your ${pos.sunsetDur}-min warm sunset fade and slow relaxation audio swell (${pos.startVol}% to ${pos.bedtimeVol}%) start automatically at <strong>${windLabel}</strong>, hit 1% dark red at <strong>${bedLabel}</strong>, and wake you at <strong>${wakeLabel}</strong>.`;
+        $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} Armed Early:</strong> Your ${pos.sunsetDur}-min warm sunset fade and slow relaxation audio swell (${pos.startVol}% to ${pos.bedtimeVol}%) will start automatically at <strong>${windLabel}</strong>, hit 1% dark red at <strong>${bedLabel}</strong>, and wake you at <strong>${wakeLabel}</strong>. (Or tap <strong>Dim Light &amp; Start Audio Now</strong> below to begin immediately.)`;
       } else if (pos.stage === 'winddown') {
         const pct = Math.round((pos.progress || 0) * 100);
         $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} (${pct}% through wind-down):</strong> Lamp jumps straight to tonight's current sunset dimness and starts your relaxation audio at <strong>${pos.initialVolPct}%</strong> (swelling gently to ${pos.bedtimeVol}% by <strong>${bedLabel}</strong>). Wake: <strong>${wakeLabel}</strong>.`;
@@ -649,7 +692,10 @@ class SolaceApp {
     this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
 
     const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
-    const shouldStartAudioImmediately = simulated || (pos && (pos.stage === 'winddown' || pos.stage === 'post_bedtime'));
+    const shouldStartAudioImmediately =
+      simulated ||
+      !!opts.forceImmediateWinddown ||
+      (pos && (pos.stage === 'winddown' || pos.stage === 'post_bedtime'));
 
     // Never allow an audio hardware/node error to block sleep session or room lighting!
     try {
@@ -671,9 +717,12 @@ class SolaceApp {
     this._tvPoweredOffTonight = false;
     clearTimeout(this._tvOffVerifyTimer1);
     clearTimeout(this._tvOffVerifyTimer2);
+    const hasCatPlug = !!(this.settings.catPadPlugIp || (this.lastHubStatus?.kasaPlugs && this.lastHubStatus.kasaPlugs.length > 0));
     this.sleepEngine.start(this.settings, {
       simulated,
       skipAcLedTap: !!opts.skipAcLedTap,
+      forceImmediateWinddown: !!opts.forceImmediateWinddown,
+      hasCatPlug,
       targetNightHours: simulated ? 7.75 : undefined,
     });
     this._renderHardwareCheckCards();
@@ -704,10 +753,10 @@ class SolaceApp {
         }
       }, 25000);
       this._releaseWakeLock();
-      if (pos?.stage === 'pre_winddown') {
+      if (pos?.stage === 'pre_winddown' && !opts.forceImmediateWinddown) {
         this._toast(`Schedule armed! Wind-down light & sleep audio will start automatically at ${this._fmtHM(pos.winddownStartMin)}.`);
-      } else if (pos?.stage === 'winddown') {
-        this._toast(`Schedule synced! Picked up mid-wind-down (${pos.minsUntilBed} min to ${this._fmtHM(pos.bedMin)} bedtime).`);
+      } else if (pos?.stage === 'winddown' || opts.forceImmediateWinddown) {
+        this._toast(`Wind-down active! Bedside lamp dimming smoothly to 1% dark red with soothing relaxation audio.`);
       } else {
         const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
         this._toast(
@@ -722,6 +771,9 @@ class SolaceApp {
   async _startScheduledSleepAudio(volumePct = null) {
     const startVolPct = volumePct ?? this.settings.onsetVolumePct;
     const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+    if (this.settings.onsetSoundMode === 'custom_track' && !this.audio.customTrackBuffer) {
+      await this.audio.restoreSavedCustomTrack().catch(() => {});
+    }
     if (this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
       try {
         await this.audio.startOnsetSound(this.settings.onsetSoundMode, {
@@ -862,8 +914,14 @@ class SolaceApp {
     const meta = PHASE_META[next] || PHASE_META.IDLE;
     $('celestialOrb').dataset.mood = meta.orb;
     $('orbPhaseLabel').textContent = meta.label;
-    $('orbSub').textContent = meta.badge;
-    $('oledStatus').textContent = meta.label;
+    if (next === PHASES.ARMED_STANDBY) {
+      const pos = this.sleepEngine.computeSchedulePosition(this.settings);
+      $('orbSub').textContent = `Waits quietly until ${this._fmtHM(pos.winddownStartMin)} wind-down`;
+      $('oledStatus').textContent = `Armed for ${this._fmtHM(pos.winddownStartMin)}`;
+    } else {
+      $('orbSub').textContent = meta.badge;
+      $('oledStatus').textContent = meta.label;
+    }
     $('valStage').textContent = meta.shortStage || 'Standby';
 
     if (next === PHASES.PAUSED_STIR || next === PHASES.SUNRISE_WAKE || next === PHASES.IDLE) {
@@ -1243,11 +1301,12 @@ class SolaceApp {
         const info = await this.audio.loadCustomAudioFile(file);
         const mins = Math.floor(info.durationSec / 60);
         const secs = String(info.durationSec % 60).padStart(2, '0');
-        $('customTrackStatus').textContent = `Loaded: ${info.name} (${mins}:${secs}), ready to play and auto-fade off on sleep.`;
-        $('customTrackDesc').textContent = `Loaded "${info.name}": plays gently at bedtime and fades off automatically once asleep.`;
+        $('customTrackStatus').textContent = `Saved in vault: "${info.name}" (${mins}:${secs}, 8-sec seamless crossfade loop active).`;
+        $('customTrackDesc').textContent = `Saved "${info.name}" permanently: loops seamlessly with zero cuts and softens automatically once asleep.`;
         this.settings.onsetSoundMode = 'custom_track';
         this._selectChoiceCard('onsetModeGrid', 'data-onset', 'custom_track');
-        this._toast(`Loaded "${info.name}"`);
+        this._scheduleSave();
+        this._toast(`Saved "${info.name}" permanently with seamless loop crossfading.`);
       } catch {
         this._toast('Could not read that audio file. Try WAV, M4A, or MP3.');
       }
@@ -1287,6 +1346,7 @@ class SolaceApp {
 
     // Optional Add-On Layer: Biometric Synced Sleep Pacer
     this._bindSwitch('chkSyncedPacer', 'syncedPacerEnabled', async (enabled) => {
+      this._renderPacerOverlayPills();
       if (this.sleepEngine.running && !this.sleepEngine.didSunrise) {
         if (enabled) {
           await this.audio.startSyncedPacer({
@@ -1296,10 +1356,10 @@ class SolaceApp {
             stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
             outputDevice: this.settings.audioOutputDevice,
           });
-          this._toast('Biometric Synced Sleep Pacer layered on.');
+          this._toast('Breathing & Pulse Sync Overlay layered on top of your sleep sound.');
         } else {
           this.audio.stopSyncedPacer(0.6);
-          this._toast('Biometric Synced Sleep Pacer turned off.');
+          this._toast('Breathing & Pulse Sync Overlay turned off.');
         }
       } else if (!enabled && this.pacerPreviewPlaying) {
         this._togglePacerPreview(false);
@@ -1309,21 +1369,7 @@ class SolaceApp {
     $('pacerStyleGrid').addEventListener('click', async (e) => {
       const card = e.target.closest('[data-pacer]');
       if (!card) return;
-      this.settings.syncedPacerStyle = card.dataset.pacer;
-      this._selectChoiceCard('pacerStyleGrid', 'data-pacer', this.settings.syncedPacerStyle);
-      this._scheduleSave();
-      if (this.pacerPreviewPlaying) {
-        await this._togglePacerPreview(true);
-      } else if (this.sleepEngine.running && this.settings.syncedPacerEnabled !== false && !this.sleepEngine.didSunrise) {
-        await this.audio.startSyncedPacer({
-          style: this.settings.syncedPacerStyle,
-          depthPct: this.settings.syncedPacerDepthPct ?? 36,
-          keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
-          stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
-          outputDevice: this.settings.audioOutputDevice,
-        });
-        this._toast(`Switched Synced Pacer to ${card.querySelector('.choice-card-title')?.textContent || this.settings.syncedPacerStyle}.`);
-      }
+      await this._setPacerStyle(card.dataset.pacer, false);
     });
 
     $('btnPreviewPacer').addEventListener('click', () => {
@@ -1397,7 +1443,7 @@ class SolaceApp {
     if ($('btnCalmRescueHero')) $('btnCalmRescueHero').textContent = 'Stop Calm Rescue';
     if ($('btnTestCalmRescue')) $('btnTestCalmRescue').textContent = 'Stop Calm Rescue';
     await this.audio.startCalmRescue({ volumePct: this.settings.calmRescueVolumePct ?? 38 });
-    this._toast('Calm Rescue active: slow 62 to 48 BPM heartbeat beat + 4s in / 6s out breathing wave.');
+    this._toast('Calm Rescue active: floating singing-bowl chord halo + 4s inhale / 6s exhale ocean swell.');
   }
 
   _handleRoomDbStatus(st) {
@@ -1497,9 +1543,11 @@ class SolaceApp {
       outputDevice: this.settings.audioOutputDevice,
     });
     const styleName =
-      this.settings.syncedPacerStyle === 'cardiac_pendulum'
-        ? 'Sub-Cardiac Slow Hum Pendulum (pulse-led 60 to 48 BPM)'
-        : 'Vagal Harmonic Tide (4s warm lift / 6s melting release)';
+      this.settings.syncedPacerStyle === 'singing_bowl_halo'
+        ? 'Warm Singing Bowl Halo (42% anxiety-drop floating harmonic bloom)'
+        : this.settings.syncedPacerStyle === 'velvet_ocean_swell'
+          ? 'Distant Velvet Ocean Tide (4s inhale swell / 6s exhale tide)'
+          : 'Warm Harmonic Chord Bloom (4s warm lift / 6s melting release)';
     this._toast(`Previewing ${styleName} (layers cleanly over any sleep track).`);
   }
 
@@ -1825,6 +1873,567 @@ class SolaceApp {
     $('valPcVolume').textContent = muted ? `${clean}% (Muted)` : `${clean}%`;
     $('badgePcVolume').textContent = muted ? 'Speaker Muted' : `Speaker ${clean}%`;
     $('btnPcMute').textContent = muted ? 'Unmute' : 'Mute';
+    if ($('rngRemotePcVolume')) $('rngRemotePcVolume').value = String(clean);
+    if ($('valRemotePcVolume')) $('valRemotePcVolume').textContent = muted ? `${clean}% (Muted)` : `${clean}%`;
+    if ($('remoteSpeakerBadge')) $('remoteSpeakerBadge').textContent = muted ? 'Muted' : `${clean}%`;
+  }
+
+  _pacerStyleShortLabel(style) {
+    if (style === 'velvet_ocean_swell') return 'Ocean Tide';
+    if (style === 'singing_bowl_halo' || style === 'cardiac_pendulum') return 'Singing Bowl';
+    return 'Warm Chords';
+  }
+
+  async _setPacerStyle(style, autoEnableAndPreview = false) {
+    const clean =
+      style === 'velvet_ocean_swell'
+        ? 'velvet_ocean_swell'
+        : style === 'singing_bowl_halo' || style === 'cardiac_pendulum'
+          ? 'singing_bowl_halo'
+          : 'vagal_harmonic_tide';
+    this.settings.syncedPacerStyle = clean;
+    if (autoEnableAndPreview && !this.settings.syncedPacerEnabled) {
+      this.settings.syncedPacerEnabled = true;
+    }
+    this.sleepEngine.updateSettings(this.settings);
+    this._renderPacerOverlayPills();
+    this._scheduleSave();
+
+    if (this.sleepEngine.running && this.settings.syncedPacerEnabled && !this.sleepEngine.didSunrise) {
+      await this.audio.startSyncedPacer({
+        style: clean,
+        depthPct: this.settings.syncedPacerDepthPct ?? 36,
+        keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+        stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+        outputDevice: this.settings.audioOutputDevice,
+      });
+      this._toast(`Switched Breathing Sync Overlay to ${this._pacerStyleShortLabel(clean)}.`);
+      return;
+    }
+    if (this.pacerPreviewPlaying || (autoEnableAndPreview && this.settings.syncedPacerEnabled)) {
+      await this._togglePacerPreview(true);
+    }
+  }
+
+  _renderPacerOverlayPills() {
+    if (this.settings.syncedPacerStyle === 'cardiac_pendulum') {
+      this.settings.syncedPacerStyle = 'singing_bowl_halo';
+    }
+    const on = !!this.settings.syncedPacerEnabled;
+    const style = this.settings.syncedPacerStyle || 'vagal_harmonic_tide';
+    const shortStyle = this._pacerStyleShortLabel(style);
+    const label = on
+      ? `Breathing Sync Overlay: ON (${shortStyle})`
+      : `+ Breathing Sync Overlay: Off`;
+    ['btnTogglePacerOverlayTonight', 'btnTogglePacerOverlayRemote'].forEach((id) => {
+      const btn = $(id);
+      if (btn) {
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    });
+    if ($('txtPacerOverlayTonight')) $('txtPacerOverlayTonight').textContent = label;
+    if ($('txtPacerOverlayRemote')) $('txtPacerOverlayRemote').textContent = label;
+    if ($('chkSyncedPacer')) $('chkSyncedPacer').checked = on;
+    this._selectChoiceCard('pacerStyleGrid', 'data-pacer', style);
+    document.querySelectorAll('[data-pacer-chip]').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.pacerChip === style);
+    });
+  }
+
+  async _togglePacerOverlayPill() {
+    const next = !this.settings.syncedPacerEnabled;
+    this.settings.syncedPacerEnabled = next;
+    this.sleepEngine.updateSettings(this.settings);
+    this._renderPacerOverlayPills();
+    this._scheduleSave();
+
+    if (this.sleepEngine.running && !this.sleepEngine.didSunrise) {
+      if (next) {
+        await this.audio.startSyncedPacer({
+          style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+          depthPct: this.settings.syncedPacerDepthPct ?? 36,
+          keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+          stage: this.sleepEngine.asleepConfirmed ? (this.sleepEngine.currentBioAudioStage || 'nrem_light') : 'onset',
+          outputDevice: this.settings.audioOutputDevice,
+        });
+        this._toast('Breathing & Pulse Sync Overlay layered on top of your live sleep audio.');
+      } else {
+        this.audio.stopSyncedPacer(0.6);
+        this._toast('Breathing & Pulse Sync Overlay turned off.');
+      }
+      return;
+    }
+
+    // Outside an active sleep session: let Devin hear the warm 4s-in / 6s-out overlay immediately on click!
+    if (next) {
+      await this._togglePacerPreview(true);
+      this._toast('Breathing & Pulse Sync Overlay armed (playing live preview now; tap again anytime to turn off).');
+    } else {
+      await this._togglePacerPreview(false);
+      this._toast('Breathing & Pulse Sync Overlay turned off.');
+    }
+  }
+
+  // =========================================================================
+  // REMOTES & FULL LIFX COLOR / SHADE / BRIGHTNESS STUDIO
+  // =========================================================================
+  _bindRemotesAndLightStudio() {
+    const sendStudioLight = (immediate = false, forcePower = null) => {
+      const bri = forcePower === false ? 0 : Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightBriPct ?? 85))));
+      const hue = ((Number(this.settings.liveLightHue ?? 28) % 360) + 360) % 360;
+      const sat = Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightSatPct ?? 0))));
+      const kel = Math.max(1500, Math.min(9000, Math.round(Number(this.settings.liveLightKelvin ?? 5000))));
+      const power = forcePower !== null ? !!forcePower : bri > 0;
+      const target = this.settings.liveLightTarget || 'both';
+
+      this._renderLightStudioUI();
+      clearTimeout(this._studioLightDebounce);
+      const run = async () => {
+        this._scheduleSave();
+        const hubBuild = Number(this.lastHubStatus?.hubBuild || 0);
+        if (hubBuild >= 2026121301) {
+          await this.api.sendHubCommand(
+            'light_hsbk',
+            { hue, saturation: sat, brightnessPct: power ? Math.max(1, bri) : 0, kelvin: kel, power, target, durationMs: 320 },
+            this.settings.localHubUrl
+          );
+        } else if (!power || bri <= 0) {
+          await this.api.sendHubCommand('light_off', { target }, this.settings.localHubUrl);
+        } else if (hubBuild >= 2026121204) {
+          const approxWarmth = sat >= 65 && hue <= 25
+            ? Math.round((hue / 25) * 25)
+            : Math.max(0, Math.min(100, Math.round(((kel - 1500) / 5000) * 100)));
+          await this.api.sendHubCommand(
+            'light_set',
+            { brightnessPct: bri, warmthPct: approxWarmth, durationMs: 350 },
+            this.settings.localHubUrl
+          );
+        } else if (sat >= 75 && (hue <= 18 || hue >= 345) && bri <= 2) {
+          await this.api.sendHubCommand('light_barely_visible_red', {}, this.settings.localHubUrl);
+        } else if (sat >= 75 && (hue <= 18 || hue >= 345) && bri <= 12) {
+          await this.api.sendHubCommand('light_zero_blue', {}, this.settings.localHubUrl);
+        } else {
+          await this.api.sendHubCommand(
+            'sunrise_start',
+            { durationMin: 0.15, startPct: bri, maxPct: bri, endWarmthK: sat >= 50 ? 1800 : kel },
+            this.settings.localHubUrl
+          );
+        }
+      };
+      if (immediate) run();
+      else this._studioLightDebounce = setTimeout(run, 160);
+    };
+
+    if ($('rngStudioBri')) {
+      $('rngStudioBri').addEventListener('input', (e) => {
+        this.settings.liveLightBriPct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        if ($('rngLiveLightBri')) $('rngLiveLightBri').value = String(this.settings.liveLightBriPct);
+        if ($('valLiveLightBri')) {
+          $('valLiveLightBri').textContent = this.settings.liveLightBriPct <= 0 ? 'Off' : `${this.settings.liveLightBriPct}%`;
+        }
+        sendStudioLight(false);
+      });
+    }
+
+    if ($('rngStudioKelvin')) {
+      $('rngStudioKelvin').addEventListener('input', (e) => {
+        const kel = Math.max(1500, Math.min(9000, Number(e.target.value) || 5000));
+        this.settings.liveLightKelvin = kel;
+        this.settings.liveLightColorMode = 'white';
+        // Below 1900K adds natural candle ember tint; 2000K-9000K uses pure white spectrum
+        this.settings.liveLightSatPct = kel < 1900 ? Math.round(((1900 - kel) / 400) * 55) : 0;
+        if (kel < 1900) this.settings.liveLightHue = 24;
+        if ((this.settings.liveLightBriPct ?? 0) <= 0) this.settings.liveLightBriPct = 50;
+        sendStudioLight(false);
+      });
+    }
+
+    if ($('rngStudioHue')) {
+      $('rngStudioHue').addEventListener('input', (e) => {
+        this.settings.liveLightHue = Math.max(0, Math.min(360, Number(e.target.value) || 0));
+        this.settings.liveLightColorMode = 'color';
+        if ((this.settings.liveLightSatPct ?? 0) < 35) {
+          this.settings.liveLightSatPct = 88;
+        }
+        if ((this.settings.liveLightBriPct ?? 0) <= 0) this.settings.liveLightBriPct = 55;
+        sendStudioLight(false);
+      });
+    }
+
+    if ($('rngStudioSat')) {
+      $('rngStudioSat').addEventListener('input', (e) => {
+        this.settings.liveLightSatPct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        this.settings.liveLightColorMode = this.settings.liveLightSatPct > 5 ? 'color' : 'white';
+        if ((this.settings.liveLightBriPct ?? 0) <= 0) this.settings.liveLightBriPct = 55;
+        sendStudioLight(false);
+      });
+    }
+
+    if ($('inpStudioColorPicker')) {
+      $('inpStudioColorPicker').addEventListener('input', (e) => {
+        const hex = String(e.target.value || '#ffffff').replace('#', '');
+        if (hex.length === 6) {
+          const r = parseInt(hex.slice(0, 2), 16) / 255;
+          const g = parseInt(hex.slice(2, 4), 16) / 255;
+          const b = parseInt(hex.slice(4, 6), 16) / 255;
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const d = max - min;
+          let h = 0;
+          if (d > 0.0001) {
+            if (max === r) h = ((g - b) / d) % 6;
+            else if (max === g) h = (b - r) / d + 2;
+            else h = (r - g) / d + 4;
+            h = Math.round(((h * 60) + 360) % 360);
+          }
+          const s = max <= 0 ? 0 : Math.round((d / max) * 100);
+          const v = Math.max(5, Math.round(max * 100));
+          this.settings.liveLightHue = h;
+          this.settings.liveLightSatPct = s;
+          this.settings.liveLightBriPct = v;
+          this.settings.liveLightColorMode = s > 8 ? 'color' : 'white';
+          sendStudioLight(false);
+        }
+      });
+    }
+
+    if ($('btnStudioLightOn')) {
+      $('btnStudioLightOn').addEventListener('click', () => {
+        if ((this.settings.liveLightBriPct ?? 0) <= 0) this.settings.liveLightBriPct = 75;
+        sendStudioLight(true, true);
+        this._toast(`Bedroom lighting turned ON (${this.settings.liveLightBriPct}%).`);
+      });
+    }
+
+    if ($('btnStudioLightOff')) {
+      $('btnStudioLightOff').addEventListener('click', () => {
+        this.settings.liveLightBriPct = 0;
+        sendStudioLight(true, false);
+        this._toast('Bedroom lighting turned OFF.');
+      });
+    }
+
+    document.querySelectorAll('[data-light-target]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tgt = btn.dataset.lightTarget || 'both';
+        this.settings.liveLightTarget = tgt;
+        document.querySelectorAll('[data-light-target]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.lightTarget === tgt);
+        });
+        if (tgt === 'both' && Number(this.lastHubStatus?.hubBuild || 0) >= 2026121301) {
+          this.settings.cornerLampSync = true;
+          this.api.sendHubCommand('corner_lamp_sync_set', { sync: true }, this.settings.localHubUrl).catch(() => {});
+        }
+        this._scheduleSave();
+        const label = tgt === 'lifx' ? 'Bedside LIFX Bulb Only' : tgt === 'corner' ? 'Alfolive Corner Lamp Only' : 'Both Bedroom Lights Synced';
+        this._toast(`Light Studio now controls: ${label}.`);
+      });
+    });
+
+    document.querySelectorAll('[data-pacer-chip]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        this._setPacerStyle(chip.dataset.pacerChip, true);
+      });
+    });
+
+    if ($('btnConnectCornerLamp')) {
+      $('btnConnectCornerLamp').addEventListener('click', async () => {
+        const hubBuild = Number(this.lastHubStatus?.hubBuild || 0);
+        if (this.lastHubStatus && hubBuild > 0 && hubBuild < 2026121301) {
+          this._toast('Click Live Update in the top bar first (takes 20 seconds) so your PC Hub gets Bluetooth Corner Lamp support.');
+          return;
+        }
+        $('btnConnectCornerLamp').disabled = true;
+        $('btnConnectCornerLamp').textContent = 'Scanning Bluetooth...';
+        if ($('txtCornerLampStatus')) {
+          $('txtCornerLampStatus').textContent = 'Scanning bedroom Bluetooth for your Alfolive corner lamp (takes 5 seconds)...';
+        }
+        try {
+          const res = await this.api.sendHubCommand('discover_corner_lamp', {}, this.settings.localHubUrl);
+          if (res.via === 'cloud') {
+            this._toast('Asked your bedroom Surface Pro to scan Bluetooth for your Alfolive corner lamp...');
+            setTimeout(() => this._pollHubStatus(), 5500);
+          } else {
+            this._applyCornerLampScanResult(res);
+          }
+        } finally {
+          $('btnConnectCornerLamp').disabled = false;
+          $('btnConnectCornerLamp').textContent = 'Connect Corner Lamp';
+        }
+      });
+    }
+
+    if ($('btnPairSelectedCornerLamp')) {
+      $('btnPairSelectedCornerLamp').addEventListener('click', async () => {
+        const sel = $('selCornerLampCandidate');
+        const addr = sel?.value;
+        const name = sel?.options?.[sel.selectedIndex]?.dataset?.name || '';
+        if (!addr) return;
+        $('btnPairSelectedCornerLamp').disabled = true;
+        $('btnPairSelectedCornerLamp').textContent = 'Pairing...';
+        try {
+          const res = await this.api.sendHubCommand('pair_corner_lamp', { address: addr, name }, this.settings.localHubUrl);
+          if (res.via === 'cloud') {
+            this._toast('Asked your bedroom PC to pair with the selected Bluetooth lamp...');
+            setTimeout(() => this._pollHubStatus(), 4000);
+          } else {
+            this._applyCornerLampScanResult(res);
+          }
+        } finally {
+          $('btnPairSelectedCornerLamp').disabled = false;
+          $('btnPairSelectedCornerLamp').textContent = 'Pair Selected Lamp';
+        }
+      });
+    }
+
+    document.querySelectorAll('[data-hsbk-scene]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [h, s, b, k] = String(btn.dataset.hsbkScene || '38,0,85,5000').split(',').map(Number);
+        this.settings.liveLightHue = h;
+        this.settings.liveLightSatPct = s;
+        this.settings.liveLightBriPct = b;
+        this.settings.liveLightKelvin = k;
+        this.settings.liveLightColorMode = s > 10 ? 'color' : 'white';
+        if ($('rngLiveLightBri')) $('rngLiveLightBri').value = String(b);
+        if ($('valLiveLightBri')) $('valLiveLightBri').textContent = b <= 0 ? 'Off' : `${b}%`;
+        sendStudioLight(true, b > 0);
+        const name = btn.innerText.trim();
+        this._toast(`Set bedside LIFX light to ${name}.`);
+      });
+    });
+
+    // Dedicated Roku TV Wi-Fi Remote Buttons
+    document.querySelectorAll('[data-roku-key]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.rokuKey;
+        const hubBuild = Number(this.lastHubStatus?.hubBuild || 0);
+        let res;
+        if (key === 'PowerOff' && hubBuild < 2026121301) {
+          res = await this.api.sendHubCommand('tv_power_off', { ip: this.settings.rokuTvIp || '', usedNightMode: false }, this.settings.localHubUrl);
+        } else {
+          res = await this.api.sendHubCommand('roku_key', { key, ip: this.settings.rokuTvIp || '' }, this.settings.localHubUrl);
+        }
+        if (res.via === 'offline') {
+          this._toast('Connect Bedroom Hub to control your Roku TV.');
+        } else if (key === 'PowerOff' || key === 'PowerOn' || key === 'Home') {
+          this._toast(`Sent Roku TV ${key === 'PowerOff' ? 'Power Off' : key === 'PowerOn' ? 'Power On' : 'Home'} over Wi-Fi.`);
+        }
+      });
+    });
+
+    // Dedicated Carrier AC Front LED Toggle Button
+    if ($('btnRemoteToggleAcLed')) {
+      $('btnRemoteToggleAcLed').addEventListener('click', async () => {
+        const hubBuild = Number(this.lastHubStatus?.hubBuild || 0);
+        const res = hubBuild >= 2026121301
+          ? await this.api.sendHubCommand('ac_toggle_led', {}, this.settings.localHubUrl)
+          : await this.api.sendHubCommand('send_ir', { slotKey: 'ac_display_off' }, this.settings.localHubUrl);
+        if (typeof res.acLedSilenced === 'boolean' && this.lastHubStatus) {
+          this.lastHubStatus.acLedSilenced = res.acLedSilenced;
+        }
+        this._renderRemotesStatusBadges();
+        this._toast(res.ok === false ? (res.message || 'Check BestCon puck connection.') : 'Toggled Carrier AC front LED display & beep mute.');
+      });
+    }
+
+    // Dedicated Bose Speaker Volume Controls on Remotes Tab
+    if ($('rngRemotePcVolume')) {
+      $('rngRemotePcVolume').addEventListener('input', (e) => {
+        const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        this.isUserAdjustingVolume = true;
+        this.settings.pcSpeakerVolumePct = pct;
+        this._renderPcVolumeUI(pct, false);
+        clearTimeout(this.volumeDebounce);
+        this.volumeDebounce = setTimeout(async () => {
+          this._scheduleSave();
+          await this.api.sendHubCommand('volume_set', { volumePct: pct }, this.settings.localHubUrl);
+          setTimeout(() => { this.isUserAdjustingVolume = false; }, 1200);
+        }, 220);
+      });
+    }
+    if ($('btnRemoteVolDown')) {
+      $('btnRemoteVolDown').addEventListener('click', () => $('btnVolDown')?.click());
+    }
+    if ($('btnRemoteVolUp')) {
+      $('btnRemoteVolUp').addEventListener('click', () => $('btnVolUp')?.click());
+    }
+  }
+
+  _hueName(h) {
+    const deg = ((Number(h) % 360) + 360) % 360;
+    if (deg < 14 || deg >= 346) return 'Pure Red';
+    if (deg < 32) return 'Sunset Coral';
+    if (deg < 56) return 'Warm Gold';
+    if (deg < 90) return 'Soft Lime';
+    if (deg < 162) return 'Emerald Green';
+    if (deg < 200) return 'Ocean Cyan';
+    if (deg < 252) return 'Deep Blue';
+    if (deg < 298) return 'Twilight Violet';
+    return 'Rose Magenta';
+  }
+
+  _kelvinName(k) {
+    const kel = Number(k) || 5000;
+    if (kel <= 1700) return `${kel}K Candle Ember`;
+    if (kel <= 2300) return `${kel}K Warm Sunset`;
+    if (kel <= 3100) return `${kel}K Cozy Lamp`;
+    if (kel <= 4300) return `${kel}K Soft Neutral`;
+    if (kel <= 5600) return `${kel}K Natural Sun`;
+    if (kel <= 7000) return `${kel}K Crisp Daylight`;
+    return `${kel}K Cool Arctic Sky`;
+  }
+
+  _renderLightStudioUI() {
+    if (!$('lightStudioCard')) return;
+    const bri = Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightBriPct ?? 85))));
+    const hue = Math.round(((Number(this.settings.liveLightHue ?? 28) % 360) + 360) % 360);
+    const sat = Math.max(0, Math.min(100, Math.round(Number(this.settings.liveLightSatPct ?? 0))));
+    const kel = Math.max(1500, Math.min(9000, Math.round(Number(this.settings.liveLightKelvin ?? 5000))));
+
+    if ($('rngStudioBri')) $('rngStudioBri').value = String(bri);
+    if ($('valStudioBri')) $('valStudioBri').textContent = bri <= 0 ? 'Off (0%)' : `${bri}%`;
+    if ($('rngStudioKelvin')) $('rngStudioKelvin').value = String(kel);
+    if ($('valStudioKelvin')) $('valStudioKelvin').textContent = this._kelvinName(kel);
+    if ($('rngStudioHue')) $('rngStudioHue').value = String(hue);
+    if ($('valStudioHue')) $('valStudioHue').textContent = `${hue}° ${this._hueName(hue)}`;
+    if ($('rngStudioSat')) $('rngStudioSat').value = String(sat);
+    if ($('valStudioSat')) {
+      $('valStudioSat').textContent = sat <= 3 ? '0% Pure White' : sat <= 45 ? `${sat}% Soft Tint` : `${sat}% Vivid Color`;
+    }
+
+    const orb = $('studioPreviewOrb');
+    if (orb) {
+      if (bri <= 0) {
+        orb.style.background = 'radial-gradient(circle at 38% 35%, #232a42 0%, #0d1222 100%)';
+        orb.style.boxShadow = 'none';
+        orb.style.opacity = '0.55';
+      } else {
+        let cssColor;
+        if (sat > 8) {
+          const lightL = Math.max(38, Math.min(86, 86 - sat * 0.36));
+          cssColor = `hsl(${hue}, ${Math.max(25, sat)}%, ${lightL}%)`;
+        } else {
+          // Perceptual Kelvin preview tint from 1500K deep amber to 9000K cool sky white
+          const u = (kel - 1500) / 7500;
+          const kh = u < 0.55 ? 28 + u * 22 : 210;
+          const ks = u < 0.55 ? Math.round((1 - u / 0.55) * 85) : Math.round(((u - 0.55) / 0.45) * 42);
+          const kl = Math.round(62 + Math.min(1, u * 1.4) * 32);
+          cssColor = `hsl(${Math.round(kh)}, ${ks}%, ${kl}%)`;
+        }
+        orb.style.opacity = String(Math.max(0.32, 0.32 + (bri / 100) * 0.68));
+        orb.style.background = `radial-gradient(circle at 36% 32%, #ffffff 0%, ${cssColor} 64%)`;
+        orb.style.boxShadow = `0 0 ${18 + Math.round(bri * 0.36)}px ${cssColor}`;
+      }
+    }
+    if ($('studioPreviewPct')) {
+      $('studioPreviewPct').textContent = bri <= 0 ? 'OFF' : `${bri}%`;
+      $('studioPreviewPct').style.color = bri <= 0 ? '#cdd5f3' : '#090d1a';
+    }
+    if ($('studioPreviewLabel')) {
+      $('studioPreviewLabel').textContent =
+        bri <= 0
+          ? 'Lamp Powered Off'
+          : sat > 10
+            ? `${this._hueName(hue)} (${sat}% Richness)`
+            : this._kelvinName(kel);
+    }
+  }
+
+  _applyCornerLampScanResult(res = {}) {
+    if (res.connected) {
+      if (this.lastHubStatus) {
+        this.lastHubStatus.cornerLampConnected = true;
+        this.lastHubStatus.cornerLampPaired = true;
+        this.lastHubStatus.cornerLampName = res.name || 'Alfolive Corner Lamp';
+        this.lastHubStatus.cornerLampAddress = res.address || '';
+      }
+      this._renderRemotesStatusBadges();
+      this._toast(res.message || `Connected to ${res.name || 'Alfolive Corner Lamp'}!`);
+      return;
+    }
+    if (Array.isArray(res.candidates) && res.candidates.length > 0) {
+      if (this.lastHubStatus) this.lastHubStatus.cornerLampCandidates = res.candidates;
+      this._renderRemotesStatusBadges(true);
+    }
+    this._toast(res.message || 'Close the Alfolive app on your phone once and tap Connect Corner Lamp again.');
+  }
+
+  _renderRemotesStatusBadges(forceShowCandidates = false) {
+    const st = this.lastHubStatus || {};
+    const tgt = this.settings.liveLightTarget || 'both';
+    document.querySelectorAll('[data-light-target]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.lightTarget === tgt);
+    });
+
+    if ($('badgeLightStudioState')) {
+      const lifxOk = Number(st.lifxCount || 0) > 0;
+      const cornerOk = !!st.cornerLampConnected;
+      $('badgeLightStudioState').className = lifxOk || cornerOk ? 'badge teal' : 'badge';
+      $('badgeLightStudioState').textContent =
+        lifxOk && cornerOk
+          ? 'LIFX + Alfolive Live'
+          : lifxOk
+            ? `Live (${(st.lifxLabels && st.lifxLabels[0]) || 'LIFX Ready'})`
+            : cornerOk
+              ? `Live (${st.cornerLampName || 'Alfolive Ready'})`
+              : 'Standby';
+    }
+    if ($('badgeCornerLampState')) {
+      if (st.cornerLampConnected) {
+        $('badgeCornerLampState').className = 'badge teal';
+        $('badgeCornerLampState').textContent = `Connected (${st.cornerLampName || 'Bluetooth'})`;
+      } else if (st.cornerLampPaired) {
+        $('badgeCornerLampState').className = 'badge gold';
+        $('badgeCornerLampState').textContent = `Paired (${st.cornerLampName || 'Standby'})`;
+      } else {
+        $('badgeCornerLampState').className = 'badge';
+        $('badgeCornerLampState').textContent = 'Ready to Pair';
+      }
+    }
+    if ($('txtCornerLampStatus')) {
+      if (st.cornerLampConnected) {
+        $('txtCornerLampStatus').textContent = `${st.cornerLampName || 'Alfolive Corner Lamp'} is connected over Bluetooth and synced with your evening sunset, 1% dark red, sleep off, and morning dawn.`;
+      } else if (st.cornerLampPaired) {
+        $('txtCornerLampStatus').textContent = `${st.cornerLampName || 'Alfolive Corner Lamp'} is saved. Make sure the lamp has power and the Alfolive phone app is closed so your PC holds the Bluetooth link.`;
+      }
+    }
+    if ($('cornerLampPickerRow') && $('selCornerLampCandidate')) {
+      const cands = Array.isArray(st.cornerLampCandidates) ? st.cornerLampCandidates : [];
+      if (cands.length > 0 && (!st.cornerLampConnected || forceShowCandidates)) {
+        const sel = $('selCornerLampCandidate');
+        const prev = sel.value;
+        sel.innerHTML = '';
+        cands.forEach((c) => {
+          const opt = document.createElement('option');
+          opt.value = c.address;
+          opt.dataset.name = c.name || '';
+          opt.textContent = `${c.name} (${c.address.slice(-5)}${c.matchedLamp ? ' • Lamp Match' : ''})`;
+          sel.appendChild(opt);
+        });
+        if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+        $('cornerLampPickerRow').style.display = 'flex';
+      } else if (st.cornerLampConnected) {
+        $('cornerLampPickerRow').style.display = 'none';
+      }
+    }
+    if ($('remoteRokuSub') && st.rokuTvName) {
+      $('remoteRokuSub').textContent = `${st.rokuTvName} (${st.rokuTvIp || 'Wi-Fi'})`;
+    }
+    if ($('remoteRokuBadge')) {
+      const tvOk = !!st.rokuTvIp;
+      $('remoteRokuBadge').className = tvOk ? 'badge teal' : 'badge';
+      $('remoteRokuBadge').textContent = tvOk ? (st.rokuTvPowerMode === 'PowerOn' ? 'TV On' : 'Wi-Fi Ready') : 'Standby';
+    }
+    if ($('remoteAcLedBadge')) {
+      $('remoteAcLedBadge').className = st.acLedSilenced ? 'badge teal' : 'badge';
+      $('remoteAcLedBadge').textContent = st.acLedSilenced ? 'LED Muted' : 'LED Lit';
+    }
+    if ($('remoteFireplaceBadge')) {
+      const fpOn = !!this._fireplaceHeatCurrentlyOn;
+      $('remoteFireplaceBadge').className = fpOn ? 'badge warm' : 'badge';
+      $('remoteFireplaceBadge').textContent = fpOn ? 'Heat ON' : 'Heat Off';
+    }
   }
 
   // =========================================================================
@@ -1850,7 +2459,7 @@ class SolaceApp {
         $('lifxDeviceList').textContent = `Found ${res.lights.length} LIFX bulb(s): ${res.lights.map((l) => l.label || l.ip).join(', ')}`;
         this._toast(`Found ${res.lights.length} LIFX bulb(s)!`);
       } else if (res.via === 'local') {
-        $('lifxDeviceList').textContent = "Your PC Hub scanned home Wi-Fi and didn't find any LIFX bulbs yet — check lamp power & 2.4 GHz Wi-Fi and try again.";
+        $('lifxDeviceList').textContent = "Your PC Hub scanned home Wi-Fi and didn't find any LIFX bulbs yet. Check lamp power and 2.4 GHz Wi-Fi and try again.";
         this._toast('No LIFX bulbs answered on home Wi-Fi yet.');
       } else if (res.via === 'cloud') {
         $('lifxDeviceList').textContent = 'Scanning home Wi-Fi via your PC Hub...';
@@ -1918,7 +2527,7 @@ class SolaceApp {
         $('kasaPlugList').textContent = `Found ${res.plugs.length} Kasa plug(s): ${res.plugs.map((p) => `${p.alias} (${p.ip})`).join(', ')}`;
         this._toast(`Found ${res.plugs.length} Kasa smart plug(s)!`);
       } else if (res.via === 'local') {
-        $('kasaPlugList').textContent = "Your PC Hub scanned home Wi-Fi and didn't find any Kasa plugs yet — check power & 2.4 GHz Wi-Fi and try again.";
+        $('kasaPlugList').textContent = "Your PC Hub scanned home Wi-Fi and didn't find any Kasa plugs yet. Check power and 2.4 GHz Wi-Fi and try again.";
         this._toast('No Kasa plugs answered on home Wi-Fi yet.');
       } else if (res.via === 'cloud') {
         $('kasaPlugList').textContent = 'Scanning home Wi-Fi via your PC Hub...';
@@ -1940,7 +2549,7 @@ class SolaceApp {
         $('rokuTvStatusList').textContent = `Ready: ${res.roku.name || 'Roku TV'} (${res.roku.ip} • ${res.roku.isOn ? 'Currently On' : 'Standby'})`;
         this._toast(`Found ${res.roku.name || 'your Roku TV'} on home Wi-Fi!`);
       } else if (res.via === 'local') {
-        $('rokuTvStatusList').textContent = res.message || "Your PC Hub scanned home Wi-Fi and didn't find a Roku TV yet — check Settings -> System -> Advanced -> Control by mobile apps and try again.";
+        $('rokuTvStatusList').textContent = res.message || "Your PC Hub scanned home Wi-Fi and didn't find a Roku TV yet. Check Settings -> System -> Advanced -> Control by mobile apps and try again.";
         this._toast('No Roku TV answered on home Wi-Fi yet.');
       } else if (res.via === 'cloud') {
         $('rokuTvStatusList').textContent = 'Scanning home Wi-Fi via your PC Hub...';
@@ -2042,7 +2651,7 @@ class SolaceApp {
       this._renderRemoteGrid();
       this._toast(`Learned "${slot.label}" and saved to your account!`);
     } else if (res.via === 'cloud') {
-      this._toast(`Listening on Bedroom Hub — press "${slot.label}" on your remote now!`);
+      this._toast(`Listening on Bedroom Hub. Press "${slot.label}" on your remote now!`);
       setTimeout(() => this._refreshIrCodes(), 9000);
     } else {
       this._toast(res.message || 'Connect your Bedroom Hub & BestCon puck first to learn buttons.');
@@ -2266,25 +2875,24 @@ class SolaceApp {
           const meanHr = this._hubHrBuffer.reduce((a, b) => a + b.hr, 0) / this._hubHrBuffer.length;
           if (derivedBr === null) {
             if (this._hubHrBuffer.length >= 10) {
-              const smooth = [];
-              for (let i = 1; i < this._hubHrBuffer.length - 1; i++) {
-                smooth.push({
-                  t: this._hubHrBuffer[i].t,
-                  v: (this._hubHrBuffer[i - 1].hr + this._hubHrBuffer[i].hr + this._hubHrBuffer[i + 1].hr) / 3,
-                });
-              }
-              const sMean = smooth.reduce((a, b) => a + b.v, 0) / smooth.length;
               const peaks = [];
-              for (let i = 1; i < smooth.length - 1; i++) {
-                if (smooth[i].v > smooth[i - 1].v && smooth[i].v >= smooth[i + 1].v && smooth[i].v > sMean + 0.18) {
-                  if (!peaks.length || smooth[i].t - peaks[peaks.length - 1] >= 2600) peaks.push(smooth[i].t);
+              for (let i = 1; i < this._hubHrBuffer.length - 1; i++) {
+                const curV = this._hubHrBuffer[i].hr;
+                if (
+                  curV > this._hubHrBuffer[i - 1].hr &&
+                  curV >= this._hubHrBuffer[i + 1].hr &&
+                  curV > meanHr + 0.35
+                ) {
+                  if (!peaks.length || this._hubHrBuffer[i].t - peaks[peaks.length - 1] >= 3100) {
+                    peaks.push(this._hubHrBuffer[i].t);
+                  }
                 }
               }
               if (peaks.length >= 3) {
                 const spanMin = (peaks[peaks.length - 1] - peaks[0]) / 60000;
-                if (spanMin > 0.18) {
+                if (spanMin > 0.20) {
                   const est = (peaks.length - 1) / spanMin;
-                  if (est >= 7 && est <= 22) {
+                  if (est >= 9.5 && est <= 20.0) {
                     derivedBr = Number(est.toFixed(1));
                     this._hubLastBr = derivedBr;
                     brMeasured = true;
@@ -2427,6 +3035,7 @@ class SolaceApp {
       $('badgePreflightStatus').textContent = `${readyCount}/4 Live Connected`;
     }
 
+    this._renderRemotesStatusBadges();
     this._renderCatSpaUI(info);
   }
 
@@ -2651,7 +3260,7 @@ class SolaceApp {
         this._renderAccountState(result.user);
         await this._refreshSessions();
         await this._refreshIrCodes();
-        this._toast(this.authMode === 'signup' ? 'Account created & synced!' : 'Welcome back — settings synced!');
+        this._toast(this.authMode === 'signup' ? 'Account created & synced!' : 'Welcome back, settings synced!');
       } catch (err) {
         errEl.textContent = err.message || 'Sign-in failed. Please try again.';
         errEl.style.display = 'block';
@@ -2819,6 +3428,16 @@ class SolaceApp {
       $(valId).textContent = fmt(val);
     };
     setRange('rngOnsetVol', 'valOnsetVol', s.onsetVolumePct, (v) => `${v}%`);
+    if ($('btnOpenLightStudio')) {
+      $('btnOpenLightStudio').addEventListener('click', () => this.switchView('remotes'));
+    }
+    if ($('btnTogglePacerOverlayTonight')) {
+      $('btnTogglePacerOverlayTonight').addEventListener('click', () => this._togglePacerOverlayPill());
+    }
+    if ($('btnTogglePacerOverlayRemote')) {
+      $('btnTogglePacerOverlayRemote').addEventListener('click', () => this._togglePacerOverlayPill());
+    }
+
     if ($('rngLiveSleepVol')) {
       $('rngLiveSleepVol').value = s.onsetVolumePct;
       if ($('valLiveSleepVol')) $('valLiveSleepVol').textContent = `${s.onsetVolumePct}%`;
@@ -2947,6 +3566,9 @@ class SolaceApp {
     $('chkAllOffMusic').checked = mt.music !== false;
 
     this.audio.setOutputDevice(s.audioOutputDevice);
+    this._renderPacerOverlayPills();
+    this._renderLightStudioUI();
+    this._renderRemotesStatusBadges();
     this._renderWeeklyScheduleGrid();
     this._renderPreHeatBanner();
     this._renderNightTimeline();
@@ -3134,6 +3756,10 @@ class SolaceApp {
       $('activeDayScheduleBadge').textContent = `Tonight: ${tonightMeta.label} • Wake ${this._fmtHM(tonightCfg.wakeMin)}`;
     }
 
+    if (this.sleepEngine.running && this.sleepEngine.phase === PHASES.ARMED_STANDBY && $('orbSub')) {
+      $('orbSub').textContent = `Waits quietly until ${this._fmtHM((tonightCfg.bedMin - sunsetDur + 1440) % 1440)} wind-down`;
+    }
+
     if ($('weekendModeNote')) {
       const previewTag = shownKey !== tonightKey
         ? ` (Previewing <strong>${shownMeta.label}</strong> below; active tonight is <strong>${tonightMeta.label}</strong> waking at <strong>${this._fmtHM(tonightCfg.wakeMin)}</strong>.)`
@@ -3152,15 +3778,15 @@ class SolaceApp {
         time: 'On Sleep',
         name: s.allNightAudioEnabled !== false ? '100% Dark + REM Whisper' : '100% Dark & Silent',
         note: s.allNightAudioEnabled !== false
-          ? 'Light 0%, TV off, <34 dB biometric hum'
+          ? 'Light 0%, TV off, <34 dB velvet horizon'
           : (s.rokuTvEnabled && s.rokuTvAutoOffOnSleep ? 'Light 0%, TV off, audio fades off' : 'Light 0%, audio fades off'),
         active: activePhase === PHASES.ASLEEP_LIGHT,
       },
       {
         time: 'Deep & REM',
-        name: '48 BPM Deep / Flat REM',
+        name: 'Deep Velvet / REM Shield',
         note: s.allNightAudioEnabled !== false
-          ? '0.80 Hz deep hum -> flat smooth REM shield'
+          ? 'Beatless deep horizon -> <195 Hz REM whisper'
           : (s.deepPinkEnabled ? `50 ms paired ${(s.fixedRateHz ?? 0.93).toFixed(2)} Hz pulses` : 'Quiet sleep tracking'),
         active: activePhase === PHASES.DEEP_SLEEP || activePhase === PHASES.REM_SLEEP,
       },
