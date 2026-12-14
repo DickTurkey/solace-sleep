@@ -28,6 +28,7 @@ export class BleArmbandManager {
     this.lastHr = null;
     this._smoothMove = 2;
     this._lastEstimatedBr = null;
+    this._lastEstimatedBrTs = 0;
     this._pulsePhase = 0;
   }
 
@@ -76,6 +77,11 @@ export class BleArmbandManager {
     this.device = null;
     this.server = null;
     this.characteristic = null;
+    this.rrBuffer = [];
+    this.hrBuffer = [];
+    this.lastHr = null;
+    this._lastEstimatedBr = null;
+    this._lastEstimatedBrTs = 0;
     this._emit('disconnected', 'Armband not connected');
   }
 
@@ -116,14 +122,48 @@ export class BleArmbandManager {
     if (hasEnergy) offset += 2;
 
     const now = Date.now();
+    const present = hr > 30 && (!contactSupported || contactDetected);
+
+    if (!present) {
+      this.lastHr = null;
+      this._smoothMove = 0;
+      this._lastEstimatedBr = null;
+      this._lastEstimatedBrTs = 0;
+      this.onReading({
+        t: now,
+        hr: null,
+        rmssd: null,
+        br: null,
+        brMeasured: false,
+        phase: null,
+        hasWaveform: false,
+        wave: 0,
+        movement: 0,
+        present: false,
+        sourceLabel: this.device?.name || 'Coospo Armband',
+      });
+      return;
+    }
+
     if (hasRR) {
+      const validRrs = [];
       while (offset + 1 < dv.byteLength) {
         const rrRaw = dv.getUint16(offset, true);
         offset += 2;
         const rrMs = (rrRaw / 1024) * 1000;
         if (rrMs >= 320 && rrMs <= 1900) {
-          this.rrBuffer.push({ t: now, rr: rrMs });
+          validRrs.push(rrMs);
         }
+      }
+      // Space multiple beats in one packet backward by their beat duration so peak intervals stay accurate
+      let cursor = now;
+      const stamped = [];
+      for (let i = validRrs.length - 1; i >= 0; i--) {
+        stamped.unshift({ t: cursor, rr: validRrs[i] });
+        cursor -= validRrs[i];
+      }
+      for (const item of stamped) {
+        this.rrBuffer.push(item);
       }
       const cutoff = now - 60000;
       while (this.rrBuffer.length && this.rrBuffer[0].t < cutoff) this.rrBuffer.shift();
@@ -141,7 +181,6 @@ export class BleArmbandManager {
     }
     this.lastHr = hr;
 
-    const present = hr > 30 && (!contactSupported || contactDetected);
     const rmssd = this._computeRmssd();
     const rsa = this._estimateBreathingFromRR(hr, present, now);
 
@@ -155,7 +194,7 @@ export class BleArmbandManager {
       hasWaveform: rsa.hasWave,
       wave: rsa.wave,
       movement,
-      present,
+      present: true,
       sourceLabel: this.device?.name || 'Coospo Armband',
     });
   }
@@ -178,6 +217,14 @@ export class BleArmbandManager {
 
   /** Band-smoothed RSA respiratory estimator from beat-to-beat RR intervals or 1-Hz HR packets (e.g. HW706). */
   _estimateBreathingFromRR(hr = null, present = true, now = Date.now()) {
+    if (!present || !hr || hr <= 30) {
+      return { br: null, measured: false, phase: null, hasWave: false, wave: 0 };
+    }
+    if (this._lastEstimatedBrTs && now - this._lastEstimatedBrTs > 45000) {
+      this._lastEstimatedBr = null;
+      this._lastEstimatedBrTs = 0;
+    }
+
     if (this.rrBuffer.length >= 18) {
       // 3-point moving average to remove single-beat noise
       const smooth = [];
@@ -206,18 +253,16 @@ export class BleArmbandManager {
           if (est >= 6 && est <= 24) {
             br = Number(est.toFixed(1));
             this._lastEstimatedBr = br;
+            this._lastEstimatedBrTs = now;
           }
         }
       }
-      const last = smooth[smooth.length - 1];
-      const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
-      const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
-      return { br, measured: br !== null, phase, hasWave: br !== null, wave: normWave };
-    }
-
-    // HW706 / 1-Hz HR fallback when raw RR intervals are absent
-    if (!present || !hr || hr <= 28) {
-      return { br: null, measured: false, phase: null, hasWave: false, wave: 0 };
+      if (br !== null) {
+        const last = smooth[smooth.length - 1];
+        const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
+        const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
+        return { br, measured: true, phase, hasWave: true, wave: normWave };
+      }
     }
 
     const meanHr = this.hrBuffer.length
@@ -242,13 +287,14 @@ export class BleArmbandManager {
           if (est >= 9.5 && est <= 20.0) {
             br = Number(est.toFixed(1));
             this._lastEstimatedBr = br;
+            this._lastEstimatedBrTs = now;
           }
         }
       }
     }
     let measured = br !== null;
     if (br === null) {
-      if (this._lastEstimatedBr !== null) {
+      if (this._lastEstimatedBr !== null && now - (this._lastEstimatedBrTs || 0) <= 45000) {
         br = this._lastEstimatedBr;
         measured = true;
       } else if (this.hrBuffer.length >= 2) {
