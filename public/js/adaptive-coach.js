@@ -40,8 +40,8 @@ const CANDIDATE_SOUNDS = [
 const CANDIDATE_HZ = [0.80, 0.85, 0.93];
 
 const SOUND_LABELS = {
-  biometric_rem_hum: 'All-Night Biometric Slow Hum (REM-Safe)',
-  studio_hypnotic_master: '60-to-50 BPM Clinical Ambient Pad',
+  biometric_rem_hum: 'All-Night Biometric Velvet Horizon (REM-Safe)',
+  studio_hypnotic_master: '60-to-50 BPM Floating Warm Chords (Weightless Style)',
   studio_file_master: 'Studio Recorded Calm Master (.m4a)',
   cello_harmonic_drone: 'Deep Cello & Monochord Drone (55 Hz / 73 Hz)',
   stereo_sleep_tones: 'Theta-to-Delta Monaural Drift + Soft Rain',
