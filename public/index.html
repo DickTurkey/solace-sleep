@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#060913" />
+  <meta name="theme-color" content="#0a0908" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261213c" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261213d" />
   <script>
     (function () {
-      var VER = '20261213c';
+      var VER = '20261213d';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -114,7 +114,7 @@
           <span class="status-dot" id="sideSyncDot"></span>
         </div>
         <div id="sideAccountSub">Sign in to sync settings across iPhone, Mac, Android &amp; Surface Pro.</div>
-        <a href="/download" id="btnSideDownload" class="btn btn-sm btn-primary" style="width:100%;text-decoration:none;justify-content:center;">Download PC Hub &amp; Mobile App</a>
+        <a href="/download" id="btnSideDownload" class="btn btn-sm" style="width:100%;text-decoration:none;justify-content:center;">Download PC Hub &amp; Mobile App</a>
         <button class="btn btn-sm" id="btnInstallApp" style="display:none;width:100%;">Install App on Device</button>
       </div>
     </aside>
@@ -205,7 +205,7 @@
               <!-- Active Fast-Forward Preview Bar -->
               <div class="sim-bar" id="simBar">
                 <div style="font-size:0.84rem;">
-                  <strong style="color:#dcd5ff;">Fast-Forward Preview Running</strong>
+                  <strong style="color:var(--accent-soft);">Fast-Forward Preview Running</strong>
                   <span style="color:var(--text-soft);margin-left:8px;" id="simElapsedText">0m into night</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -221,12 +221,141 @@
             </div>
           </div>
 
-          <!-- Bedroom Hardware Live Check (Giant Green Checkmarks!) -->
+          <!-- FRONT-AND-CENTER MASTER MAX VOLUME & BEDSIDE LIGHT COCKPIT -->
+          <div class="card master-cockpit-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Master Volume &amp; Bedside Controls</h2>
+                <p class="card-desc" id="pcRemoteStatusText">Set your Bose speaker overnight max ceiling once. Solace never plays louder while you sleep and only rises gently at wake-up.</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="badge" id="quickHubModeBadge" style="display:none;">Live</span>
+                <span class="badge teal" id="badgePcVolume">Ceiling 46%</span>
+              </div>
+            </div>
+
+            <div class="master-cockpit-grid">
+              <!-- Primary Master Max Volume Panel -->
+              <div class="master-vol-panel">
+                <div class="master-vol-header">
+                  <div>
+                    <div class="master-vol-kicker">Bose Speaker Ceiling</div>
+                    <label class="control-label master-vol-title" for="rngPcVolume">Master Max Volume</label>
+                  </div>
+                  <div class="master-vol-readout" id="valPcVolume">46%</div>
+                </div>
+                <div class="master-slider-wrap">
+                  <input type="range" class="master-volume-slider" id="rngPcVolume" min="0" max="100" step="1" value="46" aria-label="Master Max Volume" />
+                </div>
+                <div class="master-vol-controls">
+                  <button class="btn btn-sm" type="button" id="btnVolDown">-5%</button>
+                  <button class="btn btn-sm" type="button" data-quick="volume_mute_toggle" id="btnPcMute">Mute</button>
+                  <button class="btn btn-sm" type="button" id="btnVolUp">+5%</button>
+                </div>
+              </div>
+
+              <!-- Companion Bedside Light & Breathing Sync Panel -->
+              <div class="master-light-panel">
+                <div class="slider-group" style="padding-top:0;">
+                  <div class="slider-head">
+                    <span class="control-label">Bedside Light Brightness</span>
+                    <span class="control-val" id="valLiveLightBri">85%</span>
+                  </div>
+                  <input type="range" id="rngLiveLightBri" min="0" max="100" step="1" value="85" aria-label="Bedside Light Brightness" />
+                  <div class="preset-chip-row">
+                    <button class="btn btn-sm" type="button" data-light-preset="0,0">Off</button>
+                    <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
+                    <button class="btn btn-sm" type="button" data-light-preset="85,80">85% Dawn</button>
+                    <button class="btn btn-sm" type="button" data-light-preset="100,100">100% Full</button>
+                    <button class="btn btn-sm btn-primary" type="button" id="btnOpenLightStudio">Color Studio</button>
+                  </div>
+                </div>
+
+                <div class="master-overlay-row">
+                  <button class="overlay-toggle-pill" type="button" id="btnTogglePacerOverlayTonight" aria-pressed="false">
+                    <span class="overlay-dot" aria-hidden="true"></span>
+                    <span id="txtPacerOverlayTonight">+ Breathing Sync Overlay: Off</span>
+                  </button>
+                  <div class="overlay-style-chips" aria-label="Breathing sync sound style">
+                    <button class="overlay-style-chip active" type="button" data-pacer-chip="vagal_harmonic_tide">Warm Chords</button>
+                    <button class="overlay-style-chip" type="button" data-pacer-chip="velvet_ocean_swell">Ocean Tide</button>
+                    <button class="overlay-style-chip" type="button" data-pacer-chip="singing_bowl_halo">Singing Bowl</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <details class="more-controls-drawer" id="moreRoomControlsDrawer">
+              <summary class="drawer-summary">More Room Controls: Light Warmth, Sleep Sound Mix, Pandora &amp; AC</summary>
+              <div class="drawer-body">
+                <div class="grid-2" style="gap:16px;margin-bottom:14px;">
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="control-label">Bedside Light Color (Red to Daylight)</span>
+                      <span class="control-val" id="valLiveLightWarmth">Crisp Daylight</span>
+                    </div>
+                    <input type="range" id="rngLiveLightWarmth" min="0" max="100" step="1" value="85" />
+                    <div class="muted-note" style="font-size:0.77rem;margin-top:4px;">0% = Pure sleep red &bull; 50% = Warm amber &bull; 80% = 5000K sun &bull; 100% = 6500K daylight</div>
+                  </div>
+
+                  <div class="slider-group">
+                    <div class="slider-head">
+                      <span class="control-label">Sleep Track Mix Balance (Within Max Volume)</span>
+                      <span class="control-val" id="valLiveSleepVol">22%</span>
+                    </div>
+                    <input type="range" id="rngLiveSleepVol" min="1" max="100" step="1" value="22" />
+                    <div class="muted-note" style="font-size:0.77rem;margin-top:4px;">Balances sleep tracks softly underneath your Master Max Volume ceiling.</div>
+                  </div>
+                </div>
+
+                <div class="pandora-inline-bar">
+                  <label for="inpQuickPandoraUrl" class="sr-only">Morning Pandora Station Link</label>
+                  <input type="url" id="inpQuickPandoraUrl" placeholder="Morning Pandora link (paste station URL, e.g. https://www.pandora.com/station/play/...)" />
+                  <button class="btn btn-sm" type="button" id="btnSaveQuickPandora">Save Station &amp; Test</button>
+                </div>
+
+                <div class="grouped-control-strip">
+                  <div class="control-cluster">
+                    <span class="cluster-label">Morning Music Playback</span>
+                    <div class="cluster-btns">
+                      <button class="btn btn-sm" data-quick="pandora_play">Play Pandora</button>
+                      <button class="btn btn-sm" data-quick="media_play_pause">Play / Pause</button>
+                      <button class="btn btn-sm" data-quick="media_next">Next</button>
+                      <button class="btn btn-sm" data-quick="pandora_stop">Stop</button>
+                    </div>
+                  </div>
+
+                  <div class="control-cluster">
+                    <span class="cluster-label">Quick Room Actions</span>
+                    <div class="cluster-btns">
+                      <button class="btn btn-sm" data-quick="ac_sleep_cool">Cool Room (AC)</button>
+                      <button class="btn btn-sm" data-quick="ac_off">AC Off</button>
+                      <button class="btn btn-sm" data-quick="preheat_start">Fireplace Heat</button>
+                      <button class="btn btn-sm" data-quick="sunrise_start">Test Sunrise</button>
+                      <button class="btn btn-sm" data-quick="wake_chime">Test Wake Melody</button>
+                      <button class="btn btn-sm btn-danger" data-quick="master_all_off">All Off Now</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <div class="manual-lock-footer">
+              <span class="muted-note" id="tonightAllOffLabel">Manual Start Only: Nothing runs on its own until you click <strong>Begin Tonight's Sleep</strong>.</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" data-quick="pc_start_sleep">Start on PC</button>
+                <button class="btn btn-sm" data-quick="pc_stop_sleep">Stop on PC</button>
+                <button class="btn btn-sm" id="btnJumpSchedules">Advanced Timers</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bedroom Hardware Live Check -->
           <div class="card">
             <div class="card-header" style="margin-bottom:12px;">
               <div>
                 <h2 class="card-title">Bedroom Gear Connection Check</h2>
-                <p class="card-desc">Giant green checkmarks confirm your bulb, remote puck, TV, and armband are live and ready right now.</p>
+                <p class="card-desc">Live connection status for your bedside bulb, AC and heat puck, Roku TV, and armband.</p>
               </div>
               <button class="btn btn-sm" type="button" id="btnRecheckAllGear">Re-Check All Gear</button>
             </div>
@@ -285,26 +414,31 @@
             </div>
           </div>
 
-          <!-- 7-Day Per-Day Bedtime & Wake Schedule + Adaptive Night Timeline -->
+          <!-- Adaptive Night Timeline + Collapsible 7-Day Schedule -->
           <div class="card">
             <div class="card-header">
               <div>
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;">
-                  <h2 class="card-title" style="margin:0;">Weekly Sleep Schedule &amp; Adaptive Timeline</h2>
+                  <h2 class="card-title" style="margin:0;">Tonight's Timeline &amp; Weekly Schedule</h2>
                   <span class="badge teal" id="activeDayScheduleBadge">Tonight's Schedule</span>
                 </div>
-                <p class="card-desc">Set your exact bedtime and wake time for every day of the week. Your 2-hour sunset light fade, slow relaxation audio volume swell, 20-min purple-orange dawn, and 10-min fireplace warm-up automatically shift to match each day.</p>
-              </div>
-              <div class="schedule-preset-actions">
-                <button class="btn btn-sm" type="button" id="btnCopyWorkdays" title="Copy Monday's Bedtime &amp; Wake to all Mon-Fri workdays">Sync Mon-Fri</button>
-                <button class="btn btn-sm" type="button" id="btnCopyWeekends" title="Copy Saturday's Bedtime &amp; Wake to Sat &amp; Sun">Sync Sat-Sun</button>
+                <p class="card-desc">Your sunset fade, calm audio, morning sunrise, and fireplace warm-up automatically shift to match each day of the week.</p>
               </div>
             </div>
 
             <div class="muted-note" id="weekendModeNote" style="margin-bottom:12px;"></div>
-            <div class="timeline-strip" id="timelineStrip" style="margin-bottom:16px;"></div>
+            <div class="timeline-strip" id="timelineStrip" style="margin-bottom:14px;"></div>
 
-            <div class="weekly-schedule-table" id="weeklyScheduleGrid" aria-label="7-day bedtime and wake schedule"></div>
+            <details class="schedule-drawer" id="weeklyScheduleDrawer">
+              <summary class="drawer-summary">Edit Full 7-Day Bedtime &amp; Wake Schedule</summary>
+              <div class="drawer-body">
+                <div class="schedule-preset-actions" style="margin-bottom:10px;">
+                  <button class="btn btn-sm" type="button" id="btnCopyWorkdays" title="Copy Monday's Bedtime &amp; Wake to all Mon-Fri workdays">Sync Mon-Fri</button>
+                  <button class="btn btn-sm" type="button" id="btnCopyWeekends" title="Copy Saturday's Bedtime &amp; Wake to Sat &amp; Sun">Sync Sat-Sun</button>
+                </div>
+                <div class="weekly-schedule-table" id="weeklyScheduleGrid" aria-label="7-day bedtime and wake schedule"></div>
+              </div>
+            </details>
 
             <!-- Legacy synced hidden inputs for backward compatibility -->
             <div style="display:none;" aria-hidden="true">
@@ -313,115 +447,6 @@
               <input type="time" id="inpWakeEnd" value="06:35" />
               <input type="time" id="inpWeekendWake" value="10:30" />
               <input type="checkbox" id="chkWeekendSleepIn" checked />
-            </div>
-          </div>
-
-          <!-- Unified Live Room, Sound, Volume & Morning Pandora Panel -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Live Light, Sound &amp; Speaker Controls</h2>
-                <p class="card-desc" id="pcRemoteStatusText">Adjust your bedside lamp, sleep sound, or Bose speaker live anytime without changing your saved schedule.</p>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <span class="badge" id="quickHubModeBadge" style="display:none;">Live</span>
-                <span class="badge teal" id="badgePcVolume">Speaker 46%</span>
-              </div>
-            </div>
-
-            <div class="grid-2" style="gap:16px;margin-bottom:16px;">
-              <div class="slider-group">
-                <div class="slider-head">
-                  <span class="control-label">Bedside Light Brightness</span>
-                  <span class="control-val" id="valLiveLightBri">85%</span>
-                </div>
-                <input type="range" id="rngLiveLightBri" min="0" max="100" step="1" value="85" />
-                <div class="preset-chip-row">
-                  <button class="btn btn-sm" type="button" data-light-preset="0,0">Off</button>
-                  <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
-                  <button class="btn btn-sm" type="button" data-light-preset="85,80">85% Dawn</button>
-                  <button class="btn btn-sm" type="button" data-light-preset="100,100">100% Full</button>
-                  <button class="btn btn-sm btn-primary" type="button" id="btnOpenLightStudio">Full Color &amp; Remotes</button>
-                </div>
-              </div>
-
-              <div class="slider-group">
-                <div class="slider-head">
-                  <span class="control-label">Bedside Light Color (Red to Daylight)</span>
-                  <span class="control-val" id="valLiveLightWarmth">Crisp Daylight</span>
-                </div>
-                <input type="range" id="rngLiveLightWarmth" min="0" max="100" step="1" value="85" />
-                <div class="muted-note" style="font-size:0.77rem;margin-top:6px;">0% = Pure sleep red &bull; 50% = Warm amber &bull; 80% = 5000K morning sun &bull; 100% = 6500K daylight</div>
-              </div>
-
-              <div class="slider-group">
-                <div class="slider-head">
-                  <span class="control-label">Sleep Sound Loudness</span>
-                  <span class="control-val" id="valLiveSleepVol">22%</span>
-                </div>
-                <input type="range" id="rngLiveSleepVol" min="1" max="100" step="1" value="22" />
-                <div class="preset-chip-row" style="align-items:center;">
-                  <button class="overlay-toggle-pill" type="button" id="btnTogglePacerOverlayTonight" aria-pressed="false">
-                    <span class="overlay-dot" aria-hidden="true"></span>
-                    <span id="txtPacerOverlayTonight">+ Breathing Sync Overlay: Off</span>
-                  </button>
-                  <div class="overlay-style-chips" aria-label="Breathing sync sound style">
-                    <button class="overlay-style-chip active" type="button" data-pacer-chip="vagal_harmonic_tide">Warm Chords</button>
-                    <button class="overlay-style-chip" type="button" data-pacer-chip="velvet_ocean_swell">Ocean Tide</button>
-                    <button class="overlay-style-chip" type="button" data-pacer-chip="singing_bowl_halo">Singing Bowl</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="slider-group">
-                <div class="slider-head">
-                  <span class="control-label">PC / Bluetooth Bose Speaker Volume</span>
-                  <span class="control-val" id="valPcVolume">46%</span>
-                </div>
-                <input type="range" id="rngPcVolume" min="0" max="100" step="1" value="46" />
-              </div>
-            </div>
-
-            <div class="pandora-inline-bar">
-              <label for="inpQuickPandoraUrl" class="sr-only">Morning Pandora Station Link</label>
-              <input type="url" id="inpQuickPandoraUrl" placeholder="Morning Pandora link (paste station URL, e.g. https://www.pandora.com/station/play/...)" />
-              <button class="btn btn-sm" type="button" id="btnSaveQuickPandora">Save Station &amp; Test</button>
-            </div>
-
-            <div class="grouped-control-strip">
-              <div class="control-cluster">
-                <span class="cluster-label">Music &amp; Speaker</span>
-                <div class="cluster-btns">
-                  <button class="btn btn-sm" data-quick="pandora_play">Play Pandora</button>
-                  <button class="btn btn-sm" data-quick="media_play_pause">Play / Pause</button>
-                  <button class="btn btn-sm" data-quick="media_next">Next</button>
-                  <button class="btn btn-sm" data-quick="pandora_stop">Stop</button>
-                  <button class="btn btn-sm" id="btnVolDown">-5%</button>
-                  <button class="btn btn-sm" id="btnVolUp">+5%</button>
-                  <button class="btn btn-sm" data-quick="volume_mute_toggle" id="btnPcMute">Mute</button>
-                </div>
-              </div>
-
-              <div class="control-cluster">
-                <span class="cluster-label">Quick Room Actions</span>
-                <div class="cluster-btns">
-                  <button class="btn btn-sm" data-quick="ac_sleep_cool">Cool Room (AC)</button>
-                  <button class="btn btn-sm" data-quick="ac_off">AC Off</button>
-                  <button class="btn btn-sm" data-quick="preheat_start">Fireplace Heat</button>
-                  <button class="btn btn-sm" data-quick="sunrise_start">Test Sunrise</button>
-                  <button class="btn btn-sm" data-quick="wake_chime">Test Wake Melody</button>
-                  <button class="btn btn-sm btn-danger" data-quick="master_all_off">All Off Now</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="manual-lock-footer">
-              <span class="muted-note" id="tonightAllOffLabel">Manual Start Only: Nothing runs on its own until you click <strong>Begin Tonight's Sleep</strong>.</span>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn btn-sm" data-quick="pc_start_sleep">Start on PC</button>
-                <button class="btn btn-sm" data-quick="pc_stop_sleep">Stop on PC</button>
-                <button class="btn btn-sm" id="btnJumpSchedules">Advanced Timers</button>
-              </div>
             </div>
           </div>
 
@@ -844,6 +869,23 @@
               <button class="btn btn-sm" id="btnChooseCustomTrack">Load Custom Audio File</button>
               <span class="muted-note" id="customTrackStatus">All live tracks stream continuously in real time with zero loop cuts.</span>
             </div>
+
+            <details class="yt-preview-box" id="ytPreviewBox">
+              <summary class="drawer-summary">Preview Recommended Clinical Sleep Audio on YouTube Before Buying</summary>
+              <div class="drawer-body">
+                <p class="muted-note" style="margin:0 0 10px;">Listen to any track below first. Whenever you load a downloaded MP3, M4A, FLAC, or WAV into Custom Audio above, Solace applies an automatic 8-second seamless crossfade so repeats never stutter.</p>
+                <div class="yt-preview-list">
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=UfcAVejslrU" target="_blank" rel="noopener noreferrer">Marconi Union: Weightless (Official 8-Min Video)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=qYnA9wWFHLI" target="_blank" rel="noopener noreferrer">Marconi Union: Weightless (Official 10-Hour Version)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/playlist?list=PLcSkPXginhQeOmqyJlf64CZERKArxGf2Z" target="_blank" rel="noopener noreferrer">Max Richter: Sleep (Full 8-Hour Official Playlist)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=gYQfsGYI1Y4" target="_blank" rel="noopener noreferrer">Max Richter: Dream 1 (before the wind blows it all away)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=RpAFPAKQtj4" target="_blank" rel="noopener noreferrer">Max Richter: Path 5 (delta)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=ryfuZFcp5uE" target="_blank" rel="noopener noreferrer">Max Richter: Dream 3 (in the midst of my life)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=55hk75OgWDg" target="_blank" rel="noopener noreferrer">Bach: Goldberg Variations, BWV 988 Aria (Lang Lang)</a>
+                  <a class="yt-link-pill" href="https://www.youtube.com/watch?v=-Bxpm0EmOMU" target="_blank" rel="noopener noreferrer">Debussy: Clair de Lune (Menahem Pressler)</a>
+                </div>
+              </div>
+            </details>
 
             <div class="grid-2" style="margin-top:18px;">
               <div>
@@ -2323,6 +2365,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261213c"></script>
+  <script type="module" src="/js/app.js?v=20261213d"></script>
 </body>
 </html>
