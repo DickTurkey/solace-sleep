@@ -76,7 +76,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121305
+HUB_BUILD = 2026121306
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -294,11 +294,11 @@ class LifxLanController:
             sock.close()
 
         if found:
-            self.lights.update(found)
+            self.lights = dict(found)
             self._save_cached_lights()
         return [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
 
-    def _send_to_all(self, msg_type: int, payload: bytes, also_broadcast: bool = False):
+    def _send_to_all(self, msg_type: int, payload: bytes, also_broadcast: bool = True):
         if not self.lights:
             self.discover_sync(1.1)
         lan_ip = _get_local_lan_ip() or ""
@@ -348,7 +348,7 @@ class LifxLanController:
         finally:
             sock.close()
 
-    def set_power(self, on: bool, duration_ms: int = 1200, also_broadcast: bool = False):
+    def set_power(self, on: bool, duration_ms: int = 1200, also_broadcast: bool = True):
         level = 65535 if on else 0
         payload = struct.pack("<HI", level, max(0, int(duration_ms)))
         self._send_to_all(117, payload, also_broadcast=also_broadcast)  # SetPower (117)
@@ -360,7 +360,7 @@ class LifxLanController:
         bri_pct: float,
         kelvin: int = 2500,
         duration_ms: int = 1500,
-        also_broadcast: bool = False,
+        also_broadcast: bool = True,
     ):
         hue = int((hue_deg % 360.0) / 360.0 * 65535)
         sat = int(max(0.0, min(100.0, sat_pct)) / 100.0 * 65535)
@@ -646,6 +646,10 @@ class LifxLanController:
         )
 
         async def _runner():
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self.discover_sync, 1.2)
+            except Exception:
+                pass
             steps = max(12, int(total_sec / 15))
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
@@ -659,7 +663,7 @@ class LifxLanController:
             for i in range(1, steps + 1):
                 t = p0 + (1.0 - p0) * (i / steps)
                 hue, sat, bri, kel = self._sunset_hsbk(t, start_warmth_k, end_zero_blue_red, start_bri_pct)
-                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
+                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms, also_broadcast=True)
                 await asyncio.sleep(step_sec)
 
             # Hold quietly at lowest barely-visible 1.0% pure ~630nm zero-blue sleep red until asleep -> 0% off
@@ -684,6 +688,10 @@ class LifxLanController:
         )
 
         async def _runner():
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self.discover_sync, 1.2)
+            except Exception:
+                pass
             steps = max(16, int(total_sec / 10))
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
@@ -697,7 +705,7 @@ class LifxLanController:
             for i in range(1, steps + 1):
                 t = i / steps
                 hue, sat, bri, kel = self._sunrise_hsbk(t, float(start_pct), float(max_pct), int(end_warmth_k or 5000))
-                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
+                self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms, also_broadcast=True)
                 await asyncio.sleep(step_sec)
             self.set_cycle_target(
                 "hold",
@@ -3725,7 +3733,7 @@ class SolaceBedroomHub:
                     if epoch_means:
                         epoch_jump = e_mean - epoch_means[-1]
                     epoch_means.append(e_mean)
-                    if len(epoch_means) > 12:
+                    if len(epoch_means) > 14:
                         epoch_means.pop(0)
                     epoch_samples.clear()
                     last_epoch_ts = now_ts
@@ -3734,9 +3742,9 @@ class SolaceBedroomHub:
                     baseline_samples.append(hr)
                     if self.armband.rmssd is not None:
                         baseline_rmssd_samples.append(int(self.armband.rmssd))
-                    if len(baseline_samples) >= 5:
+                    if len(baseline_samples) >= 42:
                         s_base = sorted(baseline_samples)
-                        baseline_hr = float(s_base[min(len(s_base) - 1, int(len(s_base) * 0.75))])
+                        baseline_hr = float(s_base[len(s_base) // 2])
                         if baseline_rmssd_samples:
                             baseline_rmssd = float(sum(baseline_rmssd_samples) / len(baseline_rmssd_samples))
                     continue
@@ -3757,15 +3765,15 @@ class SolaceBedroomHub:
                 else:
                     unbroken_quiet_sec += 5.0
 
-                req_drop = max(3.5, baseline_hr * 0.055)
+                req_drop = max(5.5, baseline_hr * 0.085)
                 vagal_rise = (
                     self.armband.rmssd is not None
                     and baseline_rmssd is not None
-                    and self.armband.rmssd >= baseline_rmssd * 1.15
+                    and self.armband.rmssd >= baseline_rmssd * 1.28
                 )
-                has_drop = (mean_60s <= baseline_hr - req_drop) or (vagal_rise and mean_60s <= baseline_hr - 2.0)
-                near_floor = mean_60s <= 68.0 and (
-                    mean_60s <= baseline_hr - 2.0 or (vagal_rise and mean_60s <= baseline_hr - 1.2)
+                has_drop = (mean_60s <= baseline_hr - req_drop) or (vagal_rise and mean_60s <= baseline_hr - 3.5)
+                near_floor = mean_60s <= 64.0 and (
+                    mean_60s <= baseline_hr - 3.5 or (vagal_rise and mean_60s <= baseline_hr - 2.5)
                 )
 
                 if not body_shift and not orienting_spike and has_drop:
@@ -3789,10 +3797,10 @@ class SolaceBedroomHub:
                             mn = val
                         elif val - mn > mb:
                             mb = val - mn
-                    return mb <= limit and (sl[-1] - sl[0]) <= 1.5
+                    return mb <= limit and (sl[-1] - sl[0]) <= 1.0
 
-                path1_ok = calm_drop_sec >= 450.0 and unbroken_quiet_sec >= 300.0 and _epoch_bounce_ok(7, 2.6)
-                path2_ok = calm_floor_sec >= 690.0 and unbroken_quiet_sec >= 450.0 and _epoch_bounce_ok(9, 2.2)
+                path1_ok = calm_drop_sec >= 840.0 and unbroken_quiet_sec >= 600.0 and _epoch_bounce_ok(9, 2.0)
+                path2_ok = calm_floor_sec >= 1080.0 and unbroken_quiet_sec >= 780.0 and _epoch_bounce_ok(11, 1.8)
 
                 if path1_ok or path2_ok:
                     self._night_auto_dark_date = night_key
