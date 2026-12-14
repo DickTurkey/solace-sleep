@@ -76,7 +76,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121302
+HUB_BUILD = 2026121303
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -172,6 +172,12 @@ class LifxLanController:
         self._source_id = 0x534F4C43  # 'SOLC'
         self._seq = 1
         self._active_ramp_task: Optional[asyncio.Task] = None
+        self._target_mode: Optional[str] = None
+        self._target_cfg: Dict[str, Any] = {}
+        self._enforce_cycle: bool = False
+        self._enforce_until_ts: Optional[float] = None
+        self._online_macs: set = set()
+        self._last_rediscover_ts: float = 0.0
         self._load_cached_lights()
 
     def _load_cached_lights(self):
@@ -203,13 +209,20 @@ class LifxLanController:
         self._seq = (self._seq + 1) % 256
         return self._seq
 
-    def _build_packet(self, msg_type: int, payload: bytes = b"", target: bytes = b"\x00" * 8, tagged: bool = False) -> bytes:
+    def _build_packet(
+        self,
+        msg_type: int,
+        payload: bytes = b"",
+        target: bytes = b"\x00" * 8,
+        tagged: bool = False,
+        flags_byte: int = 0x01,
+    ) -> bytes:
         size = 36 + len(payload)
         # Frame: size (H), protocol/addressable/tagged/origin (H), source (I)
         flags = 1024 | (1 << 12) | ((1 << 13) if tagged else 0)
         frame = struct.pack("<HHI", size, flags, self._source_id)
         # Frame Address: target (8s), reserved (6s), flags (B), sequence (B)
-        addr = struct.pack("<8s6sBB", target[:8].ljust(8, b"\x00"), b"\x00" * 6, 0x01, self._next_seq())
+        addr = struct.pack("<8s6sBB", target[:8].ljust(8, b"\x00"), b"\x00" * 6, flags_byte, self._next_seq())
         # Protocol Header: reserved (Q), type (H), reserved (H)
         proto = struct.pack("<QHH", 0, msg_type, 0)
         return frame + addr + proto + payload
@@ -269,7 +282,7 @@ class LifxLanController:
             self._save_cached_lights()
         return [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
 
-    def _send_to_all(self, msg_type: int, payload: bytes):
+    def _send_to_all(self, msg_type: int, payload: bytes, also_broadcast: bool = False):
         if not self.lights:
             self.discover_sync(1.1)
         lan_ip = _get_local_lan_ip() or ""
@@ -282,10 +295,13 @@ class LifxLanController:
                 except Exception:
                     pass
             if self.lights:
-                for light in self.lights.values():
-                    pkt = self._build_packet(msg_type, payload, target=light["target"], tagged=False)
-                    sock.sendto(pkt, (light["ip"], LIFX_PORT))
-            else:
+                for _rep in range(2):
+                    for light in list(self.lights.values()):
+                        pkt = self._build_packet(msg_type, payload, target=light["target"], tagged=False)
+                        sock.sendto(pkt, (light["ip"], LIFX_PORT))
+                    if _rep == 0:
+                        time.sleep(0.02)
+            if also_broadcast or not self.lights:
                 pkt = self._build_packet(msg_type, payload, tagged=True)
                 if lan_ip and lan_ip.count(".") == 3:
                     sock.sendto(pkt, (".".join(lan_ip.split(".")[:3]) + ".255", LIFX_PORT))
@@ -293,19 +309,66 @@ class LifxLanController:
         finally:
             sock.close()
 
-    def set_power(self, on: bool, duration_ms: int = 1200):
+    def _send_to_light(self, light: Dict[str, Any], msg_type: int, payload: bytes, also_broadcast: bool = False):
+        lan_ip = _get_local_lan_ip() or ""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        try:
+            if lan_ip:
+                try:
+                    sock.bind((lan_ip, 0))
+                except Exception:
+                    pass
+            for _rep in range(2):
+                pkt = self._build_packet(msg_type, payload, target=light["target"], tagged=False)
+                sock.sendto(pkt, (light["ip"], LIFX_PORT))
+                if _rep == 0:
+                    time.sleep(0.02)
+            if also_broadcast:
+                bpkt = self._build_packet(msg_type, payload, tagged=True)
+                if lan_ip and lan_ip.count(".") == 3:
+                    sock.sendto(bpkt, (".".join(lan_ip.split(".")[:3]) + ".255", LIFX_PORT))
+                sock.sendto(bpkt, ("255.255.255.255", LIFX_PORT))
+        finally:
+            sock.close()
+
+    def set_power(self, on: bool, duration_ms: int = 1200, also_broadcast: bool = False):
         level = 65535 if on else 0
         payload = struct.pack("<HI", level, max(0, int(duration_ms)))
-        self._send_to_all(117, payload)  # SetPower (117)
+        self._send_to_all(117, payload, also_broadcast=also_broadcast)  # SetPower (117)
 
-    def set_hsbk(self, hue_deg: float, sat_pct: float, bri_pct: float, kelvin: int = 2500, duration_ms: int = 1500):
+    def set_hsbk(
+        self,
+        hue_deg: float,
+        sat_pct: float,
+        bri_pct: float,
+        kelvin: int = 2500,
+        duration_ms: int = 1500,
+        also_broadcast: bool = False,
+    ):
         hue = int((hue_deg % 360.0) / 360.0 * 65535)
         sat = int(max(0.0, min(100.0, sat_pct)) / 100.0 * 65535)
         bri = int(max(0.0, min(100.0, bri_pct)) / 100.0 * 65535)
         kel = max(1500, min(9000, int(kelvin)))
         # SetColor (102): reserved(B), hue(H), sat(H), bri(H), kelvin(H), duration(I)
         payload = struct.pack("<BHHHHI", 0, hue, sat, bri, kel, max(0, int(duration_ms)))
-        self._send_to_all(102, payload)
+        self._send_to_all(102, payload, also_broadcast=also_broadcast)
+
+    def set_cycle_target(
+        self,
+        mode: Optional[str],
+        cfg: Optional[Dict[str, Any]] = None,
+        enforce: bool = True,
+        duration_limit_sec: Optional[float] = None,
+    ):
+        self._target_mode = mode
+        self._target_cfg = dict(cfg or {})
+        self._enforce_cycle = bool(enforce and mode)
+        self._enforce_until_ts = (time.time() + float(duration_limit_sec)) if (enforce and duration_limit_sec) else None
+
+    def clear_cycle_enforcement(self):
+        self._enforce_cycle = False
+        self._enforce_until_ts = None
 
     def cancel_ramp(self):
         if self._active_ramp_task and not self._active_ramp_task.done():
@@ -343,6 +406,204 @@ class LifxLanController:
             kel = int(start_warmth_k - (start_warmth_k - 1500) * t)
         return hue, sat, bri, kel
 
+    def _sunrise_hsbk(self, t: float, start_pct: float = 1.0, max_pct: float = 85.0, end_warmth_k: int = 5000):
+        t = max(0.0, min(1.0, float(t)))
+        bri = start_pct + (max_pct - start_pct) * (t ** 2.3)
+        if t < 0.22:
+            u = t / 0.22
+            hue = (335.0 + 28.0 * u) % 360.0
+            sat = 92.0 + 6.0 * u
+            kel = 1500
+        elif t < 0.55:
+            u = (t - 0.22) / 0.33
+            hue = 4.0 + 24.0 * u
+            sat = 96.0 - 34.0 * u
+            kel = int(1600 + 1100 * u)
+        elif t < 0.82:
+            u = (t - 0.55) / 0.27
+            hue = 28.0 + 10.0 * u
+            sat = 62.0 - 44.0 * u
+            kel = int(2700 + 1300 * u)
+        else:
+            u = (t - 0.82) / 0.18
+            hue = 38.0
+            sat = max(0.0, 18.0 * (1.0 - u))
+            target_k = max(4200, min(6500, int(end_warmth_k or 5000)))
+            kel = int(4000 + (target_k - 4000) * u)
+        return hue, sat, bri, kel
+
+    def compute_current_target(self) -> Optional[Dict[str, Any]]:
+        mode = self._target_mode
+        cfg = self._target_cfg
+        if not mode:
+            return None
+        if mode == "off":
+            return {"power": False, "hue": 0.0, "sat": 100.0, "bri": 0.0, "kel": 1500}
+        if mode == "hold":
+            return {
+                "power": bool(cfg.get("power", True)),
+                "hue": float(cfg.get("hue", 0.0)),
+                "sat": float(cfg.get("sat", 100.0)),
+                "bri": float(cfg.get("bri", 1.0)),
+                "kel": int(cfg.get("kel", 1500)),
+            }
+        if mode == "sunset":
+            p0 = max(0.0, min(0.99, float(cfg.get("p0", 0.0))))
+            total_sec = max(1.0, float(cfg.get("total_sec", 9000.0)))
+            start_ts = float(cfg.get("start_ts", time.time()))
+            frac = min(1.0, max(0.0, (time.time() - start_ts) / total_sec))
+            if frac >= 1.0:
+                return {"power": True, "hue": 0.0, "sat": 100.0, "bri": 1.0, "kel": 1500}
+            t = p0 + (1.0 - p0) * frac
+            hue, sat, bri, kel = self._sunset_hsbk(
+                t,
+                int(cfg.get("start_warmth_k", 2600)),
+                bool(cfg.get("end_zero_blue_red", True)),
+                float(cfg.get("start_bri", 45.0)),
+            )
+            return {"power": True, "hue": hue, "sat": sat, "bri": bri, "kel": kel}
+        if mode == "sunrise":
+            total_sec = max(1.0, float(cfg.get("total_sec", 1200.0)))
+            start_ts = float(cfg.get("start_ts", time.time()))
+            t = min(1.0, max(0.0, (time.time() - start_ts) / total_sec))
+            hue, sat, bri, kel = self._sunrise_hsbk(
+                t,
+                float(cfg.get("start_pct", 1.0)),
+                float(cfg.get("max_pct", 85.0)),
+                int(cfg.get("end_warmth_k", 5000)),
+            )
+            return {"power": True, "hue": hue, "sat": sat, "bri": bri, "kel": kel}
+        return None
+
+    def query_light_states_sync(self, timeout: float = 0.55) -> Dict[str, Dict[str, Any]]:
+        states: Dict[str, Dict[str, Any]] = {}
+        lan_ip = _get_local_lan_ip() or ""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(0.22)
+        changed_cache = False
+        try:
+            if lan_ip:
+                try:
+                    sock.bind((lan_ip, 0))
+                except Exception:
+                    sock.bind(("", 0))
+            else:
+                sock.bind(("", 0))
+            bcast_pkt = self._build_packet(101, b"", target=b"\x00" * 8, tagged=True, flags_byte=0x02)
+            bcast_targets = ["255.255.255.255"]
+            if lan_ip and lan_ip.count(".") == 3:
+                sub_bcast = ".".join(lan_ip.split(".")[:3]) + ".255"
+                if sub_bcast not in bcast_targets:
+                    bcast_targets.insert(0, sub_bcast)
+            for bt in bcast_targets:
+                try:
+                    sock.sendto(bcast_pkt, (bt, LIFX_PORT))
+                except Exception:
+                    pass
+            for light in list(self.lights.values()):
+                try:
+                    upkt = self._build_packet(101, b"", target=light["target"], tagged=False, flags_byte=0x02)
+                    sock.sendto(upkt, (light["ip"], LIFX_PORT))
+                except Exception:
+                    pass
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                try:
+                    data, addr = sock.recvfrom(1024)
+                    if len(data) >= 52:
+                        mt = struct.unpack_from("<H", data, 32)[0]
+                        if mt == 107:
+                            target = data[8:16]
+                            mac_hex = target[:6].hex(":")
+                            hue_u16, sat_u16, bri_u16, kel_u16, _dim, pwr_u16 = struct.unpack_from("<HHHHHH", data, 36)
+                            if mac_hex not in self.lights:
+                                self.lights[mac_hex] = {
+                                    "ip": addr[0],
+                                    "mac": mac_hex,
+                                    "target": target,
+                                    "label": f"LIFX ({addr[0]})",
+                                }
+                                changed_cache = True
+                            elif self.lights[mac_hex].get("ip") != addr[0]:
+                                self.lights[mac_hex]["ip"] = addr[0]
+                                changed_cache = True
+                            states[mac_hex] = {
+                                "ip": addr[0],
+                                "mac": mac_hex,
+                                "target": target,
+                                "hue_deg": (hue_u16 * 360.0) / 65535.0,
+                                "sat_pct": (sat_u16 * 100.0) / 65535.0,
+                                "bri_pct": (bri_u16 * 100.0) / 65535.0,
+                                "kel": int(kel_u16),
+                                "power": pwr_u16 > 0,
+                            }
+                except socket.timeout:
+                    continue
+        finally:
+            sock.close()
+        if changed_cache:
+            self._save_cached_lights()
+        return states
+
+    def enforce_cycle_sync(self) -> bool:
+        if not self._enforce_cycle:
+            return False
+        if self._enforce_until_ts is not None and time.time() > self._enforce_until_ts:
+            self._enforce_cycle = False
+            self._enforce_until_ts = None
+            return False
+        target = self.compute_current_target()
+        if not target:
+            return False
+        states = self.query_light_states_sync(timeout=0.55)
+        if not states:
+            self._online_macs.clear()
+            if time.time() - self._last_rediscover_ts >= 9.0:
+                self._last_rediscover_ts = time.time()
+                self.discover_sync(0.9)
+            return False
+        fixed_any = False
+        for mac, actual in states.items():
+            reconnected = mac not in self._online_macs
+            if not target["power"]:
+                needs_fix = actual["power"]
+            else:
+                hue_diff = min(
+                    abs(actual["hue_deg"] - target["hue"]),
+                    360.0 - abs(actual["hue_deg"] - target["hue"]),
+                )
+                needs_fix = (
+                    (not actual["power"])
+                    or reconnected
+                    or abs(actual["bri_pct"] - target["bri"]) > 5.0
+                    or abs(actual["sat_pct"] - target["sat"]) > 16.0
+                    or (target["sat"] > 45.0 and hue_diff > 18.0)
+                )
+            if needs_fix:
+                light = self.lights.get(mac)
+                if light:
+                    if not target["power"]:
+                        pwr_pl = struct.pack("<HI", 0, 400)
+                        self._send_to_light(light, 117, pwr_pl, also_broadcast=reconnected)
+                    else:
+                        hue_u16 = int((target["hue"] % 360.0) / 360.0 * 65535)
+                        sat_u16 = int(max(0.0, min(100.0, target["sat"])) / 100.0 * 65535)
+                        bri_u16 = int(max(0.0, min(100.0, target["bri"])) / 100.0 * 65535)
+                        kel_u16 = max(1500, min(9000, int(target["kel"])))
+                        col_pl = struct.pack("<BHHHHI", 0, hue_u16, sat_u16, bri_u16, kel_u16, 450)
+                        pwr_pl = struct.pack("<HI", 65535, 450)
+                        self._send_to_light(light, 102, col_pl, also_broadcast=reconnected)
+                        self._send_to_light(light, 117, pwr_pl, also_broadcast=reconnected)
+                fixed_any = True
+                print(
+                    f"[LightWatchdog] Re-synced LIFX {mac} ({actual['ip']}) -> "
+                    f"power={target['power']} bri={target['bri']:.1f}% {target['kel']}K"
+                )
+        self._online_macs = set(states.keys())
+        return fixed_any
+
     def start_sunset(
         self,
         duration_min: float = 150,
@@ -352,19 +613,31 @@ class LifxLanController:
         initial_progress: float = 0.0,
     ):
         self.cancel_ramp()
+        p0 = max(0.0, min(0.99, float(initial_progress)))
+        rem_min = max(0.5, float(duration_min) * (1.0 - p0))
+        total_sec = max(15.0, rem_min * 60.0)
+        self.set_cycle_target(
+            "sunset",
+            {
+                "p0": p0,
+                "total_sec": total_sec,
+                "start_ts": time.time(),
+                "start_warmth_k": int(start_warmth_k),
+                "end_zero_blue_red": bool(end_zero_blue_red),
+                "start_bri": float(start_bri_pct),
+            },
+            enforce=True,
+        )
 
         async def _runner():
-            p0 = max(0.0, min(0.99, float(initial_progress)))
-            rem_min = max(0.5, float(duration_min) * (1.0 - p0))
-            total_sec = max(15.0, rem_min * 60.0)
             steps = max(12, int(total_sec / 15))
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
             # Start at mid-dim 45% natural sunset (or exact mid-ramp level if joining between 8:00 PM and 10:30 PM)
             h0, s0, b0, k0 = self._sunset_hsbk(p0, start_warmth_k, end_zero_blue_red, start_bri_pct)
-            self.set_hsbk(h0, s0, b0, k0, duration_ms=1800)
-            self.set_power(True, duration_ms=1800)
+            self.set_hsbk(h0, s0, b0, k0, duration_ms=1800, also_broadcast=True)
+            self.set_power(True, duration_ms=1800, also_broadcast=True)
             await asyncio.sleep(1.9)
 
             for i in range(1, steps + 1):
@@ -374,57 +647,48 @@ class LifxLanController:
                 await asyncio.sleep(step_sec)
 
             # Hold quietly at lowest barely-visible 1.0% pure ~630nm zero-blue sleep red until asleep -> 0% off
-            self.set_hsbk(0, 100, 1.0, 1500, duration_ms=1500)
+            self.set_hsbk(0, 100, 1.0, 1500, duration_ms=1500, also_broadcast=True)
+            self.set_cycle_target("hold", {"power": True, "hue": 0.0, "sat": 100.0, "bri": 1.0, "kel": 1500}, enforce=True)
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
     def start_sunrise(self, duration_min: float = 20, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5000):
         self.cancel_ramp()
+        total_sec = max(15.0, float(duration_min) * 60.0)
+        self.set_cycle_target(
+            "sunrise",
+            {
+                "total_sec": total_sec,
+                "start_ts": time.time(),
+                "start_pct": float(start_pct),
+                "max_pct": float(max_pct),
+                "end_warmth_k": int(end_warmth_k or 5000),
+            },
+            enforce=True,
+        )
 
         async def _runner():
-            total_sec = max(15.0, float(duration_min) * 60.0)
             steps = max(16, int(total_sec / 10))
             step_sec = total_sec / steps
             step_ms = int(step_sec * 1000)
 
             # Phase 0: Start at barely-perceptible deep pre-dawn twilight violet-crimson BEFORE turning power on
-            self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500, duration_ms=400)
+            self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500, duration_ms=400, also_broadcast=True)
             await asyncio.sleep(0.45)
-            self.set_power(True, duration_ms=2500)
+            self.set_power(True, duration_ms=2500, also_broadcast=True)
 
+            hue, sat, bri, kel = 38.0, 0.0, float(max_pct), int(end_warmth_k or 5000)
             for i in range(1, steps + 1):
                 t = i / steps
-                # Perceptual natural dawn brightness curve (gentle through closed eyelids early, peaking cleanly at wake time)
-                bri = start_pct + (max_pct - start_pct) * (t ** 2.3)
-
-                if t < 0.22:
-                    # Phase 1: Pre-dawn twilight purple-violet -> deep magenta-crimson horizon (Walmsley 2015 twilight color signal)
-                    u = t / 0.22
-                    hue = (335.0 + 28.0 * u) % 360.0  # 335 deg twilight violet -> 3 deg crimson horizon
-                    sat = 92.0 + 6.0 * u
-                    kel = 1500
-                elif t < 0.55:
-                    # Phase 2: Rich sunrise coral-orange -> warm golden dawn
-                    u = (t - 0.22) / 0.33
-                    hue = 4.0 + 24.0 * u  # 4 deg coral -> 28 deg warm sunrise orange
-                    sat = 96.0 - 34.0 * u
-                    kel = int(1600 + 1100 * u)
-                elif t < 0.82:
-                    # Phase 3: Warm golden morning sun (melatonin suppression begins smoothly)
-                    u = (t - 0.55) / 0.27
-                    hue = 28.0 + 10.0 * u
-                    sat = 62.0 - 44.0 * u
-                    kel = int(2700 + 1300 * u)
-                else:
-                    # Phase 4: Crisp 5000K Natural Morning Sunlight (rich 480nm melanopic wake peak without harsh 6500K hospital glare)
-                    u = (t - 0.82) / 0.18
-                    hue = 38.0
-                    sat = max(0.0, 18.0 * (1.0 - u))
-                    target_k = max(4200, min(6500, int(end_warmth_k or 5000)))
-                    kel = int(4000 + (target_k - 4000) * u)
-
+                hue, sat, bri, kel = self._sunrise_hsbk(t, float(start_pct), float(max_pct), int(end_warmth_k or 5000))
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms)
                 await asyncio.sleep(step_sec)
+            self.set_cycle_target(
+                "hold",
+                {"power": True, "hue": hue, "sat": sat, "bri": bri, "kel": kel},
+                enforce=True,
+                duration_limit_sec=1800.0,
+            )
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
@@ -466,6 +730,7 @@ class CornerBleLampController:
         self._active_ramp_task: Optional[asyncio.Task] = None
         self._pending_hsbk: Optional[tuple] = None
         self._hsbk_drain_task: Optional[asyncio.Task] = None
+        self._last_target: Optional[Dict[str, Any]] = None
         self._load_cache()
 
     def _load_cache(self):
@@ -790,6 +1055,7 @@ class CornerBleLampController:
             return False
 
     async def set_power(self, on: bool) -> bool:
+        self._last_target = {"power": bool(on)}
         if not self.address:
             return False
         prof = self.profile or "universal_dual"
@@ -837,19 +1103,22 @@ class CornerBleLampController:
             pkts.append(bytes(body))
         elif prof == "bledom":
             bri100 = max(1, min(100, int(round(bri_pct))))
+            ur, ug, ub = self.hsbk_to_rgb(hue_deg, sat_pct, 100.0, kelvin)
             pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]))
             pkts.append(bytes([0x7E, 0x00, 0x01, bri100, 0x00, 0x00, 0x00, 0x00, 0xEF]))
-            pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF]))
+            pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, ur, ug, ub, 0x00, 0xEF]))
         elif prof == "triones":
             pkts.append(bytes([0xCC, 0x23, 0x33]))
             pkts.append(bytes([0x56, r, g, b, 0x00, 0xF0, 0xAA]))
         else:
             bri100 = max(1, min(100, int(round(bri_pct))))
+            ur, ug, ub = self.hsbk_to_rgb(hue_deg, sat_pct, 100.0, kelvin)
             pkts.append(bytes([0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]))
             pkts.append(bytes([0x7E, 0x00, 0x01, bri100, 0x00, 0x00, 0x00, 0x00, 0xEF]))
-            pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, r, g, b, 0x00, 0xEF]))
+            pkts.append(bytes([0x7E, 0x00, 0x05, 0x03, ur, ug, ub, 0x00, 0xEF]))
             pkts.append(bytes([0xCC, 0x23, 0x33]))
             pkts.append(bytes([0x56, r, g, b, 0x00, 0xF0, 0xAA]))
+        self._last_target = {"power": True, "hue": hue_deg, "sat": sat_pct, "bri": bri_pct, "kel": kelvin}
         return await self._write_packets(pkts)
 
     def schedule_hsbk(self, hue_deg: float, sat_pct: float, bri_pct: float, kelvin: int = 3500):
@@ -2544,8 +2813,9 @@ class SolaceBedroomHub:
         if command_type == "light_zero_blue":
             # Ultra-dim 4% pure ~630nm zero-blue deep red (Pan 2023 PMC10484593: dim red spares melatonin & avoids alertness)
             self.lifx.cancel_ramp()
-            self.lifx.set_hsbk(0, 100, 4, 1500, duration_ms=1200)
-            self.lifx.set_power(True, duration_ms=1200)
+            self.lifx.set_cycle_target("hold", {"power": True, "hue": 0.0, "sat": 100.0, "bri": 4.0, "kel": 1500}, enforce=True)
+            self.lifx.set_hsbk(0, 100, 4, 1500, duration_ms=900, also_broadcast=True)
+            self.lifx.set_power(True, duration_ms=900, also_broadcast=True)
             if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
                 self.corner_lamp.cancel_ramp()
                 asyncio.create_task(self.corner_lamp.set_hsbk(0, 100, 4, 1500))
@@ -2554,8 +2824,9 @@ class SolaceBedroomHub:
         if command_type == "light_barely_visible_red":
             # Barely-visible 1% pure ~630nm zero-blue red (exact 10:30 PM pre-sleep hold until armband detects sleep -> 0% off!)
             self.lifx.cancel_ramp()
-            self.lifx.set_hsbk(0, 100, 1, 1500, duration_ms=1500)
-            self.lifx.set_power(True, duration_ms=1500)
+            self.lifx.set_cycle_target("hold", {"power": True, "hue": 0.0, "sat": 100.0, "bri": 1.0, "kel": 1500}, enforce=True)
+            self.lifx.set_hsbk(0, 100, 1, 1500, duration_ms=900, also_broadcast=True)
+            self.lifx.set_power(True, duration_ms=900, also_broadcast=True)
             if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
                 self.corner_lamp.cancel_ramp()
                 asyncio.create_task(self.corner_lamp.set_hsbk(0, 100, 1, 1500))
@@ -2568,7 +2839,8 @@ class SolaceBedroomHub:
             corner_ok = True
             if target in ("both", "lifx"):
                 self.lifx.cancel_ramp()
-                self.lifx.set_power(False, duration_ms=1200)
+                self.lifx.set_cycle_target("off", {"power": False}, enforce=bool(self.sleep_session_active))
+                self.lifx.set_power(False, duration_ms=900, also_broadcast=True)
             if target == "corner" or (target == "both" and self.corner_lamp.sync_with_lifx):
                 self.corner_lamp.cancel_ramp()
                 if self.corner_lamp.address:
@@ -2595,6 +2867,12 @@ class SolaceBedroomHub:
                 self.corner_lamp.cancel_ramp()
             if bri <= 0.5 or payload.get("power") is False:
                 if use_lifx:
+                    self.lifx.set_cycle_target(
+                        "off",
+                        {"power": False},
+                        enforce=True,
+                        duration_limit_sec=(None if self.sleep_session_active else 900.0),
+                    )
                     self.lifx.set_power(False, duration_ms=dur_ms)
                 corner_ok = True
                 if use_corner and self.corner_lamp.address:
@@ -2621,6 +2899,12 @@ class SolaceBedroomHub:
                 sat = max(0.0, 15.0 * (1.0 - u))
                 kel = int(3200 + 3300 * u)
             if use_lifx:
+                self.lifx.set_cycle_target(
+                    "hold",
+                    {"power": True, "hue": hue, "sat": sat, "bri": bri, "kel": kel},
+                    enforce=True,
+                    duration_limit_sec=(None if self.sleep_session_active else 900.0),
+                )
                 self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
                 self.lifx.set_power(True, duration_ms=dur_ms)
             corner_ok = True
@@ -2645,6 +2929,12 @@ class SolaceBedroomHub:
                 self.corner_lamp.cancel_ramp()
             if payload.get("power") is False or bri <= 0.4:
                 if use_lifx:
+                    self.lifx.set_cycle_target(
+                        "off",
+                        {"power": False},
+                        enforce=True,
+                        duration_limit_sec=(None if self.sleep_session_active else 900.0),
+                    )
                     self.lifx.set_power(False, duration_ms=dur_ms)
                 corner_ok = True
                 if use_corner and self.corner_lamp.address:
@@ -2659,6 +2949,12 @@ class SolaceBedroomHub:
             sat = max(0.0, min(100.0, float(payload.get("saturation", 0.0))))
             kel = max(1500, min(9000, int(payload.get("kelvin", 3500))))
             if use_lifx:
+                self.lifx.set_cycle_target(
+                    "hold",
+                    {"power": True, "hue": hue, "sat": sat, "bri": bri, "kel": kel},
+                    enforce=True,
+                    duration_limit_sec=(None if self.sleep_session_active else 900.0),
+                )
                 self.lifx.set_hsbk(hue, sat, bri, kel, duration_ms=dur_ms)
                 self.lifx.set_power(True, duration_ms=dur_ms)
             corner_ok = True
@@ -3013,6 +3309,7 @@ class SolaceBedroomHub:
         if command_type == "windows_quiet_off":
             self.windows_quiet_active = False
             self.sleep_session_active = False
+            self.lifx.clear_cycle_enforcement()
             self._save_runtime_state()
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
 
@@ -3109,6 +3406,7 @@ class SolaceBedroomHub:
                 done.append("catPad")
             if t["light"]:
                 self.lifx.cancel_ramp()
+                self.lifx.clear_cycle_enforcement()
                 self.lifx.set_power(False, duration_ms=1200)
                 self.corner_lamp.cancel_ramp()
                 if self.corner_lamp.address:
@@ -3316,6 +3614,34 @@ class SolaceBedroomHub:
             except Exception:
                 pass
 
+    async def light_cycle_watchdog_loop(self):
+        """Continuously verifies bedroom lights every 3s and snaps reconnected/wall-switched bulbs back to their exact sleep cycle."""
+        loop = asyncio.get_running_loop()
+        tick = 0
+        while True:
+            await asyncio.sleep(3.0)
+            tick += 1
+            try:
+                if self.lifx._enforce_cycle:
+                    await loop.run_in_executor(None, self.lifx.enforce_cycle_sync)
+                if tick % 2 == 0 and self.corner_lamp.address and self.lifx._enforce_cycle and self.corner_lamp.sync_with_lifx:
+                    if not self.corner_lamp.connected:
+                        reconnected = await self.corner_lamp.ensure_connected()
+                        if reconnected:
+                            target = self.lifx.compute_current_target()
+                            if target:
+                                if not target["power"]:
+                                    await self.corner_lamp.set_power(False)
+                                else:
+                                    await self.corner_lamp.set_hsbk(
+                                        target["hue"],
+                                        target["sat"],
+                                        target["bri"],
+                                        target["kel"],
+                                    )
+            except Exception as exc:
+                print(f"[LightWatchdog] Note: {exc}")
+
     async def overnight_sleep_guardian_loop(self):
         """Hardware-level Consolidated Stage N2 sleep detector via Coospo armband: turns LIFX 0% off & Roku TV off ONLY once genuinely asleep."""
         baseline_samples: List[int] = []
@@ -3477,6 +3803,7 @@ class SolaceBedroomHub:
         asyncio.create_task(self.scheduler.run_forever())
         asyncio.create_task(self.windows_quiet_watchdog_loop())
         asyncio.create_task(self.hardware_watchdog_loop())
+        asyncio.create_task(self.light_cycle_watchdog_loop())
         asyncio.create_task(self.overnight_sleep_guardian_loop())
 
         runner = web.AppRunner(self.build_http_app())
