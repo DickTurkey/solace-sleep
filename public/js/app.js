@@ -9,15 +9,15 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213e';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213e';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213e';
-import { BleArmbandManager } from './ble-armband.js?v=20261213e';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213e';
-import { OvernightSimulator } from './simulator.js?v=20261213e';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213e';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213f';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213f';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213f';
+import { BleArmbandManager } from './ble-armband.js?v=20261213f';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213f';
+import { OvernightSimulator } from './simulator.js?v=20261213f';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213f';
 
-const LATEST_HUB_BUILD = 2026121304;
+const LATEST_HUB_BUILD = 2026121305;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
 
 const DEVICE_SCHEDULE_META = [
@@ -992,8 +992,8 @@ class SolaceApp {
         const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
         if (hubBuildNum >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
           this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
-          this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
         }
+        this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
       }
       return;
     }
@@ -4117,9 +4117,7 @@ class SolaceApp {
     this._updateGreetingAndClock();
     $('oledOverlay').classList.add('active');
     this._releaseWakeLock();
-    if (Number(this.lastHubStatus?.hubBuild || 0) >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
-      this.api.sendHubCommand('turn_screen_off', { delaySec: 2 }, this.settings.localHubUrl).catch(() => {});
-    }
+    this.api.sendHubCommand('turn_screen_off', { delaySec: 1, minimizeSolace: false }, this.settings.localHubUrl).catch(() => {});
   }
 
   async _requestWakeLock() {
