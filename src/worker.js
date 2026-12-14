@@ -1564,7 +1564,7 @@ export default {
 
         return json({
           ok: true,
-          latestHubBuild: 2026121303,
+          latestHubBuild: 2026121304,
           settings: mergedForHub,
           settingsUpdatedAt: settingsRow?.updated_at || null,
           commands: claimed.map((c) => ({
