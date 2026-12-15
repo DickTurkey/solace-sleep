@@ -351,6 +351,32 @@ export class OvernightSleepEngine {
     }
   }
 
+  _effectiveHeatOffAfterWakeMin(nowDate = new Date()) {
+    const baseAfter = Math.max(10, Number(this.settings?.heatAutoOffAfterWakeMin ?? 60));
+    if (this.settings?.masterAllOffEnabled !== false) {
+      const wakeMin = this.getEffectiveWakeMinutes(this.settings, nowDate);
+      const mMatch = String(this.settings?.masterAllOffTime || '07:20').match(/^(\d{1,2}):(\d{2})$/);
+      if (mMatch) {
+        let masterMin = parseInt(mMatch[1], 10) * 60 + parseInt(mMatch[2], 10);
+        const dayKey = this.getActiveWakeDayKey(this.settings, nowDate);
+        const isWknd = dayKey === 'sat' || dayKey === 'sun';
+        if (isWknd && this.settings?.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
+          const baseW = String(this.settings?.wakeWindowStart || '06:20').match(/^(\d{1,2}):(\d{2})$/);
+          const wkndW = String(this.settings?.weekendWakeStart || '10:30').match(/^(\d{1,2}):(\d{2})$/);
+          if (baseW && wkndW) {
+            const shift = (parseInt(wkndW[1], 10) * 60 + parseInt(wkndW[2], 10)) - (parseInt(baseW[1], 10) * 60 + parseInt(baseW[2], 10));
+            if (shift > 0) masterMin = (masterMin + shift) % 1440;
+          }
+        }
+        const delta = masterMin - wakeMin;
+        if (delta >= 15 && delta <= 180) {
+          return Math.max(baseAfter, delta);
+        }
+      }
+    }
+    return baseAfter;
+  }
+
   _wakeSoundLeadMin() {
     return Math.max(0.5, Math.min(20, Number(this.settings?.wakeSoundLeadMin ?? 2)));
   }
@@ -412,9 +438,9 @@ export class OvernightSleepEngine {
         return;
       }
 
-      const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 20));
-      const heatLeadMin = Math.max(3, Number(this.settings.heatLeadTimeMin || 10));
-      const heatOffAfterMin = Math.max(3, Number(this.settings.heatAutoOffAfterWakeMin || 10));
+      const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 15));
+      const heatLeadMin = Math.max(3, Number(this.settings.heatLeadTimeMin || 20));
+      const heatOffAfterMin = this._effectiveHeatOffAfterWakeMin(now);
       const dsLeadMin = Math.max(3, Number(this.settings.downstairsHeatLeadTimeMin ?? 10));
       const dsOffAfterMin = Math.max(5, Number(this.settings.downstairsHeatAutoOffAfterWakeMin ?? 20));
       const bedPadOffBeforeMin = Math.max(5, Number(this.settings.bedPadAutoOffBeforeWakeMin ?? 20));
@@ -477,7 +503,7 @@ export class OvernightSleepEngine {
         this._roomAction('preheat_start', {
           source: this.settings.heatSource,
           leadTimeMin: heatLeadMin,
-          autoOffMin: heatLeadMin + heatOffAfterMin + 5,
+          autoOffMin: Math.min(90, heatLeadMin + heatOffAfterMin + 5),
         });
         if (this.phase !== PHASES.SUNRISE_WAKE) {
           const srcName =
@@ -1459,10 +1485,11 @@ export class OvernightSleepEngine {
         if (this.settings.acEnabled && this.settings.heatSource !== 'both_boost' && this.settings.heatSource !== 'ac_heat_only') {
           this._roomAction('ac_off', { reason: 'Switching to pre-wake heat' });
         }
+        const simHeatOffAfter = this._effectiveHeatOffAfterWakeMin();
         this._roomAction('preheat_start', {
           source: this.settings.heatSource,
           leadTimeMin: this.settings.heatLeadTimeMin,
-          autoOffMin: (this.settings.heatLeadTimeMin || 10) + (this.settings.heatAutoOffAfterWakeMin || 10) + 5,
+          autoOffMin: Math.min(90, (this.settings.heatLeadTimeMin || 20) + simHeatOffAfter + 5),
         });
         if (this.phase !== PHASES.SUNRISE_WAKE) {
           const srcName =
@@ -1564,7 +1591,7 @@ export class OvernightSleepEngine {
           this._roomAction('stop_sleep_audio', { reason: 'Post-wake safety shutoff' });
           this._roomAction('revert_sleep_volume', { reason: 'Post-wake safety shutoff' });
         }
-        if (!this.didHeatAutoOff && this.settings.heatEnabled && sinceSunriseMin >= sunriseDur + this.settings.heatAutoOffAfterWakeMin) {
+        if (!this.didHeatAutoOff && this.settings.heatEnabled && sinceSunriseMin >= sunriseDur + this._effectiveHeatOffAfterWakeMin()) {
           this.didHeatAutoOff = true;
           this._roomAction('preheat_off', { source: this.settings.heatSource });
           this._logEvent('Post-wake auto shutoff: turned off morning room heating.');
