@@ -119,47 +119,15 @@ def _hold_windows_background_awake_allow_screen_off():
 
 
 def _turn_windows_display_off_sync(minimize_solace: bool = False) -> Dict[str, Any]:
-    """Turns the physical PC / Surface Pro LCD panel 100% pitch-black off while background audio & Hub keep running."""
-    if not sys.platform.startswith("win"):
-        return {"ok": True, "platform": sys.platform}
-    try:
-        if minimize_solace:
-            ps_min = (
-                '$cs = \'using System; using System.Runtime.InteropServices; '
-                'public class WinMin { [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); }\'; '
-                'Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction SilentlyContinue; '
-                'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*Solace*" } | '
-                'ForEach-Object { [WinMin]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null }'
-            )
-            subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_min],
-                capture_output=True, text=True, timeout=4,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            time.sleep(0.35)
-        import ctypes
-        time.sleep(0.5)
-        _hold_windows_background_awake_allow_screen_off()
-        user32 = ctypes.windll.user32
-        # HWND_BROADCAST = 0xFFFF, WM_SYSCOMMAND = 0x0112, SC_MONITORPOWER = 0xF170, 2 = Display Power Off
+    """Safe no-op: keeps the PC & Surface Pro smoothly awake while the browser shows its pure #000000 dark sleep screen (never triggers Modern Standby S0ix)."""
+    if sys.platform.startswith("win"):
         try:
-            res_ptr = ctypes.c_ulong(0)
-            user32.SendMessageTimeoutW(0xFFFF, 0x0112, 0xF170, 2, 0x0002, 1500, ctypes.byref(res_ptr))
+            import ctypes
+            # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001) | ES_DISPLAY_REQUIRED (0x00000002)
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
         except Exception:
             pass
-        try:
-            user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
-        except Exception:
-            pass
-        try:
-            fg = user32.GetForegroundWindow()
-            if fg:
-                user32.SendMessageW(fg, 0x0112, 0xF170, 2)
-        except Exception:
-            pass
-        return {"ok": True, "screenOff": True, "minimizedSolace": minimize_solace}
-    except Exception as exc:
-        return {"ok": False, "message": str(exc)}
+    return {"ok": True, "screenOff": False, "oledOverlayOnly": True, "minimizedSolace": False}
 
 
 def _get_local_lan_ip() -> Optional[str]:
@@ -2327,7 +2295,7 @@ class HubClockScheduler:
                     print(f"[Scheduler] {self.last_action}")
                     await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
 
-            heat_off_after = max(5, int(s.get("heatAutoOffAfterWakeMin", 10)))
+            heat_off_after = max(5, int(s.get("heatAutoOffAfterWakeMin", 60)))
             heat_end = self._shift_hhmm(wake_time, heat_off_after)
             if s.get("heatEnabled", True) and heat_end == hhmm:
                 fk_off = f"{today}:auto_preheat_off:{heat_end}"
@@ -3105,7 +3073,7 @@ class SolaceBedroomHub:
             if self._cold_rescue_task and not self._cold_rescue_task.done():
                 self._cold_rescue_task.cancel()
             source = payload.get("source", "fireplace_only")
-            auto_off_min = max(5, min(90, int(payload.get("autoOffMin", 25))))
+            auto_off_min = max(5, min(180, int(payload.get("autoOffMin", 85))))
             results = []
             if source in ("fireplace_only", "both_boost"):
                 if not self.fireplace_heat_active or payload.get("force"):
