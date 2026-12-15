@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213h';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213h';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213h';
-import { BleArmbandManager } from './ble-armband.js?v=20261213h';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213h';
-import { OvernightSimulator } from './simulator.js?v=20261213h';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213h';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215a';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215a';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215a';
+import { BleArmbandManager } from './ble-armband.js?v=20261215a';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215a';
+import { OvernightSimulator } from './simulator.js?v=20261215a';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215a';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -791,6 +791,7 @@ class SolaceApp {
         this.dbMonitor.setCalibrationOffset(this.settings.micCalibrationOffsetDb ?? 0);
         this.dbMonitor.start(false);
       }
+      this._requestWakeLock();
       this._sleepSavedPcVolumePct =
         typeof this.lastHubStatus?.pcVolumePct === 'number'
           ? this.lastHubStatus.pcVolumePct
@@ -875,10 +876,10 @@ class SolaceApp {
       this._renderPcVolumeUI(this._sleepSavedPcVolumePct, false);
       this.api.sendHubCommand('volume_set', { volumePct: this._sleepSavedPcVolumePct }, this.settings.localHubUrl).catch(() => {});
     }
-    // Guarantee Fireplace Heat NEVER stays on all day if End Sleep Session is clicked after morning pre-heat turned it on!
+    // Keep Fireplace Heat on until 7:20 AM (or scheduled Master All-Off / post-wake duration) even if End Sleep Session is tapped on wake-up!
     if (this._fireplaceHeatCurrentlyOn) {
       clearTimeout(this._preheatSafetyOffTimer);
-      const postWakeKeepMin = Math.max(1, Math.min(10, Number(this.settings.heatAutoOffAfterWakeMin || 10)));
+      const postWakeKeepMin = this._minutesUntilMorningHeatOff();
       this._preheatSafetyOffTimer = setTimeout(() => {
         this._preheatSafetyOffTimer = null;
         if (this._fireplaceHeatCurrentlyOn) {
@@ -948,7 +949,9 @@ class SolaceApp {
         ? reading.wave
         : Math.sin(Date.now() / 1200) * 0.4;
     const waveColor = meta.color === '#9d8df1' ? '#d96b43' : meta.color;
-    this.waveChart.push(waveVal, waveColor);
+    if (!$('oledOverlay')?.classList.contains('active')) {
+      this.waveChart.push(waveVal, waveColor);
+    }
 
     // Live biometric sync for non-breathing Synced Sleep Pacer & All-Night Biometric Slow Hum
     if (this.settings.onsetAdaptivePace !== false && reading.present !== false) {
@@ -1005,12 +1008,12 @@ class SolaceApp {
     }
     if (action === 'bedtime_quiet_lock') {
       if (!this.sleepEngine.simulatedMode) {
-        this._releaseWakeLock();
+        // Keep PC awake all night (never trigger Windows display-off Modern Standby!) while showing pure black sleep screen
+        this._requestWakeLock();
         const hubBuildNum = Number(this.lastHubStatus?.hubBuild || 0);
         if (hubBuildNum >= MIN_SAFE_WIN_QUIET_HUB_BUILD) {
           this.api.sendHubCommand('windows_quiet_on', {}, this.settings.localHubUrl).catch(() => {});
         }
-        this.api.sendHubCommand('turn_screen_off', { delaySec: 20 }, this.settings.localHubUrl).catch(() => {});
       }
       return;
     }
@@ -1066,23 +1069,9 @@ class SolaceApp {
           this._renderPcVolumeUI(stepPct, false);
           this.api.sendHubCommand('volume_set', { volumePct: stepPct }, this.settings.localHubUrl).catch(() => {});
         };
-        if (rampMin <= 2) {
-          applyBoostStep(targetVol);
-        } else {
-          // Gradual AM speaker climb across the sunrise (ONLY time volume may exceed nighttime Bose ceiling)
-          const stepFracs = [0.25, 0.50, 0.72, 0.88, 1.0];
-          const spanMs = Math.max(60000, rampMin * 60000 * 0.92);
-          stepFracs.forEach((frac, idx) => {
-            const delayMs = Math.round(((idx + 1) / stepFracs.length) * spanMs);
-            const stepPct = Math.round(baseVol + (targetVol - baseVol) * frac);
-            const tid = setTimeout(() => {
-              if (this.sleepEngine.running && this._morningVolumeBoostApplied) {
-                applyBoostStep(stepPct);
-              }
-            }, delayMs);
-            this._morningBoostTimers.push(tid);
-          });
-        }
+        // Raise speaker ceiling ONCE right before the near-silent wake melody begins its smooth 2-min Web Audio fade-in
+        // (avoids spawning multiple Windows PowerShell processes mid-melody that caused CPU audio stutter!)
+        applyBoostStep(targetVol);
       }
       return;
     }
@@ -1138,7 +1127,10 @@ class SolaceApp {
       if (src === 'fireplace_only' || src === 'both_boost') {
         this._fireplaceHeatCurrentlyOn = true;
         clearTimeout(this._preheatSafetyOffTimer);
-        const safetyMin = Math.max(8, Number(payload.autoOffMin || ((this.settings.heatLeadTimeMin || 10) + (this.settings.heatAutoOffAfterWakeMin || 10) + 5)));
+        const safetyMin = Math.min(
+          90,
+          Math.max(85, Number(payload.autoOffMin || ((this.settings.heatLeadTimeMin || 20) + (this.settings.heatAutoOffAfterWakeMin || 60) + 5)))
+        );
         this._preheatSafetyOffTimer = setTimeout(() => {
           this._preheatSafetyOffTimer = null;
           if (this._fireplaceHeatCurrentlyOn) {
@@ -1247,7 +1239,11 @@ class SolaceApp {
         endWarmthK: this.settings.sunriseEndWarmthK,
       };
     } else if (action === 'preheat_start') {
-      payload = { source: 'fireplace_only', leadTimeMin: this.settings.heatLeadTimeMin };
+      payload = {
+        source: 'fireplace_only',
+        leadTimeMin: this.settings.heatLeadTimeMin,
+        autoOffMin: Math.min(90, Math.max(85, (this.settings.heatLeadTimeMin || 20) + (this.settings.heatAutoOffAfterWakeMin || 60) + 5)),
+      };
     } else if (action === 'preheat_off') {
       payload = { source: 'fireplace_only' };
     } else if (action === 'bed_pad_toggle') {
@@ -4123,12 +4119,52 @@ class SolaceApp {
   // =========================================================================
   // OLED PITCH-BLACK SCREEN, WAKE LOCK & INSTALLABLE APP PROMPT
   // =========================================================================
+  _minutesUntilMorningHeatOff() {
+    const fallbackMin = Math.max(15, Math.min(90, Number(this.settings?.heatAutoOffAfterWakeMin || 60)));
+    if (this.settings?.masterAllOffEnabled !== false) {
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      const dayIdx = now.getDay();
+      const isWeekend = dayIdx === 0 || dayIdx === 6;
+      let masterMin = this._parseHM(this.settings?.masterAllOffTime || '07:20', '07:20');
+      if (isWeekend && this.settings?.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
+        const wkShift = this._parseHM(this.settings?.weekendWakeStart || '10:30', '10:30') - this._parseHM(this.settings?.wakeWindowStart || '06:20', '06:20');
+        if (wkShift > 0) masterMin = (masterMin + wkShift) % 1440;
+      }
+      const diff = masterMin - nowMin;
+      if (diff >= 3 && diff <= 150) {
+        return diff + 2;
+      }
+    }
+    return fallbackMin;
+  }
+
   _bindOledAndPwa() {
     const overlay = $('oledOverlay');
-    const exit = () => overlay.classList.remove('active');
+    const exit = () => {
+      clearTimeout(this._oledBlackTimer);
+      overlay.classList.remove('active', 'deep-black');
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      if (!this.sleepEngine?.running) {
+        this._releaseWakeLock();
+      }
+    };
     overlay.addEventListener('click', exit);
     overlay.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') exit();
+    });
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && overlay.classList.contains('active')) {
+        clearTimeout(this._oledBlackTimer);
+        overlay.classList.remove('active', 'deep-black');
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (this.sleepEngine?.running || overlay.classList.contains('active'))) {
+        this._requestWakeLock();
+      }
     });
 
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -4148,16 +4184,25 @@ class SolaceApp {
 
   _enterOledMode() {
     this._updateGreetingAndClock();
-    $('oledOverlay').classList.add('active');
-    this._releaseWakeLock();
-    this.api.sendHubCommand('turn_screen_off', { delaySec: 1, minimizeSolace: false }, this.settings.localHubUrl).catch(() => {});
+    const overlay = $('oledOverlay');
+    overlay.classList.remove('deep-black');
+    overlay.classList.add('active');
+    clearTimeout(this._oledBlackTimer);
+    // Fade clock & hint completely to 100% pure #000000 zero-light black after 4 seconds while keeping PC wide awake!
+    this._oledBlackTimer = setTimeout(() => {
+      if (overlay.classList.contains('active')) {
+        overlay.classList.add('deep-black');
+      }
+    }, 4000);
+    // Enter true edge-to-edge fullscreen black screen WITHOUT calling Windows display power-off (prevents Surface Pro sleep/freakout!)
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+    this._requestWakeLock();
   }
 
   async _requestWakeLock() {
-    // Only hold screen wake-lock on mobile phones where OS suspends tabs;
-    // NEVER hold display wake-lock on Windows/Mac bedside PCs so the monitor turns pitch-black!
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
-    if (!isMobile) return;
+    // Keep PC / Surface Pro / phone awake while sleep session or pitch-black dark screen is active (prevents Windows Modern Standby & audio stutter!)
     try {
       if ('wakeLock' in navigator && !this.wakeLock) {
         this.wakeLock = await navigator.wakeLock.request('screen');
