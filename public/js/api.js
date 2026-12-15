@@ -25,7 +25,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612132,
+  settingsRev: 202612151,
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
@@ -87,7 +87,7 @@ export const DEFAULT_SETTINGS = {
   sunsetFinishByBedtime: false,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
-  sunriseDurationMin: 20,
+  sunriseDurationMin: 15,
   sunriseStartPct: 1,
   sunriseMaxPct: 85,
   sunriseEndWarmthK: 5000, // Crisp natural morning sunlight (strong 480nm melanopic peak without harsh 6500K glare)
@@ -108,9 +108,9 @@ export const DEFAULT_SETTINGS = {
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Light 10-Min Morning Warm-Up)
   heatEnabled: true,
-  heatLeadTimeMin: 10,
+  heatLeadTimeMin: 20,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
-  heatAutoOffAfterWakeMin: 10,
+  heatAutoOffAfterWakeMin: 60,
   heatAcBoostShutoffMin: 10,
 
   // Wall-Mounted AC Nighttime Cooling / Winter Cracked-Window Heat Hold
@@ -173,11 +173,11 @@ export const DEFAULT_SETTINGS = {
   },
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler - default 7:20 AM)
-  masterAllOffEnabled: false,
+  masterAllOffEnabled: true,
   masterAllOffTime: '07:20',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
   masterAllOffTargets: {
-    heat: false,
+    heat: true,
     ac: true,
     downstairs: true,
     bedPad: true,
@@ -312,6 +312,22 @@ export function mergeWithDefaults(raw = {}) {
       };
     });
     merged.settingsRev = 202612132;
+  }
+  // One-time upgrade migration to Release 202612151 (6:05-6:20 AM 1%->85% sunrise, 6:00-7:20 AM fireplace stay-on, 7:20 AM Master All-Off)
+  if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612151) {
+    merged.sunriseDurationMin = 15;
+    merged.sunriseStartPct = 1;
+    merged.sunriseMaxPct = 85;
+    merged.heatLeadTimeMin = 20;
+    merged.heatAutoOffAfterWakeMin = 60;
+    merged.masterAllOffEnabled = true;
+    merged.masterAllOffTime = '07:20';
+    merged.masterAllOffTargets = {
+      ...DEFAULT_SETTINGS.masterAllOffTargets,
+      ...(merged.masterAllOffTargets || {}),
+      heat: true,
+    };
+    merged.settingsRev = 202612151;
   }
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
