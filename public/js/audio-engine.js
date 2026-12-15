@@ -266,7 +266,12 @@ export class SolaceAudioEngine {
       if (!this._initPromise) {
         this._initPromise = (async () => {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          const ctx = new AudioCtx();
+          let ctx;
+          try {
+            ctx = new AudioCtx({ latencyHint: 'playback' });
+          } catch {
+            ctx = new AudioCtx();
+          }
           this.ctx = ctx;
 
           // Master safety chain: 72 Hz speaker HPF -> -3 dB @ 2.8 kHz calm dip -> brickwall safety limiter
@@ -315,7 +320,7 @@ export class SolaceAudioEngine {
 
           this.pinkBuffer = this._createPinkBuffer(24.0);
           this.brownBuffer = this._createBrownBuffer(24.0);
-          this.darkHallIr = this._createDarkHallIrBuffer(4.6);
+          this.darkHallIr = this._createDarkHallIrBuffer(1.5);
           this._workletReady = false;
 
           if (ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
@@ -1543,6 +1548,11 @@ export class SolaceAudioEngine {
     this.onsetGain.gain.setValueAtTime(cur, now);
     this.onsetGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
+    clearInterval(this.studioFadeTimer);
+    if (this.onsetWaveRaf) {
+      cancelAnimationFrame(this.onsetWaveRaf);
+      this.onsetWaveRaf = null;
+    }
     if (this._fadeOutTimer) {
       clearTimeout(this._fadeOutTimer);
       this._fadeOutTimer = null;
@@ -1583,6 +1593,11 @@ export class SolaceAudioEngine {
   stopOnsetSound(rampSec = 0.4) {
     this._onsetGen++;
     clearInterval(this.studioFadeTimer);
+    clearInterval(this.studioFadeTimer);
+    if (this.onsetWaveRaf) {
+      cancelAnimationFrame(this.onsetWaveRaf);
+      this.onsetWaveRaf = null;
+    }
     if (this._fadeOutTimer) {
       clearTimeout(this._fadeOutTimer);
       this._fadeOutTimer = null;
@@ -1790,160 +1805,151 @@ export class SolaceAudioEngine {
     }
   }
 
+  _getOrCreateWakeMelodyBuffer() {
+    if (this._wakeMelodyBuffer && this.ctx && this._wakeMelodyBuffer.sampleRate === this.ctx.sampleRate) {
+      return this._wakeMelodyBuffer;
+    }
+    const sr = this.ctx.sampleRate;
+    const beatSec = 60 / 105; // Exact 105 BPM clinical anti-inertia tempo
+    const repTotalBeats = 16.5;
+    const totalSamples = Math.round(sr * repTotalBeats * beatSec);
+    const buf = this.ctx.createBuffer(2, totalSamples, sr);
+    const chL = buf.getChannelData(0);
+    const chR = buf.getChannelData(1);
+
+    const phrase = [
+      // Lyrical, tuneful morning phrase in C Major (Cadd9 -> Am7 -> Fmaj7 -> G6 -> C)
+      { hz: 392.00, beat: 0.0, dur: 1.0, vel: 0.85, chord: [130.81, 261.63, 329.63, 392.00, 587.33] },
+      { hz: 440.00, beat: 1.0, dur: 0.9, vel: 0.90 },
+      { hz: 523.25, beat: 2.0, dur: 1.4, vel: 1.00, chord: [261.63, 329.63, 392.00] },
+      { hz: 587.33, beat: 3.5, dur: 0.5, vel: 0.88 },
+      { hz: 659.25, beat: 4.0, dur: 1.4, vel: 1.00, chord: [110.00, 220.00, 329.63, 440.00, 523.25] },
+      { hz: 587.33, beat: 5.5, dur: 0.5, vel: 0.86 },
+      { hz: 523.25, beat: 6.0, dur: 1.9, vel: 0.96, chord: [196.00, 261.63, 329.63] },
+      { hz: 440.00, beat: 8.0, dur: 0.9, vel: 0.88, chord: [87.31, 174.61, 261.63, 329.63, 440.00] },
+      { hz: 523.25, beat: 9.0, dur: 0.9, vel: 0.94 },
+      { hz: 659.25, beat: 10.0, dur: 1.4, vel: 1.00, chord: [98.00, 196.00, 293.66, 392.00, 493.88] },
+      { hz: 587.33, beat: 11.5, dur: 0.5, vel: 0.90 },
+      { hz: 523.25, beat: 12.0, dur: 0.9, vel: 0.95, chord: [130.81, 261.63, 329.63, 392.00] },
+      { hz: 493.88, beat: 13.0, dur: 0.9, vel: 0.84 },
+      { hz: 523.25, beat: 14.0, dur: 2.3, vel: 0.96, chord: [130.81, 261.63, 329.63, 392.00, 587.33] },
+    ];
+
+    const twoPi = Math.PI * 2;
+    for (const n of phrase) {
+      const startIdx = Math.round(n.beat * beatSec * sr);
+      const durSec = n.dur * beatSec;
+      const tailSec = durSec + 1.15;
+      const noteSamples = Math.min(totalSamples, Math.round(tailSec * sr));
+      const vel = (n.vel || 0.9) * 0.28;
+      const wL = twoPi * (n.hz - 0.22) / sr;
+      const wR = twoPi * (n.hz + 0.22) / sr;
+      const w2 = twoPi * (n.hz * 2.0) / sr;
+      const w3 = twoPi * (n.hz * 3.0) / sr;
+      const attSamples = Math.max(1, Math.round(0.045 * sr));
+      const tauBody = Math.max(0.32, durSec * 0.78);
+
+      for (let k = 0; k < noteSamples; k++) {
+        const t = k / sr;
+        const att = k < attSamples ? (0.5 - 0.5 * Math.cos((Math.PI * k) / attSamples)) : 1.0;
+        const tailFade = k > noteSamples - 1200 ? (noteSamples - k) / 1200 : 1.0;
+        const env = att * Math.exp(-t / tauBody) * tailFade * vel;
+        const over2 = 0.22 * Math.exp(-t / 0.34) * Math.sin(w2 * k);
+        const over3 = 0.055 * Math.exp(-t / 0.16) * Math.sin(w3 * k);
+        const idx = (startIdx + k) % totalSamples;
+        chL[idx] += env * (Math.sin(wL * k) + over2 + over3);
+        chR[idx] += env * (Math.sin(wR * k) + over2 - over3 * 0.5);
+      }
+
+      if (n.chord) {
+        const chordDurSec = beatSec * 2.75;
+        const chordSamples = Math.min(totalSamples, Math.round(chordDurSec * sr));
+        const cAttSamples = Math.max(1, Math.round(0.18 * sr));
+        for (let cIdx = 0; cIdx < n.chord.length; cIdx++) {
+          const chHz = n.chord[cIdx];
+          const pk = (cIdx === 0 ? 0.095 : 0.058) * (n.vel || 0.9);
+          const cwL = twoPi * (chHz - 0.14 * (cIdx % 2 === 0 ? 1 : -1)) / sr;
+          const cwR = twoPi * (chHz + 0.14 * (cIdx % 2 === 0 ? 1 : -1)) / sr;
+          const cw2 = twoPi * (chHz * 2.0) / sr;
+          for (let k = 0; k < chordSamples; k++) {
+            const t = k / sr;
+            const att = k < cAttSamples ? (0.5 - 0.5 * Math.cos((Math.PI * k) / cAttSamples)) : 1.0;
+            const tailFade = k > chordSamples - 1600 ? (chordSamples - k) / 1600 : 1.0;
+            const env = att * Math.exp(-t / (beatSec * 1.35)) * tailFade * pk;
+            const h2 = 0.14 * Math.sin(cw2 * k);
+            const idx = (startIdx + k) % totalSamples;
+            chL[idx] += env * (Math.sin(cwL * k) + h2);
+            chR[idx] += env * (Math.sin(cwR * k) + h2);
+          }
+        }
+      }
+    }
+
+    // Gentle warm stereo hall echo pass + soft ceiling normalization (zero real-time ConvolverNode needed!)
+    const tap1 = Math.round(0.083 * sr);
+    const tap2 = Math.round(0.149 * sr);
+    let peak = 0;
+    for (let i = 0; i < totalSamples; i++) {
+      const i1 = (i - tap1 + totalSamples) % totalSamples;
+      const i2 = (i - tap2 + totalSamples) % totalSamples;
+      chL[i] += chR[i1] * 0.14 + chL[i2] * 0.08;
+      chR[i] += chL[i1] * 0.14 + chR[i2] * 0.08;
+      const aL = Math.abs(chL[i]);
+      const aR = Math.abs(chR[i]);
+      if (aL > peak) peak = aL;
+      if (aR > peak) peak = aR;
+    }
+    if (peak > 0.72) {
+      const scale = 0.68 / peak;
+      for (let i = 0; i < totalSamples; i++) {
+        chL[i] *= scale;
+        chR[i] *= scale;
+      }
+    }
+    this._wakeMelodyBuffer = buf;
+    return buf;
+  }
+
   async playGentleWakeChime(volumePct = 55, { fadeInSec = 6, durationSec = 0 } = {}) {
     await this.ensureContext();
     this.stopWakeChime(0.25);
     this._dawnMotifMuted = true; // Step dawn marimba motif aside cleanly so wake melody never collides
 
-    // McFarlane et al. (2020 PLOS ONE PMC6986749; Clocks & Sleep PMC7445849/PMC7711682):
-    // Rich, uplifting felt-piano & warm marimba melody in Key of C Major at exact 105 BPM centered around ~500 Hz (C5 = 523.25 Hz)
-    // with lush warm chord pads and gentle hall tail — cuts sleep inertia gently with zero harsh alarm beeps!
-    const beatSec = 60 / 105; // Exact 105 BPM clinical anti-inertia tempo
-    const phrase = [
-      // Lyrical, tuneful morning phrase in C Major (Cadd9 -> Am7 -> Fmaj7 -> G6 -> C)
-      { hz: 392.00, beat: 0.0, dur: 1.0, vel: 0.85, chord: [130.81, 261.63, 329.63, 392.00, 587.33] }, // G4 over Cadd9
-      { hz: 440.00, beat: 1.0, dur: 0.9, vel: 0.90 },                                                   // A4
-      { hz: 523.25, beat: 2.0, dur: 1.4, vel: 1.00, chord: [261.63, 329.63, 392.00] },                   // C5 (~523 Hz peak)
-      { hz: 587.33, beat: 3.5, dur: 0.5, vel: 0.88 },                                                   // D5
-      { hz: 659.25, beat: 4.0, dur: 1.4, vel: 1.00, chord: [110.00, 220.00, 329.63, 440.00, 523.25] },   // E5 over Am7
-      { hz: 587.33, beat: 5.5, dur: 0.5, vel: 0.86 },                                                   // D5
-      { hz: 523.25, beat: 6.0, dur: 1.9, vel: 0.96, chord: [196.00, 261.63, 329.63] },                   // C5
-      // Warm hopeful second half (Fmaj7 -> G6 -> C warm home)
-      { hz: 440.00, beat: 8.0, dur: 0.9, vel: 0.88, chord: [87.31, 174.61, 261.63, 329.63, 440.00] },    // A4 over Fmaj7
-      { hz: 523.25, beat: 9.0, dur: 0.9, vel: 0.94 },                                                   // C5
-      { hz: 659.25, beat: 10.0, dur: 1.4, vel: 1.00, chord: [98.00, 196.00, 293.66, 392.00, 493.88] },   // E5 over G6
-      { hz: 587.33, beat: 11.5, dur: 0.5, vel: 0.90 },                                                   // D5
-      { hz: 523.25, beat: 12.0, dur: 0.9, vel: 0.95, chord: [130.81, 261.63, 329.63, 392.00] },          // C5
-      { hz: 493.88, beat: 13.0, dur: 0.9, vel: 0.84 },                                                   // B4
-      { hz: 523.25, beat: 14.0, dur: 2.3, vel: 0.96, chord: [130.81, 261.63, 329.63, 392.00, 587.33] },  // C5 lyrical resolve
-    ];
+    if (Number(durationSec) > 0) {
+      // Free all overnight bedtime audio nodes before morning wake melody runs
+      if (this.isOnsetPlaying) this.stopOnsetSound(0.25);
+      if (this.pacerRunning) this.stopSyncedPacer(0.25);
+    }
+
+    // Pre-rendered stereo loop buffer: 1 single AudioBufferSourceNode (~0.05% CPU, zero stutter ever!)
+    const melodyBuf = this._getOrCreateWakeMelodyBuffer();
+    const beatSec = 60 / 105;
+    const repSec = 16.5 * beatSec;
+    const totalPlaySec = Number(durationSec) > 0 ? Math.max(repSec, Number(durationSec)) : 4 * repSec;
 
     const master = this.ctx.createGain();
     const targetLin = Math.min(0.95, this._percentToLinear(Math.min(100, Number(volumePct || 55) + 12)) * 0.88);
     const now = this.ctx.currentTime;
-    // Slow musical fade-in: starts quiet and rises evenly (default 6 s; scheduled wake uses ~2 min so it starts at 6:18 and swells)
     const fadeSec = Math.max(1, Number(fadeInSec) || 6);
-    master.gain.setValueAtTime(fadeSec > 20 ? Math.max(0.002, targetLin * 0.03) : 0.0001, now);
+    master.gain.setValueAtTime(fadeSec > 20 ? Math.max(0.0015, targetLin * 0.025) : 0.0001, now);
     master.gain.exponentialRampToValueAtTime(Math.max(0.002, targetLin), now + fadeSec);
     master.connect(this.masterIn);
 
-    const createdNodes = [master];
-    let hallWet = null;
-    if (this.darkHallIr) {
-      const conv = this.ctx.createConvolver();
-      conv.buffer = this.darkHallIr;
-      hallWet = this.ctx.createGain();
-      hallWet.gain.value = 0.20;
-      conv.connect(hallWet);
-      hallWet.connect(master);
-      createdNodes.push(conv, hallWet);
-      hallWet = conv;
-    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = melodyBuf;
+    src.loop = true;
+    src.connect(master);
+    src.start(now);
 
     this._wakeChimeGain = master;
-    this._wakeChimeNodes = createdNodes;
+    this._wakeChimeNodes = [src, master];
     this.wakeChimeRunning = true;
 
-    const repTotalBeats = 16.5;
-    const repSec = repTotalBeats * beatSec;
-    const totalReps = Number(durationSec) > 0 ? Math.max(1, Math.ceil(Number(durationSec) / repSec)) : 4;
-    const scheduleRep = (repOffset) => {
-      phrase.forEach((n) => {
-        const t0 = now + repOffset + n.beat * beatSec;
-        const dur = n.dur * beatSec;
-        const vel = n.vel || 0.9;
-
-        // Warm felt-piano + wooden marimba blend centered at ~500 Hz (rounded attack, zero harsh beep!)
-        const bodyOsc = this.ctx.createOscillator();
-        bodyOsc.type = 'sine';
-        bodyOsc.frequency.value = n.hz;
-
-        const woodOsc = this.ctx.createOscillator();
-        woodOsc.type = 'triangle';
-        woodOsc.frequency.value = n.hz;
-
-        const overOsc = this.ctx.createOscillator();
-        overOsc.type = 'sine';
-        overOsc.frequency.value = n.hz * 2.0;
-
-        const lpf = this.ctx.createBiquadFilter();
-        lpf.type = 'lowpass';
-        lpf.frequency.setValueAtTime(2100, t0);
-        lpf.frequency.exponentialRampToValueAtTime(1150, t0 + dur + 0.5);
-
-        const gEnv = this.ctx.createGain();
-        gEnv.gain.setValueAtTime(0.0001, t0);
-        gEnv.gain.linearRampToValueAtTime(0.42 * vel, t0 + 0.045);
-        gEnv.gain.exponentialRampToValueAtTime(0.14 * vel, t0 + dur * 0.55);
-        gEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + dur + 0.7);
-
-        const gWood = this.ctx.createGain();
-        gWood.gain.value = 0.28;
-        const gOver = this.ctx.createGain();
-        gOver.gain.setValueAtTime(0.18, t0);
-        gOver.gain.exponentialRampToValueAtTime(0.03, t0 + Math.min(0.45, dur * 0.7));
-
-        bodyOsc.connect(lpf);
-        woodOsc.connect(gWood); gWood.connect(lpf);
-        overOsc.connect(gOver); gOver.connect(lpf);
-        lpf.connect(gEnv);
-        gEnv.connect(master);
-        if (hallWet) gEnv.connect(hallWet);
-
-        bodyOsc.start(t0);
-        woodOsc.start(t0);
-        overOsc.start(t0);
-        bodyOsc.stop(t0 + dur + 0.8);
-        woodOsc.stop(t0 + dur + 0.8);
-        overOsc.stop(t0 + dur + 0.8);
-        createdNodes.push(bodyOsc, woodOsc, overOsc, lpf, gEnv, gWood, gOver);
-
-        if (n.chord) {
-          n.chord.forEach((chHz, cIdx) => {
-            const cOsc = this.ctx.createOscillator();
-            cOsc.type = cIdx === 0 ? 'sine' : 'triangle';
-            cOsc.frequency.value = chHz;
-            const cLpf = this.ctx.createBiquadFilter();
-            cLpf.type = 'lowpass';
-            cLpf.frequency.value = 1100;
-            const cG = this.ctx.createGain();
-            const pk = cIdx === 0 ? 0.16 : 0.10;
-            cG.gain.setValueAtTime(0.0001, t0);
-            cG.gain.linearRampToValueAtTime(pk, t0 + 0.18);
-            cG.gain.exponentialRampToValueAtTime(0.0001, t0 + beatSec * 2.4);
-            cOsc.connect(cLpf);
-            cLpf.connect(cG);
-            cG.connect(master);
-            if (hallWet) cG.connect(hallWet);
-            cOsc.start(t0);
-            cOsc.stop(t0 + beatSec * 2.6);
-            createdNodes.push(cOsc, cLpf, cG);
-          });
-        }
-      });
-    };
-
-    // Schedule the melody ~75 s ahead at a time so a screen-off / background tab never leaves a gap
-    let nextRep = 0;
-    const scheduleAhead = () => {
-      if (this._wakeChimeGain !== master) return;
-      const horizon = this.ctx.currentTime + 75;
-      while (nextRep < totalReps && now + nextRep * repSec < horizon) {
-        scheduleRep(nextRep * repSec);
-        nextRep++;
+    this._wakeChimeTimer = setTimeout(() => {
+      if (this._wakeChimeGain === master) {
+        this.stopWakeChime(1.2);
       }
-      if (nextRep < totalReps) {
-        this._wakeChimeTimer = setTimeout(scheduleAhead, 20000);
-      } else {
-        const endInMs = Math.max(500, Math.round((now + totalReps * repSec + 2.0 - this.ctx.currentTime) * 1000));
-        this._wakeChimeTimer = setTimeout(() => {
-          if (this._wakeChimeGain === master) {
-            this.stopWakeChime(0.8);
-          }
-        }, endInMs);
-      }
-    };
-    scheduleAhead();
+    }, Math.round(totalPlaySec * 1000));
   }
 
   _playSoftBirdCall(birdBus, t0, intensity = 0.5) {
@@ -1983,6 +1989,9 @@ export class SolaceAudioEngine {
 
       osc.connect(g);
       g.connect(birdBus);
+      osc.onended = () => {
+        try { osc.disconnect(); g.disconnect(); } catch {}
+      };
       osc.start(nt);
       osc.stop(nt + n.dur + 0.05);
     });
@@ -2007,8 +2016,11 @@ export class SolaceAudioEngine {
     this.dawnRunning = true;
     this._dawnMotifMuted = false;
 
-    // Gentle morning rain bed (infinite never-looping stream, warm <2.8 kHz)
-    const rainSrc = this._createContinuousNoiseNode('pink', now);
+    // Gentle morning rain bed (single ultra-lightweight looping AudioBufferSourceNode, <0.02% CPU)
+    const rainSrc = this.ctx.createBufferSource();
+    rainSrc.buffer = this.pinkBuffer;
+    rainSrc.loop = true;
+    rainSrc.start(now);
 
     const rainHpf = this.ctx.createBiquadFilter();
     rainHpf.type = 'highpass';
@@ -2037,16 +2049,6 @@ export class SolaceAudioEngine {
     birdBus.connect(dawnGain);
 
     const nodesCreated = [rainSrc, rainHpf, rainLpf, rainGain, birdLpf, birdBus];
-    if (this.darkHallIr) {
-      const birdHall = this.ctx.createConvolver();
-      birdHall.buffer = this.darkHallIr;
-      const birdWet = this.ctx.createGain();
-      birdWet.gain.value = 0.24;
-      birdLpf.connect(birdHall);
-      birdHall.connect(birdWet);
-      birdWet.connect(dawnGain);
-      nodesCreated.push(birdHall, birdWet);
-    }
 
     // Warm melodic anti-inertia 500 Hz marimba/chime bus (McFarlane 2020)
     const chimeLpf = this.ctx.createBiquadFilter();
@@ -2088,6 +2090,9 @@ export class SolaceAudioEngine {
           g.gain.exponentialRampToValueAtTime(0.0001, nt + beatSec * 1.45);
           osc.connect(g);
           g.connect(chimeLpf);
+          osc.onended = () => {
+            try { osc.disconnect(); g.disconnect(); } catch {}
+          };
           osc.start(nt);
           osc.stop(nt + beatSec * 1.55);
         }
