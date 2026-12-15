@@ -1208,6 +1208,19 @@ input:focus, select:focus {
 
 .oled-overlay.active {
   display: flex;
+  cursor: none;
+}
+
+.oled-clock,
+.oled-status,
+.oled-hint {
+  transition: opacity 1.2s ease;
+}
+
+.oled-overlay.active.deep-black .oled-clock,
+.oled-overlay.active.deep-black .oled-status,
+.oled-overlay.active.deep-black .oled-hint {
+  opacity: 0;
 }
 
 .oled-clock {
