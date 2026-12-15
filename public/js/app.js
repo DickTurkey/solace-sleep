@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213g';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213g';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213g';
-import { BleArmbandManager } from './ble-armband.js?v=20261213g';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213g';
-import { OvernightSimulator } from './simulator.js?v=20261213g';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213g';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261213h';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261213h';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261213h';
+import { BleArmbandManager } from './ble-armband.js?v=20261213h';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261213h';
+import { OvernightSimulator } from './simulator.js?v=20261213h';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261213h';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -2916,8 +2916,10 @@ class SolaceApp {
     const quickBadge = $('quickHubModeBadge');
 
     if (info.online) {
-      if ($('hubInstallCardWrap')) $('hubInstallCardWrap').style.display = 'none';
-      if ($('hubConnectedCompactWrap')) $('hubConnectedCompactWrap').style.display = '';
+      const stCheck = info.status || {};
+      const hubOutdatedEarly = Number(stCheck.hubBuild || 0) < LATEST_HUB_BUILD;
+      if ($('hubInstallCardWrap')) $('hubInstallCardWrap').style.display = hubOutdatedEarly ? '' : 'none';
+      if ($('hubConnectedCompactWrap')) $('hubConnectedCompactWrap').style.display = hubOutdatedEarly ? 'none' : '';
       dot.className = 'status-dot online';
       txt.textContent = info.mode === 'local' ? 'Bedroom Hub Direct' : 'Bedroom Hub Online';
       badge.className = 'badge teal';
