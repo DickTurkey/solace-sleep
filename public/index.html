@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261213g" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261213h" />
   <script>
     (function () {
-      var VER = '20261213g';
+      var VER = '20261213h';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -114,7 +114,7 @@
           <span class="status-dot" id="sideSyncDot"></span>
         </div>
         <div id="sideAccountSub">Sign in to sync settings across iPhone, Mac, Android &amp; Surface Pro.</div>
-        <a href="/download" id="btnSideDownload" class="btn btn-sm" style="width:100%;text-decoration:none;justify-content:center;">Download PC Hub &amp; Mobile App</a>
+        <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" id="btnSideDownload" class="btn btn-sm" style="width:100%;text-decoration:none;justify-content:center;">Download PC Helper (.exe)</a>
         <button class="btn btn-sm" id="btnInstallApp" style="display:none;width:100%;">Install App on Device</button>
       </div>
     </aside>
@@ -139,7 +139,7 @@
             <span class="status-dot" id="dotHub"></span>
             <span id="txtHub">Bedroom Hub Offline</span>
           </div>
-          <a href="/download" id="btnTopDownload" class="btn btn-sm" style="text-decoration:none;">Download App</a>
+          <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" id="btnTopDownload" class="btn btn-sm" style="text-decoration:none;">Download PC Helper</a>
           <button class="btn btn-sm" type="button" id="btnReloadApp">Live Update</button>
           <button class="btn btn-sm" id="btnTopAccount">Sign In</button>
         </div>
@@ -1789,8 +1789,11 @@
               <div>
                 <div id="hubConnectedCompactWrap" style="display:none;background:rgba(46,204,167,0.08);border:1px solid rgba(46,204,167,0.28);border-radius:14px;padding:14px 16px;">
                   <strong style="font-size:0.92rem;display:block;color:var(--teal);margin-bottom:4px;">PC Bedroom Hub Active</strong>
-                  <p style="font-size:0.84rem;color:var(--text-dim);margin:0 0 12px 0;">Running silently in the background on this computer (no extra install needed).</p>
-                  <a href="/download" class="btn btn-sm" style="text-decoration:none;">Add Phone / Tablet App (iOS &amp; Android)</a>
+                  <p style="font-size:0.84rem;color:var(--text-dim);margin:0 0 12px 0;">Running silently in the background on this computer.</p>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" class="btn btn-primary btn-sm" style="text-decoration:none;">Download / Update Windows PC Helper (.exe)</a>
+                    <a href="/download" class="btn btn-sm" style="text-decoration:none;">Add Phone / Tablet App (iOS &amp; Android)</a>
+                  </div>
                 </div>
                 <div id="hubInstallCardWrap">
                   <strong style="font-size:0.88rem;display:block;margin-bottom:8px;">1-Click Download (PC, Mac, iOS &amp; Android)</strong>
@@ -2365,6 +2368,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261213g"></script>
+  <script type="module" src="/js/app.js?v=20261213h"></script>
 </body>
 </html>
