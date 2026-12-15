@@ -19,7 +19,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612132,
+  settingsRev: 202612151,
   // Schedule & Wake Window
   bedtime: '22:30',
   wakeWindowStart: '06:20',
@@ -82,7 +82,7 @@ export const DEFAULT_SETTINGS = {
   sunsetFinishByBedtime: false,
   sunsetAutoOffOnSleep: true,
   sunriseEnabled: true,
-  sunriseDurationMin: 20,
+  sunriseDurationMin: 15,
   sunriseStartPct: 1,
   sunriseMaxPct: 85,
   sunriseEndWarmthK: 5000,
@@ -97,9 +97,9 @@ export const DEFAULT_SETTINGS = {
 
   // Pre-Wake Room Heating (Fireplace + Wall AC Heat Boost - Light 10-Min Morning Warm-Up)
   heatEnabled: true,
-  heatLeadTimeMin: 10,
+  heatLeadTimeMin: 20,
   heatSource: 'fireplace_only', // 'fireplace_only' | 'ac_heat_only' | 'both_boost'
-  heatAutoOffAfterWakeMin: 10,
+  heatAutoOffAfterWakeMin: 60,
   heatAcBoostShutoffMin: 10,
 
   // Wall-Mounted AC Nighttime Cooling / Winter Cracked-Window Heat Hold
@@ -162,11 +162,11 @@ export const DEFAULT_SETTINGS = {
   },
 
   // Master Daily All-Off Shutoff (24/7 PC Central Hub Clock Scheduler — default 7:20 AM!)
-  masterAllOffEnabled: false,
+  masterAllOffEnabled: true,
   masterAllOffTime: '07:20',
   masterAllOffDays: 'all', // 'all' | 'weekdays' | 'weekends'
   masterAllOffTargets: {
-    heat: false,
+    heat: true,
     ac: true,
     downstairs: true,
     bedPad: true,
@@ -583,7 +583,7 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
   const base = mergeSettings(baseObj);
   const rawPatch = patchObj && typeof patchObj === 'object' ? patchObj : {};
   const isStaleFullOverwrite =
-    Number(base.settingsRev || 0) >= 202612132 &&
+    Number(base.settingsRev || 0) >= 202612151 &&
     rawPatch.settingsRev === undefined &&
     'onsetSoundMode' in rawPatch &&
     'syncedPacerEnabled' in rawPatch &&
@@ -679,6 +679,21 @@ function mergeSettings(rawJson) {
       });
       merged.settingsRev = 202612132;
     }
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612151) {
+      merged.sunriseDurationMin = 15;
+      merged.sunriseStartPct = 1;
+      merged.sunriseMaxPct = 85;
+      merged.heatLeadTimeMin = 20;
+      merged.heatAutoOffAfterWakeMin = 60;
+      merged.masterAllOffEnabled = true;
+      merged.masterAllOffTime = '07:20';
+      merged.masterAllOffTargets = {
+        ...DEFAULT_SETTINGS.masterAllOffTargets,
+        ...(merged.masterAllOffTargets || {}),
+        heat: true,
+      };
+      merged.settingsRev = 202612151;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -694,7 +709,7 @@ async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
     return mergeSettings(null);
   }
   const merged = mergeSettings(parsed);
-  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612132) {
+  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612151) {
     const serialized = JSON.stringify(merged);
     const nowIso = new Date().toISOString();
     try {
