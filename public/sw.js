@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solace-sleep-v31';
+const CACHE_NAME = 'solace-sleep-v32';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
