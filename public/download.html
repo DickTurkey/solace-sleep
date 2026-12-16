@@ -15,9 +15,38 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261215b" />
+  <script>
+    (function () {
+      var VER = '20261215b';
+      try {
+        if (localStorage.getItem('solace_dl_ver') !== VER) {
+          localStorage.setItem('solace_dl_ver', VER);
+          var tasks = [];
+          if ('caches' in window) {
+            tasks.push(caches.keys().then(function (ks) {
+              return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+            }).catch(function () {}));
+          }
+          if ('serviceWorker' in navigator) {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+              return Promise.all(rs.map(function (r) { return r.unregister(); }));
+            }).catch(function () {}));
+          }
+          var guard = new Promise(function (r) { setTimeout(r, 1500); });
+          Promise.race([Promise.all(tasks), guard]).then(function () {
+            if (location.search.indexOf('v=' + VER) === -1) {
+              location.replace(location.pathname + '?v=' + VER);
+            }
+          });
+        }
+      } catch (e) {}
+    })();
+  </script>
   <style>
     .dl-wrap {
+      position: relative;
+      z-index: 2;
       max-width: 1080px;
       margin: 0 auto;
       padding: 34px 20px 64px;
@@ -98,21 +127,22 @@
     <section class="card dl-hero">
       <span class="badge gold">Standalone Sanctuary Download Page</span>
       <h1>Get Solace on PC, Mac, iOS &amp; Android</h1>
-      <p>Your bedside Windows PC (or Mac) runs silently in the background with zero black console window to control your armband, lights, wireless pucks, smart plugs, Roku TV, Bose speaker, and 7:20 AM Master All-Off, while your phone controls everything live from anywhere.</p>
+      <p>Your bedside Windows PC (or Mac) runs silently in the background with zero black window to control your armband, lights, wireless pucks, smart plugs, Roku TV, Bose speaker, and 7:20 AM Master All-Off, while your phone controls everything live from anywhere.</p>
 
       <div style="margin-top:20px;display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-        <a href="/api/download/windows-exe" class="btn btn-primary btn-lg" style="text-decoration:none;" id="btnHeroWinZip">
-          Download for Windows PC (SolaceSleepSetup.exe)
+        <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" class="btn btn-primary btn-lg" style="text-decoration:none;font-size:1.05rem;padding:14px 26px;" id="btnHeroWinZip">
+          Download Windows PC Installer (SolaceSleepSetup.exe)
         </a>
         <button class="btn btn-lg" id="btnInstallPwaHero" style="display:none;">
           Install Solace App Icon on This Device
         </button>
         <a href="/" class="btn btn-lg" style="text-decoration:none;">
-          Launch Web App Now
+          Open Solace Web App
         </a>
       </div>
+      <div id="dlHubLiveBanner" style="display:none;margin:16px auto 0;max-width:680px;padding:12px 16px;border-radius:12px;background:rgba(103,168,140,0.14);border:1px solid rgba(103,168,140,0.38);color:#d7f3e6;font-size:0.9rem;line-height:1.45;"></div>
       <div class="muted-note" id="dlPrePairNote" style="margin-top:12px;">
-        Sign into your Solace account below (or inside the app) and your Bedroom Hub pairs to your phone automatically with zero keys to copy or paste.
+        Click the button above to download the Windows PC installer in one click. Web app fixes update automatically without reinstalling.
       </div>
     </section>
 
@@ -134,12 +164,12 @@
           <input type="text" id="dlName" placeholder="Your name" />
         </div>
         <div class="field-stack" style="min-width:210px;flex:1.4;">
-          <label for="dlEmail">Email</label>
-          <input type="email" id="dlEmail" placeholder="you@example.com" required />
+          <label for="dlEmail">Username</label>
+          <input type="text" id="dlEmail" placeholder="Username" autocapitalize="none" required />
         </div>
         <div class="field-stack" style="min-width:170px;flex:1;">
-          <label for="dlPass">Password (6+ chars)</label>
-          <input type="password" id="dlPass" placeholder="Password" required />
+          <label for="dlPass">PIN</label>
+          <input type="password" id="dlPass" placeholder="PIN" required />
         </div>
         <button type="submit" class="btn btn-primary" id="dlBtnSubmit">Sign In &amp; Auto-Pair</button>
       </form>
@@ -153,17 +183,17 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">1. Windows PC (Single-File .EXE Installer)</h2>
-            <p class="card-desc">Real standalone Windows installer. Automatically stops and uninstalls any previous version, requires zero Python setup, and runs 100% silently in the background with zero black console window.</p>
+            <p class="card-desc">Real standalone Windows installer. Automatically stops and uninstalls any previous version, requires zero Python setup, and runs 100% silently in the background with zero black window.</p>
           </div>
           <span class="badge teal">PC (.EXE)</span>
         </div>
         <ul class="step-list" style="margin-bottom:16px;">
           <li><span class="step-num">1</span><span>Click <strong>Download SolaceSleepSetup.exe</strong> below.</span></li>
           <li><span class="step-num">2</span><span>Double-click <strong>SolaceSleepSetup.exe</strong> (if Windows shows a blue Defender prompt for a brand-new app, click <strong>More info -&gt; Run anyway</strong>).</span></li>
-          <li><span class="step-num">3</span><span>Click <strong>Next -&gt; Install -&gt; Finish</strong>. It automatically stops and uninstalls any old version, installs the silent background hub, puts a <strong>Solace Sleep</strong> icon on your Desktop, and opens Solace cleanly.</span></li>
+          <li><span class="step-num">3</span><span>Click <strong>Next -&gt; Install -&gt; Finish</strong>. It automatically cleans out any old version, installs the silent background hub (zero black box), adds a Desktop icon, and opens Solace ready to pair automatically.</span></li>
         </ul>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/api/download/windows-exe" class="btn btn-primary" style="text-decoration:none;">Download SolaceSleepSetup.exe</a>
+          <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" class="btn btn-primary" style="text-decoration:none;">Download SolaceSleepSetup.exe</a>
           <button class="btn" type="button" data-install-pwa>Install PC App Icon</button>
         </div>
       </section>
@@ -206,7 +236,7 @@
         </div>
         <ul class="step-list" style="margin-bottom:16px;">
           <li><span class="step-num">1</span><span>To control your bedroom from your Mac, just click <strong>Install Mac App Icon</strong> (or open Solace in Safari / Chrome and sign in).</span></li>
-          <li><span class="step-num">2</span><span>If you ever want your Mac to act as the bedside hub instead of your Windows PC, download the ZIP below, double-click to unzip, and open <strong>Start_Solace_Hub.command</strong>.</span></li>
+          <li><span class="step-num">2</span><span>If you ever want your Mac to act as the bedside hub instead of a Windows PC, download the ZIP below, double-click to unzip, and open <strong>Start_Solace_Hub.command</strong>.</span></li>
         </ul>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
           <a href="/api/download/hub.zip?os=mac" class="btn btn-primary" style="text-decoration:none;">Download for Mac (.zip)</a>
@@ -251,19 +281,19 @@
         </li>
         <li>
           <span class="step-num">2</span>
-          <span><strong>LIFX Color Bulb (1 min):</strong> Screw the LIFX bulb into your custom bedside lamp and turn it on. On your iPhone, open Apple's built-in <strong>Home</strong> app, tap <strong>+</strong> -&gt; <strong>Add Accessory</strong>, and scan the code printed on the bulb (or go to iPhone <strong>Settings -&gt; Wi-Fi -&gt; Set Up New Device</strong>) to join it to your 2.4 GHz Wi-Fi. Then tap <strong>Find Bulbs</strong> inside Solace's <strong>Bedroom Hub</strong> tab.</span>
+          <span><strong>LIFX Color Bulb (1 min):</strong> Screw the LIFX bulb into your bedside lamp and turn it on. On your iPhone, open Apple's built-in <strong>Home</strong> app, tap <strong>+</strong> -&gt; <strong>Add Accessory</strong>, and scan the code printed on the bulb to hand it your 2.4 GHz Wi-Fi password (no LIFX app needed). Then tap <strong>Find Bulbs</strong> inside Solace's <strong>Bedroom Hub</strong> tab on your PC.</span>
         </li>
         <li>
           <span class="step-num">3</span>
-          <span><strong>BestCon Wireless Remote Puck (1.5 min):</strong> Plug the puck into USB power where it can see your Fireplace and Wall AC. Do <em>not</em> use the BroadLink phone app. Make sure its blue LED blinks in bursts of 4 flashes with a pause (if it blinks super fast nonstop, hold the reset pin for 5 seconds until it switches to 4-blink bursts). Connect your Windows PC Wi-Fi to <strong>BroadLinkProv</strong>, type your home 2.4 GHz Wi-Fi name and password in Solace's <strong>Bedroom Hub</strong> tab, and click <strong>Connect Puck to Wi-Fi</strong>. Then tap <strong>Pair Button</strong> for your 4 Fireplace &amp; Wall AC buttons.</span>
+          <span><strong>BestCon Wireless Remote Puck (1.5 min):</strong> Plug the puck into USB power where it can see your Fireplace and Wall AC. Do <em>not</em> use the BroadLink phone app. Make sure its blue LED blinks in bursts of 4 flashes with a pause (if it blinks super fast nonstop, hold the reset pin for 5 seconds until it switches to 4-blink bursts). Connect your PC Wi-Fi to <strong>BroadLinkProv</strong>, type your home 2.4 GHz Wi-Fi name and password in Solace's <strong>Bedroom Hub</strong> tab, and click <strong>Connect Puck to Wi-Fi</strong>. Then reconnect to your home Wi-Fi and tap <strong>Pair Button</strong> for your 4 Fireplace &amp; Wall AC buttons.</span>
         </li>
         <li>
           <span class="step-num">4</span>
-          <span><strong>Coospo HW807 Soft Sleep-Switch Armband (15 sec):</strong> Strap it onto your upper forearm and press the center button once to turn it on. Your Windows PC Bedroom Hub finds it automatically (no Windows Bluetooth menu needed). Zero heart-rate readings are ever stored or flagged.</span>
+          <span><strong>Coospo HW807 Soft Sleep-Switch Armband (15 sec):</strong> Strap it onto your upper forearm and press the center button once to turn it on. Your PC Hub finds it automatically (no Windows Bluetooth menu needed). Zero heart-rate readings are ever stored or flagged.</span>
         </li>
         <li>
           <span class="step-num">5</span>
-          <span><strong>Roku TV, 5-Min Post-Wake Pandora &amp; 7:20 AM Master All-Off (1 min):</strong> On your Roku TV, enable <strong>Settings -&gt; System -&gt; Advanced system settings -&gt; Control by mobile apps -&gt; Enabled</strong> and <strong>Power -&gt; Fast TV Start</strong>, then click <strong>Find Roku TV</strong> in Solace. Sign into <strong>pandora.com</strong> in Edge/Chrome on your Windows PC (allow sound autoplay once for pandora.com), paste your station link into Solace, and check <strong>Schedules &amp; All-Off</strong> to confirm your <strong>7:20 AM Master All-Off</strong> is armed.</span>
+          <span><strong>Roku TV, 5-Min Post-Wake Pandora &amp; 7:20 AM Master All-Off (1 min):</strong> On your Roku TV, enable <strong>Settings -&gt; System -&gt; Advanced system settings -&gt; Control by mobile apps -&gt; Enabled</strong> and <strong>Power -&gt; Fast TV Start</strong>, then click <strong>Find Roku TV</strong> in Solace. Sign into <strong>pandora.com</strong> in Edge/Chrome on your PC (allow sound autoplay once for pandora.com), paste your station link into Solace, and check <strong>Schedules &amp; All-Off</strong> to confirm your <strong>7:20 AM Master All-Off</strong> is armed.</span>
         </li>
       </ul>
     </section>
@@ -344,6 +374,25 @@
         .then((r) => r.json())
         .then((d) => applyUser(d.user || null))
         .catch(() => applyUser(null));
+
+      fetch('http://localhost:8765/health')
+        .then((r) => r.json())
+        .then((st) => {
+          const b = $('dlHubLiveBanner');
+          if (!b || !st) return;
+          const build = Number(st.hubBuild || 0);
+          if (build >= 2026121306) {
+            b.style.display = 'block';
+            b.innerHTML = '<strong>Your Windows PC Helper is already up to date.</strong> All web app fixes load automatically with no reinstall needed, or you can re-download the installer above anytime.';
+          } else if (build > 0) {
+            b.style.display = 'block';
+            b.style.background = 'rgba(217,107,67,0.16)';
+            b.style.borderColor = 'rgba(217,107,67,0.45)';
+            b.style.color = '#f7d6c6';
+            b.innerHTML = '<strong>Update Recommended:</strong> Click <strong>Download Windows PC Installer</strong> above and run it once to update your background PC Helper.';
+          }
+        })
+        .catch(() => {});
 
       $('dlTabLogin').addEventListener('click', () => {
         mode = 'login';
