@@ -1910,7 +1910,7 @@ export class SolaceAudioEngine {
     return buf;
   }
 
-  async playGentleWakeChime(volumePct = 55, { fadeInSec = 6, durationSec = 0 } = {}) {
+  async playGentleWakeChime(volumePct = 55, { fadeInSec = 0.35, durationSec = 0 } = {}) {
     await this.ensureContext();
     this.stopWakeChime(0.25);
     this._dawnMotifMuted = true; // Step dawn marimba motif aside cleanly so wake melody never collides
@@ -1930,9 +1930,10 @@ export class SolaceAudioEngine {
     const master = this.ctx.createGain();
     const targetLin = Math.min(0.95, this._percentToLinear(Math.min(100, Number(volumePct || 55) + 12)) * 0.88);
     const now = this.ctx.currentTime;
-    const fadeSec = Math.max(1, Number(fadeInSec) || 6);
-    master.gain.setValueAtTime(fadeSec > 20 ? Math.max(0.0015, targetLin * 0.025) : 0.0001, now);
-    master.gain.exponentialRampToValueAtTime(Math.max(0.002, targetLin), now + fadeSec);
+    const rawFade = Number(fadeInSec);
+    const fadeSec = Math.max(0.25, Number.isFinite(rawFade) && rawFade > 0 ? rawFade : 0.35);
+    master.gain.setValueAtTime(0.001, now);
+    master.gain.linearRampToValueAtTime(Math.max(0.002, targetLin), now + fadeSec);
     master.connect(this.masterIn);
 
     const src = this.ctx.createBufferSource();
@@ -1997,20 +1998,25 @@ export class SolaceAudioEngine {
     });
   }
 
-  // ---- STAGE 3: GRADUAL DAWN RAIN, SOFT BIRDSONG & MELODIC ANTI-INERTIA WAKE SWELL (20 min before wake) ----
-  async startDawnChorus({ durationMin = 20, startVolPct = 14, maxVolPct = 68, preview = false } = {}) {
+  // ---- STAGE 3: MORNING RAIN & SOFT BIRDSONG AT WAKE-UP (GOES LIVE IMMEDIATELY AT 6:18 AM WITHOUT SLOW RAMP) ----
+  async startDawnChorus({ durationMin = 0, startVolPct = 68, maxVolPct = 68, instant = true, preview = false } = {}) {
     await this.ensureContext();
     this.stopDawnChorus(0.2);
 
     const now = this.ctx.currentTime;
-    const rampSec = preview ? 8 : Math.max(30, Number(durationMin || 20) * 60);
-    const startLin = Math.max(0.004, this._percentToLinear(startVolPct) * 0.72);
-    const endLin = Math.min(0.95, Math.max(startLin * 2.2, this._percentToLinear(Math.min(100, Number(maxVolPct || 68))) * 0.92));
+    const isInstant = Boolean(instant) || Number(durationMin) <= 0.2;
+    const rampSec = isInstant ? 0.35 : (preview ? 8 : Math.max(30, Number(durationMin || 20) * 60));
+    const endLin = Math.min(0.95, Math.max(0.01, this._percentToLinear(Math.min(100, Number(maxVolPct || 68))) * 0.92));
+    const startLin = isInstant ? endLin : Math.max(0.004, this._percentToLinear(startVolPct) * 0.72);
 
     const dawnGain = this.ctx.createGain();
-    dawnGain.gain.setValueAtTime(0.0002, now);
-    dawnGain.gain.exponentialRampToValueAtTime(startLin, now + 1.5);
-    dawnGain.gain.exponentialRampToValueAtTime(endLin, now + rampSec);
+    dawnGain.gain.setValueAtTime(0.001, now);
+    if (isInstant) {
+      dawnGain.gain.linearRampToValueAtTime(endLin, now + 0.35);
+    } else {
+      dawnGain.gain.exponentialRampToValueAtTime(startLin, now + 1.5);
+      dawnGain.gain.exponentialRampToValueAtTime(endLin, now + rampSec);
+    }
     dawnGain.connect(this.masterIn);
     this.dawnGain = dawnGain;
     this.dawnRunning = true;
@@ -2028,8 +2034,12 @@ export class SolaceAudioEngine {
 
     const rainLpf = this.ctx.createBiquadFilter();
     rainLpf.type = 'lowpass';
-    rainLpf.frequency.setValueAtTime(1900, now);
-    rainLpf.frequency.linearRampToValueAtTime(2800, now + rampSec);
+    if (isInstant) {
+      rainLpf.frequency.setValueAtTime(2800, now);
+    } else {
+      rainLpf.frequency.setValueAtTime(1900, now);
+      rainLpf.frequency.linearRampToValueAtTime(2800, now + rampSec);
+    }
 
     const rainGain = this.ctx.createGain();
     rainGain.gain.value = 0.44;
@@ -2068,12 +2078,12 @@ export class SolaceAudioEngine {
     const playWakeMotif = () => {
       if (!this.dawnRunning || !this.ctx || !this.dawnGain) return;
       const t = this.ctx.currentTime;
-      const frac = Math.min(1, (performance.now() - startedMs) / (rampSec * 1000));
+      const frac = isInstant ? 1 : Math.min(1, (performance.now() - startedMs) / (rampSec * 1000));
       const beatSec = 60 / 105; // Exact 105 BPM
 
       // Play soft natural morning birdsong along with warm rain
-      if (preview || frac >= 0.12) {
-        this._playSoftBirdCall(birdLpf, t + (preview ? 0.1 : 0.4), frac);
+      if (preview || isInstant || frac >= 0.12) {
+        this._playSoftBirdCall(birdLpf, t + (preview || isInstant ? 0.1 : 0.4), frac);
       }
 
       // Play subtle C-major 500 Hz melodic motifs until 6:20 AM full Wake Chime takes over (prevents collision!)
@@ -2105,7 +2115,7 @@ export class SolaceAudioEngine {
       this.dawnChirpTimer = setTimeout(playWakeMotif, Math.max(1800, waitMs));
     };
 
-    this.dawnChirpTimer = setTimeout(playWakeMotif, preview ? 350 : 2000);
+    this.dawnChirpTimer = setTimeout(playWakeMotif, preview || isInstant ? 350 : 2000);
   }
 
   stopDawnChorus(fadeSec = 1.2) {
