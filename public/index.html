@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261215c" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261215d" />
   <script>
     (function () {
-      var VER = '20261215c';
+      var VER = '20261215d';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -1331,9 +1331,9 @@
             <div class="slider-group">
               <div class="slider-head">
                 <span class="control-label">Start Heating BEFORE Wake Time (so room is warm when you wake)</span>
-                <span class="control-val" id="valHeatLead">10 min early</span>
+                <span class="control-val" id="valHeatLead">20 min early</span>
               </div>
-              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="10" />
+              <input type="range" id="rngHeatLead" min="0" max="60" step="5" value="20" />
             </div>
 
             <div style="margin:14px 0 8px;font-size:0.88rem;font-weight:600;">Choose Your Morning Heat Source</div>
@@ -1372,14 +1372,14 @@
               <div class="slider-group">
                 <div class="slider-head">
                   <span class="control-label">Turn Heat Off After Wake-Up</span>
-                  <span class="control-val" id="valHeatAutoOff">10 min after</span>
+                  <span class="control-val" id="valHeatAutoOff">60 min after</span>
                 </div>
-                <input type="range" id="rngHeatAutoOff" min="10" max="90" step="5" value="10" />
+                <input type="range" id="rngHeatAutoOff" min="10" max="90" step="5" value="60" />
               </div>
             </div>
 
             <div class="preheat-banner" id="preheatBanner">
-              Wake window starts at 6:15 AM → Solace switches Wall AC cooling off and starts <strong>Fireplace Heat</strong> at <strong>5:55 AM</strong> (20 min early).
+              Wake window starts at 6:20 AM: Solace switches Wall AC cooling off, starts <strong>Fireplace Heat</strong> at <strong>6:00 AM</strong> (20 min early), and keeps your room warm until <strong>7:20 AM</strong>.
             </div>
           </div>
 
@@ -1389,7 +1389,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Cold-Sleep Comfort &amp; Overheating Guard</h2>
-                  <p class="card-desc">Keeps your bedroom crisp and cold for sleep onset and the first 3 hours of deep sleep, blocks heat automatically if you are already warm, and pulses Fireplace Heat gently for 10 minutes (then turns it right back off) only when cool late-night restlessness threatens dream sleep.</p>
+                  <p class="card-desc">Keeps your bedroom crisp and cold for sleep onset and the first 3 hours of deep sleep, blocks heat automatically if you are already warm, and pulses Fireplace Heat gently for 4 minutes (then turns it right back off) only when cool late-night restlessness threatens dream sleep.</p>
                 </div>
                 <label class="switch"><input type="checkbox" id="chkAcEnabled" checked /><span class="switch-track"></span></label>
               </div>
@@ -2329,7 +2329,7 @@
           <div class="presleep-step-num">2</div>
           <div class="presleep-step-body">
             <div class="presleep-step-title">Fireplace Heat OFF (Flames Are Fine)</div>
-            <div class="presleep-step-desc">Make sure fireplace heat is OFF right now so your morning pre-heat toggle turns heat ON cleanly (and shuts it back off 10 min after wake).</div>
+            <div class="presleep-step-desc" id="preSleepFireplaceDesc">Make sure fireplace heat is OFF right now so your 6:00 AM warm-up turns heat ON cleanly and keeps your room warm until your 7:20 AM shutoff.</div>
           </div>
         </div>
 
@@ -2368,6 +2368,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261215c"></script>
+  <script type="module" src="/js/app.js?v=20261215d"></script>
 </body>
 </html>
