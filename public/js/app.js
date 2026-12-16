@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215e';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215e';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215e';
-import { BleArmbandManager } from './ble-armband.js?v=20261215e';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215e';
-import { OvernightSimulator } from './simulator.js?v=20261215e';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215e';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261216a';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261216a';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261216a';
+import { BleArmbandManager } from './ble-armband.js?v=20261216a';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261216a';
+import { OvernightSimulator } from './simulator.js?v=20261216a';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261216a';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -1242,7 +1242,7 @@ class SolaceApp {
       payload = {
         durationMin: this.settings.sunriseDurationMin,
         startPct: this.settings.sunriseStartPct,
-        maxPct: Math.min(100, this.settings.sunriseMaxPct || 92),
+        maxPct: Math.min(100, this.settings.sunriseMaxPct || 100),
         endWarmthK: this.settings.sunriseEndWarmthK,
       };
     } else if (action === 'preheat_start') {
@@ -1788,8 +1788,9 @@ class SolaceApp {
       $('btnPreviewDawn').textContent = 'Stop Dawn Preview';
       await this.audio.startDawnChorus({
         preview: true,
-        startVolPct: 12,
-        maxVolPct: this.settings.dawnChorusMaxVolPct ?? 48,
+        instant: true,
+        startVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
+        maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
       });
       this._toast('Previewing gentle morning rain and dawn songbirds...');
     });
@@ -3745,7 +3746,7 @@ class SolaceApp {
       Number(v) <= 1600 ? `${v}K Pure Red` : Number(v) <= 2000 ? `${v}K Deep Red-Amber` : `${v}K Warm Sunset`
     );
     setRange('rngSunriseMin', 'valSunriseMin', s.sunriseDurationMin, (v) => `${v} min`);
-    setRange('rngSunriseMax', 'valSunriseMax', Math.min(100, s.sunriseMaxPct || 92), (v) => `${v}%`);
+    setRange('rngSunriseMax', 'valSunriseMax', Math.min(100, s.sunriseMaxPct || 100), (v) => `${v}%`);
     setRange('rngHeatLead', 'valHeatLead', s.heatLeadTimeMin, (v) => `${v} min early`);
     setRange('rngAcBoostOff', 'valAcBoostOff', s.heatAcBoostShutoffMin, (v) => `${v} min`);
     setRange('rngHeatAutoOff', 'valHeatAutoOff', s.heatAutoOffAfterWakeMin, (v) => `${v} min after`);
@@ -4074,14 +4075,14 @@ class SolaceApp {
       {
         time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
         name: 'Slow Dawn & Warm Room',
-        note: `${s.sunriseDurationMin}m purple-orange dawn to ${Math.min(100, s.sunriseMaxPct || 92)}% 5000K + ${s.heatLeadTimeMin}m pre-heat`,
+        note: `${s.sunriseDurationMin}m purple-orange dawn to ${Math.min(100, s.sunriseMaxPct || 100)}% 5000K + ${s.heatLeadTimeMin}m pre-heat`,
         active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
         time: `${this._fmtHM(wakeMin)} to ${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))}`,
         name: s.pandoraEnabled
-          ? `${Math.min(100, s.sunriseMaxPct || 92)}% Morning Sun & Warm Room`
-          : `${Math.min(100, s.sunriseMaxPct || 92)}% Natural Morning Sun`,
+          ? `${Math.min(100, s.sunriseMaxPct || 100)}% Morning Sun & Warm Room`
+          : `${Math.min(100, s.sunriseMaxPct || 100)}% Natural Morning Sun`,
         note: s.pandoraEnabled
           ? `Fireplace stays warm until ${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))} All-Off • Pandora +${pandoraDelay}m after armband off`
           : `Fireplace stays warm until ${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))} All-Off • speaker reverts to normal volume`,
