@@ -19,7 +19,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612151,
+  settingsRev: 202612152,
   // Schedule & Wake Window
   bedtime: '22:30',
   wakeWindowStart: '06:20',
@@ -84,7 +84,7 @@ export const DEFAULT_SETTINGS = {
   sunriseEnabled: true,
   sunriseDurationMin: 15,
   sunriseStartPct: 1,
-  sunriseMaxPct: 85,
+  sunriseMaxPct: 92,
   sunriseEndWarmthK: 5000,
   liveLightBriPct: 85,
   liveLightWarmthPct: 85,
@@ -583,8 +583,8 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
   const base = mergeSettings(baseObj);
   const rawPatch = patchObj && typeof patchObj === 'object' ? patchObj : {};
   const isStaleFullOverwrite =
-    Number(base.settingsRev || 0) >= 202612151 &&
-    rawPatch.settingsRev === undefined &&
+    Number(base.settingsRev || 0) >= 202612152 &&
+    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612152) &&
     'onsetSoundMode' in rawPatch &&
     'syncedPacerEnabled' in rawPatch &&
     'weeklySchedule' in rawPatch;
@@ -604,6 +604,7 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
       'acColdGuardTimerFallback',
       'wakeWindowStart',
       'wakeWindowEnd',
+      'sunriseMaxPct',
       'settingsRev',
     ].forEach((k) => delete patch[k]);
   }
@@ -694,6 +695,10 @@ function mergeSettings(rawJson) {
       };
       merged.settingsRev = 202612151;
     }
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612152) {
+      merged.sunriseMaxPct = 92;
+      merged.settingsRev = 202612152;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -709,7 +714,7 @@ async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
     return mergeSettings(null);
   }
   const merged = mergeSettings(parsed);
-  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612151) {
+  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612152) {
     const serialized = JSON.stringify(merged);
     const nowIso = new Date().toISOString();
     try {
