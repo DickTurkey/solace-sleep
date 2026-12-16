@@ -540,7 +540,7 @@ export class OvernightSleepEngine {
 
       if (!this.didSunrise && minsUntilWake <= sunriseDur && minsUntilWake >= -15) {
         const remMin = Math.max(2, Math.round(minsUntilWake > 0 ? minsUntilWake : 2));
-        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 85);
+        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 92);
         this.didSunrise = true;
         this.asleepConfirmed = true;
         this.sunriseElapsedSec = this.simElapsedSec;
@@ -922,7 +922,7 @@ export class OvernightSleepEngine {
       this.didSunrise = true;
       this.asleepConfirmed = true;
       this.sunriseElapsedSec = 0;
-      const maxPct = Math.min(100, this.settings.sunriseMaxPct || 85);
+      const maxPct = Math.min(100, this.settings.sunriseMaxPct || 92);
       const startPctNow = Math.max(
         this.settings.sunriseStartPct || 1,
         Math.round(1 + (pos.sunriseProgress || 0) * (maxPct - 1))
@@ -1531,7 +1531,7 @@ export class OvernightSleepEngine {
       const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 20));
       const sunriseStartMin = Math.max(5, wakeUpMin - sunriseDur);
       if (!this.didSunrise && elapsedMin >= sunriseStartMin) {
-        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 85);
+        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 92);
         this.didSunrise = true;
         this.sunriseElapsedSec = this.simElapsedSec;
         this.cancelOnsetRampTimer();
