@@ -260,9 +260,9 @@ export const AdaptiveSleepCoach = {
         settings.sunriseEndWarmthK = 5000;
         changes.push('set wake-time sunlight to crisp 5000K');
       }
-      if ((settings.sunriseMaxPct || 92) < 92) {
-        settings.sunriseMaxPct = 92;
-        changes.push('raised wake-time peak sunrise to 92% natural morning sunlight');
+      if ((settings.sunriseMaxPct || 100) < 100) {
+        settings.sunriseMaxPct = 100;
+        changes.push('raised wake-time peak sunrise to 100% natural morning sunlight');
       }
       if (changes.length === 0) {
         const nextHeat = clamp((settings.heatLeadTimeMin || 10) + 5, 5, 25);
