@@ -25,7 +25,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612152,
+  settingsRev: 202612161,
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
@@ -89,7 +89,7 @@ export const DEFAULT_SETTINGS = {
   sunriseEnabled: true,
   sunriseDurationMin: 15,
   sunriseStartPct: 1,
-  sunriseMaxPct: 92,
+  sunriseMaxPct: 100,
   sunriseEndWarmthK: 5000, // Crisp natural morning sunlight (strong 480nm melanopic peak without harsh 6500K glare)
   liveLightBriPct: 85,
   liveLightWarmthPct: 85,
@@ -262,7 +262,7 @@ export function mergeWithDefaults(raw = {}) {
   merged.weekendExtraHours = Math.min(6, Math.max(0.5, Number(merged.weekendExtraHours ?? 3)));
   merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, Number(merged.allNightWhisperFloorPct ?? 55)));
   merged.syncedPacerDepthPct = Math.min(75, Math.max(10, Number(merged.syncedPacerDepthPct ?? 36)));
-  merged.sunriseMaxPct = Math.min(100, Math.max(20, Number(merged.sunriseMaxPct ?? 92)));
+  merged.sunriseMaxPct = Math.min(100, Math.max(20, Number(merged.sunriseMaxPct ?? 100)));
   merged.masterAllOffTargets = {
     ...DEFAULT_SETTINGS.masterAllOffTargets,
     ...((raw && raw.masterAllOffTargets) || {}),
@@ -333,6 +333,11 @@ export function mergeWithDefaults(raw = {}) {
   if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612152) {
     merged.sunriseMaxPct = 92;
     merged.settingsRev = 202612152;
+  }
+  // One-time upgrade migration to Release 202612161 (raise wake-up sunrise peak to full 100%)
+  if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612161) {
+    merged.sunriseMaxPct = 100;
+    merged.settingsRev = 202612161;
   }
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
