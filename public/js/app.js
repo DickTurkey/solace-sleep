@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215a';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215a';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215a';
-import { BleArmbandManager } from './ble-armband.js?v=20261215a';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215a';
-import { OvernightSimulator } from './simulator.js?v=20261215a';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215a';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215b';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215b';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215b';
+import { BleArmbandManager } from './ble-armband.js?v=20261215b';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215b';
+import { OvernightSimulator } from './simulator.js?v=20261215b';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215b';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -2933,12 +2933,12 @@ class SolaceApp {
       }
       const hubOutdated = Number(st.hubBuild || 0) < LATEST_HUB_BUILD;
       if ($('btnTopDownload')) {
-        $('btnTopDownload').style.display = info.mode === 'local' && !hubOutdated ? 'none' : '';
-        $('btnTopDownload').textContent = hubOutdated ? 'Update PC Helper' : 'Download App';
+        $('btnTopDownload').style.display = '';
+        $('btnTopDownload').textContent = hubOutdated ? 'Update PC Helper (.exe)' : 'Download PC Helper';
       }
       if ($('btnSideDownload')) {
-        $('btnSideDownload').style.display = info.mode === 'local' && !hubOutdated ? 'none' : '';
-        $('btnSideDownload').textContent = hubOutdated ? 'Update PC Helper (10-Sec Setup)' : 'Download PC Hub & Mobile App';
+        $('btnSideDownload').style.display = '';
+        $('btnSideDownload').textContent = hubOutdated ? 'Update PC Helper (.exe)' : 'Download PC Helper (.exe)';
       }
 
       // Automatic Background Self-Healing Discovery: if bulb or puck count is 0 while Hub is online, scan automatically!
