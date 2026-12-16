@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215b';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215b';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215b';
-import { BleArmbandManager } from './ble-armband.js?v=20261215b';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215b';
-import { OvernightSimulator } from './simulator.js?v=20261215b';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215b';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215c';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215c';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215c';
+import { BleArmbandManager } from './ble-armband.js?v=20261215c';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215c';
+import { OvernightSimulator } from './simulator.js?v=20261215c';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215c';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -1235,7 +1235,7 @@ class SolaceApp {
       payload = {
         durationMin: this.settings.sunriseDurationMin,
         startPct: this.settings.sunriseStartPct,
-        maxPct: Math.min(100, this.settings.sunriseMaxPct || 70),
+        maxPct: Math.min(100, this.settings.sunriseMaxPct || 92),
         endWarmthK: this.settings.sunriseEndWarmthK,
       };
     } else if (action === 'preheat_start') {
@@ -3735,7 +3735,7 @@ class SolaceApp {
       Number(v) <= 1600 ? `${v}K Pure Red` : Number(v) <= 2000 ? `${v}K Deep Red-Amber` : `${v}K Warm Sunset`
     );
     setRange('rngSunriseMin', 'valSunriseMin', s.sunriseDurationMin, (v) => `${v} min`);
-    setRange('rngSunriseMax', 'valSunriseMax', Math.min(100, s.sunriseMaxPct || 70), (v) => `${v}%`);
+    setRange('rngSunriseMax', 'valSunriseMax', Math.min(100, s.sunriseMaxPct || 92), (v) => `${v}%`);
     setRange('rngHeatLead', 'valHeatLead', s.heatLeadTimeMin, (v) => `${v} min early`);
     setRange('rngAcBoostOff', 'valAcBoostOff', s.heatAcBoostShutoffMin, (v) => `${v} min`);
     setRange('rngHeatAutoOff', 'valHeatAutoOff', s.heatAutoOffAfterWakeMin, (v) => `${v} min after`);
@@ -4044,14 +4044,14 @@ class SolaceApp {
       {
         time: `${this._fmtHM(sunriseStartMin)} / ${this._fmtHM(heatMin)}`,
         name: 'Slow Dawn & Warm Room',
-        note: `${s.sunriseDurationMin}m purple-orange dawn to ${Math.min(100, s.sunriseMaxPct || 85)}% 5000K + ${s.heatLeadTimeMin}m pre-heat`,
+        note: `${s.sunriseDurationMin}m purple-orange dawn to ${Math.min(100, s.sunriseMaxPct || 92)}% 5000K + ${s.heatLeadTimeMin}m pre-heat`,
         active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
         time: `${this._fmtHM(wakeMin)} (+${pandoraDelay}m)`,
         name: s.pandoraEnabled
-          ? `${Math.min(100, s.sunriseMaxPct || 85)}% Morning Sun & Pandora`
-          : `${Math.min(100, s.sunriseMaxPct || 85)}% Natural Morning Sun`,
+          ? `${Math.min(100, s.sunriseMaxPct || 92)}% Morning Sun & Pandora`
+          : `${Math.min(100, s.sunriseMaxPct || 92)}% Natural Morning Sun`,
         note: s.pandoraEnabled
           ? `5000K morning sun, speaker reverts to normal volume, Pandora +${pandoraDelay}m after armband off`
           : '5000K natural morning sun + speaker reverts to normal volume',
