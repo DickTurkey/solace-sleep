@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215c';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215c';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215c';
-import { BleArmbandManager } from './ble-armband.js?v=20261215c';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215c';
-import { OvernightSimulator } from './simulator.js?v=20261215c';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215c';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215d';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215d';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215d';
+import { BleArmbandManager } from './ble-armband.js?v=20261215d';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215d';
+import { OvernightSimulator } from './simulator.js?v=20261215d';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215d';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -686,6 +686,13 @@ class SolaceApp {
       } else {
         $('preSleepScheduleBanner').innerHTML = `<strong>${activeMeta.label} Bedtime Catch-Up:</strong> Lamp goes <strong>straight to 1% dark sleep red</strong> (shutting 100% off + powering off Roku TV once asleep) and starts your sleep audio at <strong>${pos.bedtimeVol}%</strong> right now. Morning wake: <strong>${wakeLabel}</strong>.`;
       }
+    }
+
+    if ($('preSleepFireplaceDesc')) {
+      const heatLead = Math.max(3, Number(this.settings.heatLeadTimeMin || 20));
+      const heatStartLabel = this._fmtHM((pos.wakeMin - heatLead + 1440) % 1440);
+      const heatOffLabel = this._fmtHM(this._getEffectiveHeatOffClockMin(activeKey, pos.wakeMin));
+      $('preSleepFireplaceDesc').textContent = `Make sure fireplace heat is OFF right now so your ${heatStartLabel} warm-up turns heat ON cleanly and keeps your room warm until your ${heatOffLabel} shutoff.`;
     }
 
     const st = this.lastHubStatus || {};
@@ -1797,7 +1804,10 @@ class SolaceApp {
       this._renderNightTimeline();
     });
     this._bindRange('rngAcBoostOff', 'valAcBoostOff', 'heatAcBoostShutoffMin', (v) => `${v} min`, () => this._renderPreHeatBanner());
-    this._bindRange('rngHeatAutoOff', 'valHeatAutoOff', 'heatAutoOffAfterWakeMin', (v) => `${v} min after`);
+    this._bindRange('rngHeatAutoOff', 'valHeatAutoOff', 'heatAutoOffAfterWakeMin', (v) => `${v} min after`, () => {
+      this._renderPreHeatBanner();
+      this._renderNightTimeline();
+    });
 
     $('heatSourceGrid').addEventListener('click', (e) => {
       const card = e.target.closest('[data-heat]');
@@ -2568,6 +2578,13 @@ class SolaceApp {
     }
     this._toast(res.message || 'Close the Alfolive app on your phone once and tap Connect Corner Lamp again.');
   }
+
+    if ($('preSleepFireplaceDesc')) {
+      const heatLead = Math.max(3, Number(this.settings.heatLeadTimeMin || 20));
+      const heatStartLabel = this._fmtHM((pos.wakeMin - heatLead + 1440) % 1440);
+      const heatOffLabel = this._fmtHM(this._getEffectiveHeatOffClockMin(activeKey, pos.wakeMin));
+      $('preSleepFireplaceDesc').textContent = `Make sure fireplace heat is OFF right now so your ${heatStartLabel} warm-up turns heat ON cleanly and keeps your room warm until your ${heatOffLabel} shutoff.`;
+    }
 
   _renderRemotesStatusBadges(forceShowCandidates = false) {
     const st = this.lastHubStatus || {};
@@ -3959,6 +3976,25 @@ class SolaceApp {
     });
   }
 
+  _getEffectiveHeatOffClockMin(dayKey, wakeMin) {
+    const s = this.settings || {};
+    const baseOffAfter = Math.max(10, Number(s.heatAutoOffAfterWakeMin ?? 60));
+    let offMin = (wakeMin + baseOffAfter) % 1440;
+    if (s.masterAllOffEnabled !== false) {
+      let masterMin = this._parseHM(s.masterAllOffTime || '07:20', '07:20');
+      const isWeekend = dayKey === 'sat' || dayKey === 'sun';
+      if (isWeekend && s.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
+        const wkShift = this._parseHM(s.weekendWakeStart || '10:30', '10:30') - this._parseHM(s.wakeWindowStart || '06:20', '06:20');
+        if (wkShift > 0) masterMin = (masterMin + wkShift) % 1440;
+      }
+      const delta = (masterMin - wakeMin + 1440) % 1440;
+      if (delta >= 15 && delta <= 180) {
+        offMin = masterMin;
+      }
+    }
+    return offMin;
+  }
+
   _renderPreHeatBanner() {
     const s = this.settings;
     const banner = $('preheatBanner');
@@ -3972,6 +4008,7 @@ class SolaceApp {
     const dayCfg = this.sleepEngine.getDayScheduleForKey(activeKey, s);
     const wakeStart = dayCfg.wakeMin;
     const heatStart = (wakeStart - s.heatLeadTimeMin + 1440) % 1440;
+    const heatOffMin = this._getEffectiveHeatOffClockMin(activeKey, wakeStart);
     const srcText =
       s.heatSource === 'both_boost'
         ? `<strong>Fireplace Heat + Wall AC Boost</strong> (AC shuts off after ${s.heatAcBoostShutoffMin} min)`
@@ -4015,7 +4052,7 @@ class SolaceApp {
       const previewTag = shownKey !== tonightKey
         ? ` (Previewing <strong>${shownMeta.label}</strong> below; active tonight is <strong>${tonightMeta.label}</strong> waking at <strong>${this._fmtHM(tonightCfg.wakeMin)}</strong>.)`
         : '';
-      $('weekendModeNote').innerHTML = `<strong>${shownMeta.label}:</strong> ${sunsetDur}-min sunset fade &amp; slow audio swell (<strong>${this._fmtHM(sunsetStartMin)}</strong> to <strong>${this._fmtHM(bedMin)}</strong>, ${windFloorVol}% &rarr; ${bedtimeVol}%) &bull; Dawn sunrise (<strong>${this._fmtHM(sunriseStartMin)}</strong>) &bull; Fireplace warm-up (<strong>${this._fmtHM(heatMin)}</strong>) &bull; Wake-up (<strong>${this._fmtHM(wakeMin)}</strong>).${previewTag}`;
+      $('weekendModeNote').innerHTML = `<strong>${shownMeta.label}:</strong> ${sunsetDur}-min sunset fade &amp; slow audio swell (<strong>${this._fmtHM(sunsetStartMin)}</strong> to <strong>${this._fmtHM(bedMin)}</strong>, ${windFloorVol}% &rarr; ${bedtimeVol}%) &bull; Fireplace warm-up (<strong>${this._fmtHM(heatMin)}</strong> to <strong>${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))}</strong>) &bull; Dawn sunrise (<strong>${this._fmtHM(sunriseStartMin)}</strong>) &bull; Wake-up (<strong>${this._fmtHM(wakeMin)}</strong>).${previewTag}`;
     }
 
     const steps = [
@@ -4048,13 +4085,13 @@ class SolaceApp {
         active: activePhase === PHASES.WAKE_PREHEAT || activePhase === PHASES.SUNRISE_WAKE,
       },
       {
-        time: `${this._fmtHM(wakeMin)} (+${pandoraDelay}m)`,
+        time: `${this._fmtHM(wakeMin)} to ${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))}`,
         name: s.pandoraEnabled
-          ? `${Math.min(100, s.sunriseMaxPct || 92)}% Morning Sun & Pandora`
+          ? `${Math.min(100, s.sunriseMaxPct || 92)}% Morning Sun & Warm Room`
           : `${Math.min(100, s.sunriseMaxPct || 92)}% Natural Morning Sun`,
         note: s.pandoraEnabled
-          ? `5000K morning sun, speaker reverts to normal volume, Pandora +${pandoraDelay}m after armband off`
-          : '5000K natural morning sun + speaker reverts to normal volume',
+          ? `Fireplace stays warm until ${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))} All-Off • Pandora +${pandoraDelay}m after armband off`
+          : `Fireplace stays warm until ${this._fmtHM(this._getEffectiveHeatOffClockMin(shownKey, wakeMin))} All-Off • speaker reverts to normal volume`,
         active: false,
       },
     ];
