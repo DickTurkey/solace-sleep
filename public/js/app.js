@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215d';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215d';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215d';
-import { BleArmbandManager } from './ble-armband.js?v=20261215d';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215d';
-import { OvernightSimulator } from './simulator.js?v=20261215d';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215d';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261215e';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261215e';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261215e';
+import { BleArmbandManager } from './ble-armband.js?v=20261215e';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261215e';
+import { OvernightSimulator } from './simulator.js?v=20261215e';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261215e';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -2579,13 +2579,6 @@ class SolaceApp {
     this._toast(res.message || 'Close the Alfolive app on your phone once and tap Connect Corner Lamp again.');
   }
 
-    if ($('preSleepFireplaceDesc')) {
-      const heatLead = Math.max(3, Number(this.settings.heatLeadTimeMin || 20));
-      const heatStartLabel = this._fmtHM((pos.wakeMin - heatLead + 1440) % 1440);
-      const heatOffLabel = this._fmtHM(this._getEffectiveHeatOffClockMin(activeKey, pos.wakeMin));
-      $('preSleepFireplaceDesc').textContent = `Make sure fireplace heat is OFF right now so your ${heatStartLabel} warm-up turns heat ON cleanly and keeps your room warm until your ${heatOffLabel} shutoff.`;
-    }
-
   _renderRemotesStatusBadges(forceShowCandidates = false) {
     const st = this.lastHubStatus || {};
     const tgt = this.settings.liveLightTarget || 'both';
@@ -4015,7 +4008,7 @@ class SolaceApp {
         : s.heatSource === 'ac_heat_only'
           ? '<strong>Wall AC Heat</strong>'
           : '<strong>Fireplace Heat</strong> (flames stay on)';
-    banner.innerHTML = `Upcoming wake for <strong>${activeMeta.label}</strong> is <strong>${this._fmtHM(wakeStart)}</strong>: Solace shuts off AC cooling and starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early) so your room is already warm when you wake.`;
+    banner.innerHTML = `Upcoming wake for <strong>${activeMeta.label}</strong> is <strong>${this._fmtHM(wakeStart)}</strong>: Solace shuts off AC cooling, starts ${srcText} at <strong>${this._fmtHM(heatStart)}</strong> (${s.heatLeadTimeMin} min early), and keeps your room warm until <strong>${this._fmtHM(heatOffMin)}</strong>.`;
     this._updateQuickLabels();
   }
 
