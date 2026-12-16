@@ -384,25 +384,24 @@ export class OvernightSleepEngine {
   _startWakeSound(logMsg) {
     if (this.didWakeChime) return;
     this.didWakeChime = true;
-    const leadMin = this._wakeSoundLeadMin();
-    const fadeInSec = Math.max(30, Math.round(leadMin * 60));
-    const rampMin = leadMin + 1;
     if (!this.didMorningBoost) {
       this.didMorningBoost = true;
-      this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: rampMin });
+      this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: 0 });
     }
     if (this.settings.dawnChorusEnabled !== false) {
+      const targetDawnVol = this.settings.dawnChorusMaxVolPct ?? 68;
       this._roomAction('dawn_chorus_start', {
-        durationMin: rampMin,
-        startVolPct: 4,
-        maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
+        durationMin: 0,
+        instant: true,
+        startVolPct: targetDawnVol,
+        maxVolPct: targetDawnVol,
       });
     }
     if (this.settings.wakeChimeEnabled) {
       this._roomAction('wake_chime', {
         volumePct: this.settings.wakeChimeVolumePct,
-        fadeInSec,
-        durationSec: fadeInSec + 180,
+        fadeInSec: 0.35,
+        durationSec: 300,
       });
     }
     this._logEvent(logMsg);
@@ -540,7 +539,7 @@ export class OvernightSleepEngine {
 
       if (!this.didSunrise && minsUntilWake <= sunriseDur && minsUntilWake >= -15) {
         const remMin = Math.max(2, Math.round(minsUntilWake > 0 ? minsUntilWake : 2));
-        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 92);
+        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 100);
         this.didSunrise = true;
         this.asleepConfirmed = true;
         this.sunriseElapsedSec = this.simElapsedSec;
@@ -575,7 +574,7 @@ export class OvernightSleepEngine {
         minsUntilWake <= this._wakeSoundLeadMin() &&
         minsUntilWake >= -20
       ) {
-        this._startWakeSound('Wake sounds started quietly before wake time and are slowly getting louder: gentle 105 BPM melody with soft birdsong.');
+        this._startWakeSound('Wake audio went live at full wake volume (2 min before wake): 105 BPM C-Major melody and morning birdsong.');
       }
 
       // Safety shutoff for morning dawn/wake audio + volume boost revert if armband wasn't worn
@@ -922,7 +921,7 @@ export class OvernightSleepEngine {
       this.didSunrise = true;
       this.asleepConfirmed = true;
       this.sunriseElapsedSec = 0;
-      const maxPct = Math.min(100, this.settings.sunriseMaxPct || 92);
+      const maxPct = Math.min(100, this.settings.sunriseMaxPct || 100);
       const startPctNow = Math.max(
         this.settings.sunriseStartPct || 1,
         Math.round(1 + (pos.sunriseProgress || 0) * (maxPct - 1))
@@ -1531,7 +1530,7 @@ export class OvernightSleepEngine {
       const sunriseDur = Math.max(10, Number(this.settings.sunriseDurationMin || 20));
       const sunriseStartMin = Math.max(5, wakeUpMin - sunriseDur);
       if (!this.didSunrise && elapsedMin >= sunriseStartMin) {
-        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 92);
+        const maxPct = Math.min(100, this.settings.sunriseMaxPct || 100);
         this.didSunrise = true;
         this.sunriseElapsedSec = this.simElapsedSec;
         this.cancelOnsetRampTimer();
@@ -1552,39 +1551,23 @@ export class OvernightSleepEngine {
             endWarmthK: this.settings.sunriseEndWarmthK || 5000,
           });
         }
-        if (this.settings.dawnChorusEnabled !== false) {
-          if (!this.didMorningBoost) {
-            this.didMorningBoost = true;
-            this._roomAction('morning_volume_boost', {
-              deltaPct: this.settings.morningVolumeBoostPct ?? 20,
-              rampDurationMin: sunriseDur,
-            });
-          }
-          this._roomAction('dawn_chorus_start', {
-            durationMin: sunriseDur,
-            startVolPct: 14,
-            maxVolPct: this.settings.dawnChorusMaxVolPct ?? 68,
-          });
-          this._logEvent('Dawn wake audio started (+20% morning speaker boost): gentle rain, soft birdsong, and 105 BPM 500 Hz melodic wake swell.');
-        }
       }
 
       if (this.didSunrise && this.sunriseElapsedSec !== null) {
         const sinceSunriseMin = (this.simElapsedSec - this.sunriseElapsedSec) / 60;
+        const wakeAudioTriggerMin = Math.max(1, sunriseDur - this._wakeSoundLeadMin());
         const nearFullDawn = sinceSunriseMin >= Math.max(5, sunriseDur - 10);
         const lightSleepSurfaced =
           this.settings.smartLightSleepWake &&
           nearFullDawn &&
           ((reading.movement ?? 0) >= 10 || (reading.hr !== null && this.lowestHr !== null && reading.hr >= this.lowestHr + 5));
 
-        if (!this.didWakeChime && this.settings.wakeChimeEnabled && (sinceSunriseMin >= sunriseDur || lightSleepSurfaced)) {
-          this.didWakeChime = true;
-          if (!this.didMorningBoost) {
-            this.didMorningBoost = true;
-            this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: 0 });
-          }
-          this._roomAction('wake_chime', { volumePct: this.settings.wakeChimeVolumePct });
-          this._logEvent('Morning wake time reached at full natural daylight: playing gentle 105 BPM wake melody.');
+        if (
+          !this.didWakeChime &&
+          (this.settings.wakeChimeEnabled || this.settings.dawnChorusEnabled !== false) &&
+          (sinceSunriseMin >= wakeAudioTriggerMin || lightSleepSurfaced)
+        ) {
+          this._startWakeSound('Wake audio went live at full wake volume (2 min before wake): 105 BPM C-Major melody and morning birdsong.');
         }
         if (!this.didWakeAudioAutoStop && sinceSunriseMin >= sunriseDur + 20) {
           this.didWakeAudioAutoStop = true;
@@ -1624,7 +1607,7 @@ export class OvernightSleepEngine {
         minsLeft >= 0 &&
         ((reading.movement ?? 0) >= 10 || (reading.hr !== null && this.lowestHr !== null && reading.hr >= this.lowestHr + 5))
       ) {
-        this._startWakeSound('Light sleep surfaced near wake time: wake sounds started quietly and are slowly getting louder.');
+        this._startWakeSound('Light sleep surfaced near wake time: wake audio went live at full wake volume.');
       }
     }
 
