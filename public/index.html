@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261215e" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261216a" />
   <script>
     (function () {
-      var VER = '20261215e';
+      var VER = '20261216a';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -265,7 +265,7 @@
                   <div class="preset-chip-row">
                     <button class="btn btn-sm" type="button" data-light-preset="0,0">Off</button>
                     <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
-                    <button class="btn btn-sm" type="button" data-light-preset="92,80">92% Dawn</button>
+                    <button class="btn btn-sm" type="button" data-light-preset="100,80">100% Dawn</button>
                     <button class="btn btn-sm" type="button" data-light-preset="100,100">100% Full</button>
                     <button class="btn btn-sm btn-primary" type="button" id="btnOpenLightStudio">Color Studio</button>
                   </div>
@@ -1289,9 +1289,9 @@
                 <div class="slider-group">
                   <div class="slider-head">
                     <span class="control-label">Peak Morning Sunrise Brightness (up to 100%)</span>
-                    <span class="control-val" id="valSunriseMax">92%</span>
+                    <span class="control-val" id="valSunriseMax">100%</span>
                   </div>
-                  <input type="range" id="rngSunriseMax" min="20" max="100" step="1" value="92" />
+                  <input type="range" id="rngSunriseMax" min="20" max="100" step="1" value="100" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -1302,15 +1302,15 @@
                 </div>
                 <div class="control-row">
                   <div>
-                    <div class="control-label">Gradual Morning Rain &amp; Birdsong With Sunrise</div>
-                    <div class="control-help">Starts whisper-quiet at 6:00 AM with your sunrise light and swells gently until 6:20 AM wake-up (no abrupt alarm spike).</div>
+                    <div class="control-label">Morning Rain &amp; Birdsong at Wake-Up (6:18 AM)</div>
+                    <div class="control-help">Goes live right at 6:18 AM (2 minutes before wake-up) at full morning volume with no slow fade-in ramp.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkDawnChorus" checked /><span class="switch-track"></span></label>
                 </div>
                 <div class="control-row">
                   <div>
-                    <div class="control-label">Melodic Anti-Grogginess Wake Melody</div>
-                    <div class="control-help">Gentle 105 BPM melodic morning phrase (~500 Hz, McFarlane 2020) proven to clear grogginess better than harsh alarms.</div>
+                    <div class="control-label">Melodic Anti-Grogginess Wake Melody (6:18 AM)</div>
+                    <div class="control-help">105 BPM C-Major morning phrase (~500 Hz, McFarlane 2020) that goes live immediately at 6:18 AM so you never get used to a slow ramp and drift back to sleep.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkWakeChime" checked /><span class="switch-track"></span></label>
                 </div>
@@ -2368,6 +2368,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261215e"></script>
+  <script type="module" src="/js/app.js?v=20261216a"></script>
 </body>
 </html>
