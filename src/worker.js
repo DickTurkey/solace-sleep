@@ -1081,11 +1081,20 @@ export default {
         }
         return renderPrivateGateHtml(ownerExists);
       }
+      if (pathname === '/downloads' || pathname === '/downloads/') {
+        const redir = new URL('/download', request.url);
+        return withStealthHeaders(Response.redirect(redir.toString(), 302));
+      }
       const assetResp = await env.ASSETS.fetch(request);
-      const isHtmlAsset = pathname === '/' || pathname.endsWith('.html') || pathname === '/sw.js';
+      const isHtmlAsset =
+        pathname === '/' ||
+        pathname === '/download' ||
+        pathname === '/download/' ||
+        pathname.endsWith('.html') ||
+        pathname === '/sw.js';
       if (isHtmlAsset) {
         const hdrs = new Headers(assetResp.headers);
-        hdrs.set('cache-control', 'private, no-cache');
+        hdrs.set('cache-control', 'private, no-store');
         return withStealthHeaders(new Response(assetResp.body, { status: assetResp.status, statusText: assetResp.statusText, headers: hdrs }));
       }
       return withStealthHeaders(assetResp);
