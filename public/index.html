@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261215b" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261215c" />
   <script>
     (function () {
-      var VER = '20261215b';
+      var VER = '20261215c';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -265,7 +265,7 @@
                   <div class="preset-chip-row">
                     <button class="btn btn-sm" type="button" data-light-preset="0,0">Off</button>
                     <button class="btn btn-sm" type="button" data-light-preset="1,0">1% Sleep Red</button>
-                    <button class="btn btn-sm" type="button" data-light-preset="85,80">85% Dawn</button>
+                    <button class="btn btn-sm" type="button" data-light-preset="92,80">92% Dawn</button>
                     <button class="btn btn-sm" type="button" data-light-preset="100,100">100% Full</button>
                     <button class="btn btn-sm btn-primary" type="button" id="btnOpenLightStudio">Color Studio</button>
                   </div>
@@ -1284,14 +1284,14 @@
                     <span class="control-label">Ultra-Slow Dawn Ramp (before wake time)</span>
                     <span class="control-val" id="valSunriseMin">20 min</span>
                   </div>
-                  <input type="range" id="rngSunriseMin" min="15" max="60" step="5" value="20" />
+                  <input type="range" id="rngSunriseMin" min="15" max="60" step="5" value="15" />
                 </div>
                 <div class="slider-group">
                   <div class="slider-head">
                     <span class="control-label">Peak Morning Sunrise Brightness (up to 100%)</span>
-                    <span class="control-val" id="valSunriseMax">85%</span>
+                    <span class="control-val" id="valSunriseMax">92%</span>
                   </div>
-                  <input type="range" id="rngSunriseMax" min="20" max="100" step="5" value="85" />
+                  <input type="range" id="rngSunriseMax" min="20" max="100" step="1" value="92" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -2368,6 +2368,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261215b"></script>
+  <script type="module" src="/js/app.js?v=20261215c"></script>
 </body>
 </html>
