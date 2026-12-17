@@ -259,10 +259,11 @@ export function mergeWithDefaults(raw = {}) {
   if (merged.syncedPacerStyle === 'cardiac_pendulum') {
     merged.syncedPacerStyle = 'singing_bowl_halo';
   }
-  merged.weekendExtraHours = Math.min(6, Math.max(0.5, Number(merged.weekendExtraHours ?? 3)));
-  merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, Number(merged.allNightWhisperFloorPct ?? 55)));
-  merged.syncedPacerDepthPct = Math.min(75, Math.max(10, Number(merged.syncedPacerDepthPct ?? 36)));
-  merged.sunriseMaxPct = Math.min(100, Math.max(20, Number(merged.sunriseMaxPct ?? 100)));
+  const numOr = (v, fb) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
+  merged.weekendExtraHours = Math.min(6, Math.max(0.5, numOr(merged.weekendExtraHours, 3)));
+  merged.allNightWhisperFloorPct = Math.min(80, Math.max(25, numOr(merged.allNightWhisperFloorPct, 55)));
+  merged.syncedPacerDepthPct = Math.min(75, Math.max(10, numOr(merged.syncedPacerDepthPct, 36)));
+  merged.sunriseMaxPct = Math.min(100, Math.max(20, numOr(merged.sunriseMaxPct, 100)));
   merged.masterAllOffTargets = {
     ...DEFAULT_SETTINGS.masterAllOffTargets,
     ...((raw && raw.masterAllOffTargets) || {}),
@@ -434,7 +435,7 @@ export class SolaceApi {
 
   async pullRemoteSettingsIfChanged(remoteUpdatedAt) {
     if (!this.cloudAvailable || !this.user) return null;
-    if (remoteUpdatedAt && remoteUpdatedAt === this.lastSettingsUpdatedAt) return null;
+    if (remoteUpdatedAt && this.lastSettingsUpdatedAt && remoteUpdatedAt <= this.lastSettingsUpdatedAt) return null;
     try {
       const res = await this._fetchJson('/api/settings');
       if (res.settings) {
@@ -465,6 +466,7 @@ export class SolaceApi {
       body: JSON.stringify({ email, password }),
     });
     this.user = data.user;
+    this.lastSettingsUpdatedAt = data.settingsUpdatedAt || null;
     const merged = mergeWithDefaults(data.settings || {});
     this.saveLocalSettings(merged);
     return { user: this.user, settings: merged };
@@ -563,7 +565,7 @@ export class SolaceApi {
     for (const base of candidates) {
       try {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 1400);
+        const timer = setTimeout(() => ctrl.abort(), 1100);
         const res = await fetch(`${base}/status`, { signal: ctrl.signal });
         clearTimeout(timer);
         if (res.ok) {
@@ -571,28 +573,39 @@ export class SolaceApi {
           this.localHubReachable = true;
           this.localHubStatus = data;
           this.activeLocalHubUrl = base;
+          this._lastLocalProbeFailMs = 0;
           return data;
         }
       } catch {}
     }
     this.localHubReachable = false;
     this.activeLocalHubUrl = null;
+    this._lastLocalProbeFailMs = Date.now();
     return null;
   }
 
   async _pushSettingsToLocalHub(settings) {
     const base = this.activeLocalHubUrl || (settings.localHubUrl || '').replace(/\/$/, '');
     if (!this.localHubReachable || !base) return;
-    await fetch(`${base}/settings`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ settings }),
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      await fetch(`${base}/settings`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ settings }),
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async autoPairLocalHub(localHubUrl) {
     const base = this.activeLocalHubUrl || (localHubUrl || '').replace(/\/$/, '');
     if (!this.localHubReachable || !base || !this.user?.hubToken) return false;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
     try {
       const res = await fetch(`${base}/pair`, {
         method: 'POST',
@@ -601,11 +614,14 @@ export class SolaceApi {
           cloudUrl: window.location.origin,
           hubToken: this.user.hubToken,
         }),
+        signal: ctrl.signal,
       });
       const data = await res.json().catch(() => ({}));
       return !!data.ok;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -630,31 +646,42 @@ export class SolaceApi {
   }
 
   async sendHubCommand(commandType, payload = {}, localHubUrl = '') {
-    if (!this.localHubReachable) {
+    const recentFail = this._lastLocalProbeFailMs && (Date.now() - this._lastLocalProbeFailMs < 20000);
+    if (!this.localHubReachable && !recentFail) {
       await this.checkLocalHub(localHubUrl || 'http://127.0.0.1:8765');
     }
     const base = this.activeLocalHubUrl || (localHubUrl || '').replace(/\/$/, '');
     if (this.localHubReachable && base) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
       try {
         const res = await fetch(`${base}/command`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ commandType, payload }),
+          signal: ctrl.signal,
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) return { via: 'local', ...data };
       } catch {
         this.localHubReachable = false;
         this.activeLocalHubUrl = null;
+        this._lastLocalProbeFailMs = Date.now();
+      } finally {
+        clearTimeout(timer);
       }
     }
 
     if (this.cloudAvailable && this.user) {
-      const data = await this._fetchJson('/api/hub/command', {
-        method: 'POST',
-        body: JSON.stringify({ commandType, payload }),
-      });
-      return { via: 'cloud', ...data };
+      try {
+        const data = await this._fetchJson('/api/hub/command', {
+          method: 'POST',
+          body: JSON.stringify({ commandType, payload }),
+        });
+        return { via: 'cloud', ...data };
+      } catch (e) {
+        return { via: 'offline', ok: false, message: e?.message || 'Cloud command failed.' };
+      }
     }
 
     return { via: 'offline', ok: false, message: 'Bedroom Hub not connected yet (running in preview mode).' };
