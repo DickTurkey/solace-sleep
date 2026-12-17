@@ -30,6 +30,9 @@ export class BleArmbandManager {
     this._lastEstimatedBr = null;
     this._lastEstimatedBrTs = 0;
     this._pulsePhase = 0;
+    this._lastPacketTs = 0;
+    this._onCharChanged = (e) => this._parsePacket(e);
+    this._onGattDisconnected = () => this._handleDisconnect();
   }
 
   static isSupported() {
@@ -50,17 +53,22 @@ export class BleArmbandManager {
     this.device = await navigator.bluetooth.requestDevice({
       filters: [{ services: [HR_SERVICE_UUID] }],
     });
-    this.device.addEventListener('gattserverdisconnected', () => this._handleDisconnect());
+    this.device.removeEventListener('gattserverdisconnected', this._onGattDisconnected);
+    this.device.addEventListener('gattserverdisconnected', this._onGattDisconnected);
     await this._connectGatt();
   }
 
   async _connectGatt() {
     if (!this.device) return;
     this._emit('connecting', `Connecting to ${this.device.name || 'Armband'}...`);
+    if (this.characteristic) {
+      try { this.characteristic.removeEventListener('characteristicvaluechanged', this._onCharChanged); } catch {}
+    }
     this.server = await this.device.gatt.connect();
     const svc = await this.server.getPrimaryService(HR_SERVICE_UUID);
     this.characteristic = await svc.getCharacteristic(HR_MEASUREMENT_CHAR_UUID);
-    this.characteristic.addEventListener('characteristicvaluechanged', (e) => this._parsePacket(e));
+    this.characteristic.removeEventListener('characteristicvaluechanged', this._onCharChanged);
+    this.characteristic.addEventListener('characteristicvaluechanged', this._onCharChanged);
     await this.characteristic.startNotifications();
     this.connected = true;
     this._reconnecting = false;
@@ -71,8 +79,14 @@ export class BleArmbandManager {
     this.manualDisconnect = true;
     this._reconnecting = false;
     this.connected = false;
-    if (this.device?.gatt?.connected) {
-      try { this.device.gatt.disconnect(); } catch {}
+    if (this.characteristic) {
+      try { this.characteristic.removeEventListener('characteristicvaluechanged', this._onCharChanged); } catch {}
+    }
+    if (this.device) {
+      try { this.device.removeEventListener('gattserverdisconnected', this._onGattDisconnected); } catch {}
+      if (this.device.gatt?.connected) {
+        try { this.device.gatt.disconnect(); } catch {}
+      }
     }
     this.device = null;
     this.server = null;
@@ -115,6 +129,8 @@ export class BleArmbandManager {
     const contactDetected = (flags & 0x02) !== 0;
     const hasEnergy = (flags & 0x08) !== 0;
     const hasRR = (flags & 0x10) !== 0;
+    const minBytes = 1 + (is16Bit ? 2 : 1) + (hasEnergy ? 2 : 0);
+    if (dv.byteLength < minBytes) return;
 
     let offset = 1;
     const hr = is16Bit ? dv.getUint16(offset, true) : dv.getUint8(offset);
@@ -125,10 +141,13 @@ export class BleArmbandManager {
     const present = hr > 30 && (!contactSupported || contactDetected);
 
     if (!present) {
+      this.rrBuffer = [];
+      this.hrBuffer = [];
       this.lastHr = null;
       this._smoothMove = 0;
       this._lastEstimatedBr = null;
       this._lastEstimatedBrTs = 0;
+      this._lastPacketTs = 0;
       this.onReading({
         t: now,
         hr: null,
@@ -259,9 +278,13 @@ export class BleArmbandManager {
       }
       if (br !== null) {
         const last = smooth[smooth.length - 1];
-        const normWave = Math.max(-1, Math.min(1, (mean - last.v) / 60));
-        const phase = normWave >= 0 ? Math.asin(normWave) : Math.PI * 2 + Math.asin(normWave);
-        return { br, measured: true, phase, hasWave: true, wave: normWave };
+        const rms = Math.max(18, Math.sqrt(smooth.reduce((s, p) => s + (p.v - mean) ** 2, 0) / smooth.length) * 1.45);
+        const normWave = Math.max(-1, Math.min(1, (mean - last.v) / rms));
+        const lastPeakT = peaks[peaks.length - 1];
+        const periodMs = 60000 / br;
+        const phase = ((Math.PI / 2) + (((now - lastPeakT) / periodMs) * Math.PI * 2)) % (Math.PI * 2);
+        this._lastPacketTs = now;
+        return { br, measured: true, phase: (phase + Math.PI * 2) % (Math.PI * 2), hasWave: true, wave: normWave };
       }
     }
 
@@ -303,7 +326,9 @@ export class BleArmbandManager {
     }
 
     const cycleSec = Math.max(3.2, 60 / (br || 13));
-    this._pulsePhase = (this._pulsePhase + (Math.PI * 2) / cycleSec) % (Math.PI * 2);
+    const dtSec = this._lastPacketTs > 0 ? Math.max(0.2, Math.min(3.0, (now - this._lastPacketTs) / 1000)) : 1.0;
+    this._lastPacketTs = now;
+    this._pulsePhase = (this._pulsePhase + ((Math.PI * 2) * dtSec) / cycleSec) % (Math.PI * 2);
     const lastSmoothHr = this.hrBuffer.length >= 2
       ? (this.hrBuffer[this.hrBuffer.length - 2].hr + hr) / 2
       : hr;
