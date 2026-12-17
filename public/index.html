@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261216b" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261216c" />
   <script>
     (function () {
-      var VER = '20261216b';
+      var VER = '20261216c';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -894,7 +894,7 @@
                     <span class="control-label">Bedtime Starting Volume</span>
                     <span class="control-val" id="valOnsetVol">24%</span>
                   </div>
-                  <input type="range" id="rngOnsetVol" min="5" max="85" value="24" />
+                  <input type="range" id="rngOnsetVol" min="1" max="100" step="1" value="24" />
                 </div>
                 <div class="control-row">
                   <div>
@@ -1553,7 +1553,7 @@
                   <span class="control-label">Auto-Off After Wake-Up</span>
                   <span class="control-val" id="valDownstairsOff">60 min after</span>
                 </div>
-                <input type="range" id="rngDownstairsOff" min="15" max="120" step="15" value="60" />
+                <input type="range" id="rngDownstairsOff" min="15" max="120" step="5" value="60" />
               </div>
               <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn btn-sm btn-warm" data-quick="downstairs_heat_on">Warm Downstairs Now</button>
@@ -2368,6 +2368,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261216b"></script>
+  <script type="module" src="/js/app.js?v=20261216c"></script>
 </body>
 </html>
