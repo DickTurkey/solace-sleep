@@ -261,7 +261,13 @@ export class SolaceAudioEngine {
     });
   }
 
-  async ensureContext({ resume = true } = {}) {
+    async ensureContext({ resume = true, freshIfStale = false } = {}) {
+    if (this.ctx && (this.ctx.state === 'closed' || (freshIfStale && !this.isOnsetPlaying && !this.pacerRunning && !this.dawnRunning && !this.wakeChimeRunning && this.ctx.currentTime > 3600))) {
+      try { await this.ctx.close(); } catch {}
+      this.ctx = null;
+      this._initPromise = null;
+      this._wakeMelodyBuffer = null;
+    }
     if (!this.ctx) {
       if (!this._initPromise) {
         this._initPromise = (async () => {
@@ -411,7 +417,12 @@ export class SolaceAudioEngine {
     }
 
     if (resume !== false && this.ctx && this.ctx.state !== 'running') {
-      try { await this.ctx.resume(); } catch {}
+            try {
+        await Promise.race([
+          this.ctx.resume(),
+          new Promise((r) => setTimeout(r, 1200)),
+        ]);
+      } catch {}
     }
     return this.ctx;
   }
