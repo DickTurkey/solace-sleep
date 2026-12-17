@@ -455,6 +455,10 @@ function parseClockMin(hhmm, fallbackMin) {
 
 function buildHubEffectiveSettings(settings, hubStatus) {
   if (!settings) return settings;
+  // Newer PC Hubs (hubBuild >= 2026121102) resolve per-day weeklySchedule & weekend shifts locally
+  if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
+    return settings;
+  }
   // Resolve today's active per-day bedtime & wake time from weeklySchedule when present
   let activeWakeKey = null;
   try {
@@ -476,7 +480,7 @@ function buildHubEffectiveSettings(settings, hubStatus) {
     const todayKey = keyOrder[dIdx];
     const todayWakeStr = settings.weeklySchedule?.[todayKey]?.wakeTime || (dIdx === 0 || dIdx === 6 ? (settings.weekendWakeStart || '10:30') : (settings.wakeWindowStart || '06:20'));
     const todayWakeMin = parseClockMin(todayWakeStr, 380);
-    const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 45;
+    const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 120;
     activeWakeKey = keyOrder[useUpcomingNight ? (dIdx + 1) % 7 : dIdx];
   } catch {}
 
@@ -710,12 +714,12 @@ function mergeSettings(rawJson) {
 }
 
 async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
-  if (!settingsRow?.settings_json) return mergeSettings(null);
+  if (!settingsRow?.settings_json) return { settings: mergeSettings(null), updatedAt: null };
   let parsed = {};
   try {
     parsed = JSON.parse(settingsRow.settings_json || '{}');
   } catch {
-    return mergeSettings(null);
+    return { settings: mergeSettings(null), updatedAt: null };
   }
   const merged = mergeSettings(parsed);
   if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612161) {
@@ -1349,9 +1353,12 @@ export default {
           .bind(sessToken, user.id)
           .run();
 
-        const settingsRow = await env.DB.prepare('SELECT settings_json FROM user_settings WHERE user_id = ?')
+        const settingsRow = await env.DB.prepare('SELECT settings_json, updated_at FROM user_settings WHERE user_id = ?')
           .bind(user.id)
           .first();
+        const resolvedLogin = settingsRow?.settings_json
+          ? await persistMigratedSettingsIfNeeded(env, user.id, settingsRow)
+          : { settings: mergeSettings(null), updatedAt: null };
 
         logEvent('auth.login', { userId: user.id });
         return json(
@@ -1362,7 +1369,8 @@ export default {
               displayName: user.display_name,
               hubToken: user.hub_token,
             },
-            settings: mergeSettings(settingsRow?.settings_json),
+            settings: resolvedLogin.settings || mergeSettings(settingsRow?.settings_json),
+            settingsUpdatedAt: resolvedLogin.updatedAt || settingsRow?.updated_at || null,
           },
           200,
           { 'set-cookie': buildSessionCookie(sessToken, request) }
@@ -1530,7 +1538,8 @@ export default {
         let status = null;
         if (statusRow) {
           status = stripBiometricsFromHubStatus(JSON.parse(statusRow.status_json || '{}'));
-          const lastMs = Date.parse(statusRow.last_seen_at + 'Z');
+          const isoSeen = String(statusRow.last_seen_at || '').replace(' ', 'T');
+          const lastMs = Date.parse(isoSeen.endsWith('Z') ? isoSeen : isoSeen + 'Z');
           online = !Number.isNaN(lastMs) && Date.now() - lastMs < 45000;
         }
         return json({
@@ -1619,11 +1628,22 @@ export default {
         if (payloadJson.length > 65536) {
           return json({ error: 'Command payload is too large.' }, 413);
         }
+        if (['volume_set', 'light_hsbk', 'light_set'].includes(commandType)) {
+          await env.DB.prepare(
+            `UPDATE hub_commands SET status = 'superseded' WHERE user_id = ? AND command_type = ? AND status = 'pending'`
+          )
+            .bind(user.id, commandType)
+            .run()
+            .catch(() => {});
+        }
         await env.DB.prepare(
           'INSERT INTO hub_commands (id, user_id, command_type, payload_json) VALUES (?, ?, ?, ?)'
         )
           .bind(id, user.id, commandType, payloadJson)
           .run();
+        ctx?.waitUntil?.(
+          env.DB.prepare(`DELETE FROM hub_commands WHERE created_at < datetime('now', '-2 days')`).run().catch(() => {})
+        );
         return json({ ok: true, id, status: 'pending' }, 201);
       }
 
