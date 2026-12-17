@@ -119,8 +119,8 @@ export class OvernightSimulator {
       movement = isRem ? 6 : 2;
       irregular = isRem;
     } else {
-      // Morning pre-wake light sleep -> wake window!
-      hr = 60 + ((m - 440) / 40) * 6;
+      // Morning pre-wake light sleep -> wake window (clamped cleanly so HR never runs away past 72 BPM!)
+      hr = Math.min(72, 60 + ((m - 440) / 40) * 6);
       br = 13.6 + Math.sin(m * 0.5) * 0.5;
       rmssd = 48;
       movement = 7;
