@@ -144,7 +144,7 @@ export const AdaptiveSleepCoach = {
         settings.onsetBreathOutSec = nextOut;
         changes.push(`lengthened calming exhale wave to ${nextOut.toFixed(1)}s`);
       }
-      const nextSunset = clamp((settings.sunsetDurationMin || 45) + 5, 25, 60);
+      const nextSunset = clamp((settings.sunsetDurationMin || 150) + 10, 15, 180);
       if (nextSunset !== settings.sunsetDurationMin) {
         settings.sunsetDurationMin = nextSunset;
         changes.push(`extended pre-bedtime light dim-down to ${nextSunset} min`);
@@ -215,13 +215,13 @@ export const AdaptiveSleepCoach = {
 
     // 5. Adapt Morning Pre-Wake Room Heating Lead Time based on Cold Rescues vs Warm Blocks
     if (coldRescues >= 2) {
-      const warmerLead = clamp((settings.heatLeadTimeMin || 10) + 5, 5, 30);
+      const warmerLead = clamp((settings.heatLeadTimeMin || 20) + 5, 5, 60);
       if (warmerLead !== settings.heatLeadTimeMin) {
         settings.heatLeadTimeMin = warmerLead;
         changes.push(`started morning fireplace heat ${warmerLead} min early after chilly late-night stirs`);
       }
     } else if (overheatBlocks >= 1) {
-      const coolerLead = clamp((settings.heatLeadTimeMin || 10) - 5, 5, 30);
+      const coolerLead = clamp((settings.heatLeadTimeMin || 20) - 5, 5, 60);
       if (coolerLead !== settings.heatLeadTimeMin) {
         settings.heatLeadTimeMin = coolerLead;
         changes.push(`trimmed morning pre-heat lead time to ${coolerLead} min so you stay crisp and cool`);
@@ -251,7 +251,7 @@ export const AdaptiveSleepCoach = {
 
     if (feeling === 'groggy') {
       const changes = [];
-      const nextSunrise = clamp((settings.sunriseDurationMin || 45) + 5, 30, 60);
+      const nextSunrise = clamp((settings.sunriseDurationMin || 15) + 5, 15, 60);
       if (nextSunrise !== settings.sunriseDurationMin) {
         settings.sunriseDurationMin = nextSunrise;
         changes.push(`lengthened ultra-slow dawn sunrise to ${nextSunrise} min`);
@@ -265,7 +265,7 @@ export const AdaptiveSleepCoach = {
         changes.push('raised wake-time peak sunrise to 100% natural morning sunlight');
       }
       if (changes.length === 0) {
-        const nextHeat = clamp((settings.heatLeadTimeMin || 10) + 5, 5, 25);
+        const nextHeat = clamp((settings.heatLeadTimeMin || 20) + 5, 5, 60);
         if (nextHeat !== settings.heatLeadTimeMin) {
           settings.heatLeadTimeMin = nextHeat;
           changes.push(`moved fireplace warm-up to ${nextHeat} min before wake`);
