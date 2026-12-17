@@ -63,6 +63,9 @@ export class OvernightSleepEngine {
   }
 
   _resetState() {
+    this.phase = PHASES.IDLE;
+    this.simulatedMode = false;
+    this.sessionWakeDayKey = null;
     this.sessionId = null;
     this.startedAtMs = null;
     this.simElapsedSec = 0;
@@ -140,7 +143,10 @@ export class OvernightSleepEngine {
     this.preHeatAtMs = null;
     this.didWakeTimeReached = false;
     this.didMorningBoost = false;
+    this.didRevertSleepVolume = false;
+    this.preBoostSpeakerVolumePct = null;
     this.didSunriseBandOffStop = false;
+    this.bandRemovedDuringSunrise = false;
     this.didWakeAudioAutoStop = false;
     this.skipAcLedTap = false;
     this.forceImmediateWinddown = false;
@@ -155,6 +161,7 @@ export class OvernightSleepEngine {
     this.overheatBlockCount = 0;
     this.lastColdRescueSec = -9999;
     this.coldRescueOffAtSec = null;
+    this.coldRescueOffAtMs = null;
     this.stirTimestampsSec = [];
     this.lastStirRecordSec = -9999;
     this.didHeatStressGuard = false;
@@ -166,6 +173,7 @@ export class OvernightSleepEngine {
     this.calmRescueSpikeSec = 0;
     this.calmRescueCalmSec = 0;
     this.calmRescueStartedSec = -9999;
+    this.calmRescueStartedAtMs = null;
     this.lastCalmRescueEndedSec = -9999;
     this.didCatPadOn = false;
     this.didCatPadOff = false;
@@ -262,13 +270,15 @@ export class OvernightSleepEngine {
   _armAcLedOnce() {
     if (!this.simulatedMode && this.settings.acEnabled && this.settings.acDisplayLightOff && !this.skipAcLedTap && !this.didAcQuietArm) {
       this.didAcQuietArm = true;
-      this._roomAction('ac_quiet_arm', { displayOff: true, force: true });
-      this._logEvent('Tapped Carrier AC LED button once to turn off front numbers and silence AC beeps for the night.');
+      this._roomAction('ac_quiet_arm', { displayOff: true, force: false });
+      this._logEvent('Verified Carrier AC front LED numbers and beeps are off for the night.');
     }
   }
 
   _enterWinddownStage(pos, fromArmed = false) {
-    const scheduledVol = Math.max(4, Math.min(100, Number(pos.initialVolPct ?? this.settings.onsetVolumePct ?? 24)));
+    const scheduledVol = this.onsetRampManualOverride
+      ? Math.max(1, Math.min(100, Number(this.currentOnsetVolPct ?? this.settings.onsetVolumePct ?? 24)))
+      : Math.max(1, Math.min(100, Number(pos.initialVolPct ?? this.settings.onsetVolumePct ?? 24)));
     this.currentOnsetVolPct = scheduledVol;
     this.didSunsetStart = true;
     this.activeSunsetDurationMin = Math.max(2, Math.round(pos.minsUntilBed || pos.sunsetDur || 150));
@@ -298,8 +308,10 @@ export class OvernightSleepEngine {
   }
 
   _enterPostBedtimeStage(pos, fromEarlierStage = false) {
-    const bedtimeVol = Math.max(4, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
-    this.onsetStartCeilingPct = bedtimeVol;
+    const bedtimeVol = Math.max(1, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
+    this.onsetStartCeilingPct = this.onsetRampManualOverride
+      ? Math.max(1, Math.min(100, Number(this.currentOnsetVolPct ?? bedtimeVol)))
+      : bedtimeVol;
     if (!this.onsetRampManualOverride) {
       this.currentOnsetVolPct = bedtimeVol;
     }
@@ -310,24 +322,26 @@ export class OvernightSleepEngine {
     if (!this.bedtimeReachedAtMs) this.bedtimeReachedAtMs = Date.now();
 
     const msg = fromEarlierStage
-      ? `${this._formatClock(pos.bedMin)} bedtime reached: holding bedside light at barely-visible 1% dark sleep red, silencing room alerts, and gently softening audio down from ${bedtimeVol}% as you drift off.`
-      : `Picked up schedule past bedtime (${this._formatClock(Math.round(pos.nowMin))}): setting bedside light straight to 1% dark sleep red and starting sleep audio (${bedtimeVol}% gently softening as you fall asleep).`;
+      ? `${this._formatClock(pos.bedMin)} bedtime reached: holding bedside light at barely-visible 1% dark sleep red, silencing room alerts, and gently softening audio down from ${this.currentOnsetVolPct}% as you drift off.`
+      : `Picked up schedule past bedtime (${this._formatClock(Math.round(pos.nowMin))}): setting bedside light straight to 1% dark sleep red and starting sleep audio (${this.currentOnsetVolPct}% gently softening as you fall asleep).`;
     if (!this.asleepConfirmed) {
       this._setPhase(PHASES.FALLING_ASLEEP, msg);
     }
 
-    if (!this.didWinddownAudioStart && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+    if (!this.asleepConfirmed && !this.didWinddownAudioStart && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
       this.didWinddownAudioStart = true;
       this._roomAction('winddown_audio_start', { volumePct: this.currentOnsetVolPct ?? bedtimeVol });
     }
     if (!this.simulatedMode && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off' && !this.asleepConfirmed) {
       this._roomAction('onset_volume_set', { volumePct: this.currentOnsetVolPct ?? bedtimeVol, auto: true });
-      this._startOnsetVolumeRamp();
+      if (!this.onsetRampManualOverride) {
+        this._startOnsetVolumeRamp();
+      }
     }
-    if (this.settings.lightEnabled && !this.asleepConfirmed) {
+    if (this.settings.lightEnabled && !this.asleepConfirmed && !this.manualLightOverride) {
       this._roomAction('light_barely_visible_red', { pct: 1 });
     }
-    if (this.settings.bedPadEnabled && this.settings.bedPadPreCoolEnabled) {
+    if (!this.asleepConfirmed && this.settings.bedPadEnabled && this.settings.bedPadPreCoolEnabled) {
       this._roomAction('bed_pad_precool', { level: 'high' });
     }
     if (this.settings.catPadEnabled && this.settings.catPadAutoOnAtBedtime && !this.didCatPadOn && (this.hasCatPlug || this.settings.catPadPlugIp)) {
@@ -336,7 +350,7 @@ export class OvernightSleepEngine {
       this._logEvent("Turned on your cat's heated pad in his room so he stays cozy all night.");
     }
     this._armAcLedOnce();
-    if (!this.simulatedMode && this.settings.rokuTvEnabled && this.settings.rokuTvNightModeAtBedtime && !this.didTvNightMode) {
+    if (!this.asleepConfirmed && !this.simulatedMode && this.settings.rokuTvEnabled && this.settings.rokuTvNightModeAtBedtime && !this.didTvNightMode) {
       this.didTvNightMode = true;
       this._roomAction('tv_night_mode_on', {
         ip: this.settings.rokuTvIp || '',
@@ -354,17 +368,19 @@ export class OvernightSleepEngine {
   _effectiveHeatOffAfterWakeMin(nowDate = new Date()) {
     const baseAfter = Math.max(10, Number(this.settings?.heatAutoOffAfterWakeMin ?? 60));
     if (this.settings?.masterAllOffEnabled !== false) {
-      const wakeMin = this.getEffectiveWakeMinutes(this.settings, nowDate);
+      const dayKey =
+        this.running && !this.simulatedMode && this.sessionWakeDayKey
+          ? this.sessionWakeDayKey
+          : this.getActiveWakeDayKey(this.settings, nowDate);
+      const wakeMin = this.getDayScheduleForKey(dayKey, this.settings).wakeMin;
       const mMatch = String(this.settings?.masterAllOffTime || '07:20').match(/^(\d{1,2}):(\d{2})$/);
       if (mMatch) {
         let masterMin = parseInt(mMatch[1], 10) * 60 + parseInt(mMatch[2], 10);
-        const dayKey = this.getActiveWakeDayKey(this.settings, nowDate);
         const isWknd = dayKey === 'sat' || dayKey === 'sun';
         if (isWknd && this.settings?.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
           const baseW = String(this.settings?.wakeWindowStart || '06:20').match(/^(\d{1,2}):(\d{2})$/);
-          const wkndW = String(this.settings?.weekendWakeStart || '10:30').match(/^(\d{1,2}):(\d{2})$/);
-          if (baseW && wkndW) {
-            const shift = (parseInt(wkndW[1], 10) * 60 + parseInt(wkndW[2], 10)) - (parseInt(baseW[1], 10) * 60 + parseInt(baseW[2], 10));
+          if (baseW) {
+            const shift = wakeMin - (parseInt(baseW[1], 10) * 60 + parseInt(baseW[2], 10));
             if (shift > 0) masterMin = (masterMin + shift) % 1440;
           }
         }
@@ -382,10 +398,11 @@ export class OvernightSleepEngine {
   }
 
   _startWakeSound(logMsg) {
-    if (this.didWakeChime) return;
+    if (this.didWakeChime || this.didSunriseBandOffStop) return;
     this.didWakeChime = true;
     if (!this.didMorningBoost) {
       this.didMorningBoost = true;
+      this.preBoostSpeakerVolumePct = Number(this.settings.pcSpeakerVolumePct ?? 55);
       this._roomAction('morning_volume_boost', { deltaPct: this.settings.morningVolumeBoostPct ?? 20, rampDurationMin: 0 });
     }
     if (this.settings.dawnChorusEnabled !== false) {
@@ -401,7 +418,7 @@ export class OvernightSleepEngine {
       this._roomAction('wake_chime', {
         volumePct: this.settings.wakeChimeVolumePct,
         fadeInSec: 0.35,
-        durationSec: 300,
+        durationSec: 1320,
       });
     }
     this._logEvent(logMsg);
@@ -451,8 +468,10 @@ export class OvernightSleepEngine {
       } else if (
         this.didSunsetStart &&
         !this.didBedtimeLock &&
+        !this.asleepConfirmed &&
         pos.stage === 'winddown' &&
         !this.onsetRampManualOverride &&
+        !this.onsetDbCeilingHold &&
         this.settings.onsetSoundMode &&
         this.settings.onsetSoundMode !== 'off'
       ) {
@@ -472,16 +491,45 @@ export class OvernightSleepEngine {
         this._enterPostBedtimeStage(pos, true);
       }
       if (
+        !this.asleepConfirmed &&
+        !this.biometricSleepVerified &&
+        this.hrBaseline === null &&
+        !this.didNoArmbandLampCourtesyOff &&
+        this.bedtimeReachedAtMs &&
+        nowMs - this.bedtimeReachedAtMs >= Math.max(90, Number(this.settings.onsetFallbackTimerMin || 35) * 2.5) * 60000
+      ) {
+        this.didNoArmbandLampCourtesyOff = true;
+        if (this.settings.lightEnabled && this.settings.sunsetAutoOffOnSleep) {
+          this._roomAction('light_off', { reason: 'No-armband late-night lamp courtesy off' });
+          this._logEvent('90+ minutes past bedtime with no armband connected: dimmed 1% red lamp off quietly (Roku TV untouched).');
+        }
+      }
+      if (
         this.running &&
         !this.asleepConfirmed &&
         !this.didSunrise &&
         !this.manualLightOverride &&
+        !this.didNoArmbandLampCourtesyOff &&
         this.settings.lightEnabled &&
         (pos.stage === 'post_bedtime' || this.didBedtimeLock) &&
         nowMs - (this._lastRedHoldAssertMs || 0) >= 15000
       ) {
         this._lastRedHoldAssertMs = nowMs;
         this._roomAction('light_barely_visible_red', { pct: 1 });
+      }
+
+      // Wall-clock 4-minute Cold Rescue shutoff & 5-minute Calm Rescue auto-clear (guaranteed even if BLE stream pauses)
+      if (this.coldRescueOffAtMs !== null && nowMs >= this.coldRescueOffAtMs && !this.didPreHeat) {
+        this.coldRescueOffAtMs = null;
+        this.coldRescueOffAtSec = null;
+        this._roomAction('cold_rescue_heat_off', { reason: '4-minute Cool Ceiling micro-pulse complete' });
+        this._logEvent('4-minute Cold Rescue micro-pulse finished: turned heat back off so your bed never warms up.');
+      }
+      if (this.calmRescueActive && this.calmRescueStartedAtMs !== null && nowMs - this.calmRescueStartedAtMs >= 300000) {
+        this.calmRescueActive = false;
+        this.calmRescueStartedAtMs = null;
+        this.lastCalmRescueEndedSec = this.simElapsedSec;
+        this._roomAction('calm_rescue_stop', { fadeSec: 20 });
       }
 
       // Pre-wake water bed pad shutoff so mattress warms naturally
@@ -494,6 +542,8 @@ export class OvernightSleepEngine {
       // Wall-clock bedroom pre-heat trigger (never misses even if screen-off browser timers throttle overnight)
       if (this.settings.heatEnabled && !this.didPreHeat && minsUntilWake <= heatLeadMin && minsUntilWake >= -5) {
         this.didPreHeat = true;
+        this.coldRescueOffAtSec = null;
+        this.coldRescueOffAtMs = null;
         this.preHeatElapsedSec = this.simElapsedSec;
         this.preHeatAtMs = nowMs;
         if (this.settings.acEnabled && this.settings.heatSource !== 'both_boost' && this.settings.heatSource !== 'ac_heat_only') {
@@ -566,10 +616,20 @@ export class OvernightSleepEngine {
 
       if (minsUntilWake <= 0 && minsUntilWake >= -240) {
         this.didWakeTimeReached = true;
+        if (this.bandRemovedDuringSunrise) {
+          this.bandRemovedDuringSunrise = false;
+          this.didRevertSleepVolume = true;
+          this._roomAction('revert_sleep_volume', { reason: 'Wake time reached after sunrise armband removal' });
+          this._triggerMorningTvRestore('Wake time reached after sunrise armband removal');
+          if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnBandOff) {
+            this._scheduleMorningPandora('Wake time reached after sunrise armband removal');
+          }
+        }
       }
 
       if (
         !this.didWakeChime &&
+        !this.didSunriseBandOffStop &&
         (this.settings.wakeChimeEnabled || this.settings.dawnChorusEnabled !== false) &&
         minsUntilWake <= this._wakeSoundLeadMin() &&
         minsUntilWake >= -20
@@ -580,6 +640,7 @@ export class OvernightSleepEngine {
       // Safety shutoff for morning dawn/wake audio + volume boost revert if armband wasn't worn
       if (!this.didWakeAudioAutoStop && this.didSunrise && minsUntilWake <= -20 && minsUntilWake >= -180) {
         this.didWakeAudioAutoStop = true;
+        this.didRevertSleepVolume = true;
         this._roomAction('stop_sleep_audio', { reason: 'Post-wake safety shutoff' });
         this._roomAction('revert_sleep_volume', { reason: 'Post-wake safety shutoff' });
       }
@@ -600,15 +661,26 @@ export class OvernightSleepEngine {
         this._roomAction('downstairs_heat_off', {});
         this._logEvent('Morning auto shutoff: turned off downstairs heat.');
       }
+
+      // Automatic post-morning session completion so the app resets cleanly for the next night even if Stop was never tapped
+      const autoFinishAfterMin = Math.max(heatOffAfterMin + 20, dsOffAfterMin + 20, 110);
+      if (minsUntilWake <= -autoFinishAfterMin) {
+        if (this.cb && typeof this.cb.onAutoStop === 'function') {
+          this.cb.onAutoStop();
+        } else {
+          this.stop(true);
+        }
+      }
     }, 10000);
   }
 
   setManualOnsetVolumeOverride(newPct = null) {
     if (typeof newPct === 'number' && !Number.isNaN(newPct)) {
-      const clamped = Math.max(4, Math.min(100, Math.round(newPct)));
+      const clamped = Math.max(1, Math.min(100, Math.round(newPct)));
       this.onsetRampManualOverride = true;
       this.onsetStartCeilingPct = clamped;
       this.currentOnsetVolPct = clamped;
+      this.cancelOnsetRampTimer();
     }
   }
 
@@ -630,7 +702,7 @@ export class OvernightSleepEngine {
     }
   }
 
-  getActiveWakeDayKey(settings = this.settings, nowDate = new Date()) {
+  _resolveWakeDayContext(settings = this.settings, nowDate = new Date()) {
     const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const d = nowDate.getDay(); // 0=Sun .. 6=Sat
     const hr = nowDate.getHours();
@@ -648,7 +720,11 @@ export class OvernightSleepEngine {
     // Once 45+ min past this morning's wake (or >= 12:00 PM), we automatically show & arm TONIGHT -> tomorrow morning!
     const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 45;
     const wakeIdx = useUpcomingNight ? (d + 1) % 7 : d;
-    return keyOrder[wakeIdx];
+    return { dayKey: keyOrder[wakeIdx], useUpcomingNight };
+  }
+
+  getActiveWakeDayKey(settings = this.settings, nowDate = new Date()) {
+    return this._resolveWakeDayContext(settings, nowDate).dayKey;
   }
 
   getUpcomingWakeDayIndex(nowDate = new Date()) {
@@ -687,12 +763,15 @@ export class OvernightSleepEngine {
   }
 
   getWeekendShiftMinutes(settings = this.settings, nowDate = new Date()) {
+    if (!this.isUpcomingWakeWeekend(settings, nowDate) || settings?.weekendSleepInEnabled === false) {
+      return 0;
+    }
     const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
     const effWake = this.getEffectiveWakeMinutes(settings, nowDate);
     let diff = effWake - baseWake;
     if (diff > 720) diff -= 1440;
     if (diff < -720) diff += 1440;
-    return diff;
+    return Math.max(0, diff);
   }
 
   getEffectiveWakeMinutes(settings = this.settings, nowDate = new Date()) {
@@ -702,7 +781,7 @@ export class OvernightSleepEngine {
 
   computeSchedulePosition(settings = this.settings, nowDate = new Date()) {
     const s = settings || {};
-    const activeDayKey = this.getActiveWakeDayKey(s, nowDate);
+    const { dayKey: activeDayKey, useUpcomingNight } = this._resolveWakeDayContext(s, nowDate);
     const daySched = this.getDayScheduleForKey(activeDayKey, s);
     const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes() + nowDate.getSeconds() / 60;
     const bedMin = daySched.bedMin;
@@ -710,15 +789,16 @@ export class OvernightSleepEngine {
     const winddownStartMin = (bedMin - sunsetDur + 1440) % 1440;
     const wakeMin = daySched.wakeMin;
     const sunriseDur = Math.max(10, Number(s.sunriseDurationMin) || 20);
-    const bedtimeVol = Math.max(5, Math.min(100, Number(s.onsetVolumePct ?? 24)));
-    const winddownFloorVol = Math.max(4, Math.min(bedtimeVol, Math.round(bedtimeVol * 0.42)));
+    const bedtimeVol = Math.max(1, Math.min(100, Number(s.onsetVolumePct ?? 24)));
+    const winddownFloorVol = Math.max(1, Math.min(bedtimeVol, Math.round(bedtimeVol * 0.42)));
 
     const minsUntilWakeForward = ((wakeMin - nowMin) % 1440 + 1440) % 1440;
     const minsSinceBedtime = ((nowMin - bedMin) % 1440 + 1440) % 1440;
     const nightSpanMin = ((wakeMin - bedMin) % 1440 + 1440) % 1440;
     const minsUntilBedForward = ((bedMin - nowMin) % 1440 + 1440) % 1440;
 
-    if (minsUntilWakeForward > 0 && minsUntilWakeForward <= sunriseDur) {
+    // Only enter morning sunrise for LAST NIGHT's cycle (!useUpcomingNight), never tomorrow morning's sunrise on Friday morning!
+    if (!useUpcomingNight && minsUntilWakeForward > 0 && minsUntilWakeForward <= sunriseDur) {
       const sunriseProgress = Math.min(0.98, Math.max(0, (sunriseDur - minsUntilWakeForward) / sunriseDur));
       return {
         stage: 'sunrise',
@@ -740,7 +820,12 @@ export class OvernightSleepEngine {
       };
     }
 
-    if (minsSinceBedtime < nightSpanMin) {
+    // When looking ahead to tonight (useUpcomingNight), we are only past bedtime once tonight's evening bedtime has actually arrived
+    const inTonightPostBedtime = !useUpcomingNight
+      ? minsSinceBedtime < nightSpanMin
+      : bedMin >= 720 && nowMin >= bedMin && minsSinceBedtime < nightSpanMin;
+
+    if (inTonightPostBedtime) {
       return {
         stage: 'post_bedtime',
         activeDayKey,
@@ -807,11 +892,11 @@ export class OvernightSleepEngine {
 
   _startOnsetVolumeRamp() {
     this.cancelOnsetRampTimer();
-    if (this.simulatedMode) return;
+    if (this.simulatedMode || this.onsetRampManualOverride) return;
     if (!this.settings?.onsetSoundMode || this.settings.onsetSoundMode === 'off') return;
 
     this.onsetRampTimer = setInterval(() => {
-      if (!this.running || this.asleepConfirmed) {
+      if (!this.running || this.asleepConfirmed || this.didSunrise || this.onsetRampManualOverride) {
         this.cancelOnsetRampTimer();
         return;
       }
@@ -841,13 +926,15 @@ export class OvernightSleepEngine {
       const nowMs = Date.now();
       const pos = this.computeSchedulePosition(this.settings, new Date(nowMs));
       this.scheduleStartPos = pos;
+      if (this.phase === PHASES.ARMED_STANDBY && !this.didSunsetStart && pos.activeDayKey) {
+        this.sessionWakeDayKey = pos.activeDayKey;
+      }
       this.targetNightHours = this._computeNightDurationHours();
-      const anchors = this._computeScheduleAnchors(pos, nowMs);
-      if (anchors) {
-        this.scheduledWinddownAtMs = anchors.winddownAtMs;
-        this.scheduledBedAtMs = anchors.bedAtMs;
-        // Preserve already-passed wake state; otherwise smoothly follow updated wake schedule
-        if (!this.didWakeTimeReached) {
+      if (!this.didWakeTimeReached) {
+        const anchors = this._computeScheduleAnchors(pos, nowMs);
+        if (anchors) {
+          this.scheduledWinddownAtMs = anchors.winddownAtMs;
+          this.scheduledBedAtMs = anchors.bedAtMs;
           this.scheduledWakeAtMs = anchors.wakeAtMs;
         }
       }
@@ -903,6 +990,7 @@ export class OvernightSleepEngine {
         }
       : this.computeSchedulePosition(this.settings);
     this.scheduleStartPos = pos;
+    this.sessionWakeDayKey = pos.activeDayKey || this.getActiveWakeDayKey(this.settings);
     if (!this.simulatedMode) {
       const anchors = this._computeScheduleAnchors(pos, this.startedAtMs);
       if (anchors) {
@@ -911,7 +999,7 @@ export class OvernightSleepEngine {
         this.scheduledWakeAtMs = anchors.wakeAtMs;
       }
     }
-    const chosenStartVol = Math.max(4, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
+    const chosenStartVol = Math.max(1, Math.min(100, Number(this.settings.onsetVolumePct ?? 24)));
     this.onsetStartCeilingPct = chosenStartVol;
     this.currentOnsetVolPct = chosenStartVol;
 
@@ -1000,11 +1088,16 @@ export class OvernightSleepEngine {
     // If Devin wakes during morning sunrise before exact wake clock and removes the band, fade wake audio & revert +20% boost
     if (this.didSunrise && !this.didSunriseBandOffStop) {
       this.didSunriseBandOffStop = true;
+      this.didRevertSleepVolume = true;
       this._roomAction('stop_sleep_audio', { reason: 'Armband removed during morning sunrise' });
       this._roomAction('revert_sleep_volume', { reason: 'Armband removed during morning sunrise' });
     }
     // STRICT RULE: NEVER trigger TV restore or Pandora before the scheduled wake-up time!
-    if (!this._isPastWakeTime()) return;
+    if (!this._isPastWakeTime()) {
+      if (this.didSunrise) this.bandRemovedDuringSunrise = true;
+      return;
+    }
+    this.didRevertSleepVolume = true;
     this._roomAction('revert_sleep_volume', { reason: 'Armband removed after wake time' });
     this._triggerMorningTvRestore('Armband removed after wake time');
     if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnBandOff) {
@@ -1026,6 +1119,13 @@ export class OvernightSleepEngine {
     this._logEvent('You are awake and moving: turning Roku TV on briefly to restore Normal picture color, then shutting it back off.');
   }
 
+  _resolveNormalPandoraVolumePct() {
+    if (this.didMorningBoost && !this.didRevertSleepVolume && typeof this.preBoostSpeakerVolumePct === 'number') {
+      return this.preBoostSpeakerVolumePct;
+    }
+    return this.settings?.pcSpeakerVolumePct ?? 55;
+  }
+
   _scheduleMorningPandora(reason) {
     if (this.didPandoraScheduled || this.didPandoraMorning || !this.settings?.pandoraEnabled) return;
     this.didPandoraScheduled = true;
@@ -1044,12 +1144,14 @@ export class OvernightSleepEngine {
 
     if (!this.simulatedMode) {
       this.cancelPendingPandoraTimer();
-      const stationUrl = this.settings.pandoraStationUrl || 'https://www.pandora.com';
-      const volumePct = this.settings.pcSpeakerVolumePct ?? 55;
+      let fired = false;
       this.pandoraRealTimer = setTimeout(() => {
         this.pandoraRealTimer = null;
-        if (!this.didPandoraMorning) {
+        if (!fired && !this.didPandoraMorning) {
+          fired = true;
           this.didPandoraMorning = true;
+          const stationUrl = this.settings?.pandoraStationUrl || 'https://www.pandora.com';
+          const volumePct = this._resolveNormalPandoraVolumePct();
           this._roomAction('pandora_play', { stationUrl, volumePct, reason });
           this._logEvent('5 minutes post-wake reached: starting your Pandora playlist on your Bluetooth Bose speaker.');
         }
@@ -1064,7 +1166,7 @@ export class OvernightSleepEngine {
     this._roomAction('stop_sleep_audio', { reason });
     this._roomAction('pandora_play', {
       stationUrl: this.settings.pandoraStationUrl || 'https://www.pandora.com',
-      volumePct: this.settings.pcSpeakerVolumePct ?? 55,
+      volumePct: this._resolveNormalPandoraVolumePct(),
       reason,
     });
     this._logEvent('Good morning. Starting your Pandora playlist on your Bluetooth Bose speaker.');
@@ -1072,12 +1174,19 @@ export class OvernightSleepEngine {
 
   stop(saveReport = true) {
     if (!this.running) return null;
+    const wasSimulated = this.simulatedMode;
+    const wasPastWake = this._isPastWakeTime();
     this.cancelOnsetRampTimer();
     this.cancelWakeClockTimer();
-    if (this.simulatedMode) {
+    if (wasSimulated || !wasPastWake || !saveReport) {
       this.cancelPendingPandoraTimer();
     }
-    if (this._isPastWakeTime()) {
+    if (this.coldRescueOffAtSec !== null || this.coldRescueOffAtMs !== null) {
+      this.coldRescueOffAtSec = null;
+      this.coldRescueOffAtMs = null;
+      this._roomAction('cold_rescue_heat_off', { reason: 'Sleep session stopped' });
+    }
+    if (wasPastWake) {
       this._triggerMorningTvRestore('Sleep session ended after wake time');
     }
     this.running = false;
@@ -1087,12 +1196,16 @@ export class OvernightSleepEngine {
       startedAt: new Date(this.startedAtMs).toISOString(),
       endedAt: new Date().toISOString(),
       summary,
-      timeline: this.timeline,
+      timeline: [...this.timeline],
     };
+    const shouldSave = saveReport && this.simElapsedSec >= 20 && this.cb.onSessionComplete;
     this._setPhase(PHASES.IDLE, 'Sleep session finished.');
-    if (saveReport && this.simElapsedSec >= 20 && this.cb.onSessionComplete) {
+    if (shouldSave) {
       this.cb.onSessionComplete(record);
     }
+    const keepPandoraTimer = this.pandoraRealTimer;
+    this._resetState();
+    this.pandoraRealTimer = keepPandoraTimer;
     return record;
   }
 
@@ -1302,7 +1415,9 @@ export class OvernightSleepEngine {
       onsetHrMean60 !== null &&
       this.awakeHrBaseline !== null &&
       onsetHrMean60 <= 64 &&
-      (onsetHrMean60 <= this.awakeHrBaseline - 3.5 || (hasVagalRise && onsetHrMean60 <= this.awakeHrBaseline - 2.5));
+      (onsetHrMean60 <= this.awakeHrBaseline - 3.5 ||
+        (hasVagalRise && onsetHrMean60 <= this.awakeHrBaseline - 2.5) ||
+        (this.awakeHrBaseline <= 60 && onsetHrMean60 <= 58 && onsetHrStd60 <= 1.35 && onsetHrMean60 <= this.awakeHrBaseline - 1.5));
     const pulseSettled =
       reading.hr !== null &&
       this.hrBaseline !== null &&
@@ -1322,6 +1437,8 @@ export class OvernightSleepEngine {
     const sensorContactLost = reading.present === false || reading.hr === null || reading.hr <= 35;
     if (sensorContactLost) {
       this.sensorContactLostSec += dtSec;
+      this._epoch30Samples = [];
+      this._lastEpochCloseSec = this.simElapsedSec;
     } else {
       this.sensorContactLostSec = 0;
     }
@@ -1597,7 +1714,8 @@ export class OvernightSleepEngine {
     } else if (
       this.didSunrise &&
       !this.didWakeChime &&
-      this.settings.wakeChimeEnabled &&
+      !this.didSunriseBandOffStop &&
+      (this.settings.wakeChimeEnabled || this.settings.dawnChorusEnabled !== false) &&
       this.settings.smartLightSleepWake &&
       typeof this.scheduledWakeAtMs === 'number'
     ) {
@@ -1634,6 +1752,7 @@ export class OvernightSleepEngine {
       const moveNeed = this.simulatedMode ? 10 : 18;
 
       if (this.morningBandRemovedSec >= bandOffNeed) {
+        this.didRevertSleepVolume = true;
         this._roomAction('revert_sleep_volume', { reason: 'Armband removed in the morning' });
         this._triggerMorningTvRestore('Armband removed in the morning');
         if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnBandOff) {
@@ -1642,6 +1761,7 @@ export class OvernightSleepEngine {
       }
 
       if (this.morningMovingSec >= moveNeed) {
+        this.didRevertSleepVolume = true;
         this._roomAction('revert_sleep_volume', { reason: 'Up and moving in the morning' });
         this._triggerMorningTvRestore('Up and moving in the morning');
         if (this.settings.pandoraEnabled && this.settings.pandoraTriggerOnMoving) {
@@ -1666,6 +1786,7 @@ export class OvernightSleepEngine {
     //    - Biometric-only (zero blind clock timer): never warms above your cool sleep ceiling (zero 68°F boost).
     if (this.coldRescueOffAtSec !== null && this.simElapsedSec >= this.coldRescueOffAtSec && !this.didPreHeat) {
       this.coldRescueOffAtSec = null;
+      this.coldRescueOffAtMs = null;
       this._roomAction('cold_rescue_heat_off', { reason: '4-minute Cool Ceiling micro-pulse complete' });
       this._logEvent('4-minute Cold Rescue micro-pulse finished: turned heat back off so your bed never warms up.');
     }
@@ -1695,8 +1816,9 @@ export class OvernightSleepEngine {
     ) {
       this.didHeatStressGuard = true;
       this.overheatBlockCount++;
-      if (this.coldRescueOffAtSec !== null) {
+      if (this.coldRescueOffAtSec !== null || this.coldRescueOffAtMs !== null) {
         this.coldRescueOffAtSec = null;
+        this.coldRescueOffAtMs = null;
         this._roomAction('cold_rescue_heat_off', { reason: 'Warm sleep comfort shutoff' });
       }
       this._logEvent('Warm sleep sign detected (+2.5 bpm above nightly low): blocking any heating so you never wake up hot.');
@@ -1713,6 +1835,11 @@ export class OvernightSleepEngine {
     const coldFragmentationCluster = this.stirTimestampsSec.length >= 2;
     const coldRescueCue = coolTonicGate && (coldFragmentationCluster || phasicColdFlip);
 
+    const tooCloseToMorningPreheat =
+      !this.simulatedMode &&
+      typeof this.scheduledWakeAtMs === 'number' &&
+      (this.scheduledWakeAtMs - Date.now()) / 60000 <= Number(this.settings.heatLeadTimeMin || 20) + 6;
+
     if (
       this.asleepConfirmed &&
       !this.didHeatStressGuard &&
@@ -1720,6 +1847,7 @@ export class OvernightSleepEngine {
       this.settings.acColdGuardOnRestless &&
       !this.didPreHeat &&
       !this.didSunrise &&
+      !tooCloseToMorningPreheat &&
       asleepHours >= 3.0 &&
       coldRescueCue &&
       this.coldRescueCount < 2 &&
@@ -1730,9 +1858,11 @@ export class OvernightSleepEngine {
       this.stirTimestampsSec = [];
       if (this.settings.acSeasonMode === 'winter_heat_hold') {
         this.coldRescueOffAtSec = this.simElapsedSec + 4 * 60;
+        this.coldRescueOffAtMs = this.simulatedMode ? null : Date.now() + 4 * 60000;
         this._roomAction('cold_rescue_heat', {
           pulseMin: 4,
-          source: this.settings.heatSource,
+          autoOffMin: 4,
+          source: 'fireplace_only',
           allowAcHeatFallback: false,
         });
         this._logEvent('Cold-disrupted sleep detected: 4-minute gentle micro-pulse (capped below cool ceiling, auto-off in 4 min).');
@@ -1888,6 +2018,7 @@ export class OvernightSleepEngine {
           if (this.calmRescueSpikeSec >= (this.simulatedMode ? 8 : 20)) {
             this.calmRescueActive = true;
             this.calmRescueStartedSec = this.simElapsedSec;
+            this.calmRescueStartedAtMs = this.simulatedMode ? null : Date.now();
             this.calmRescueCalmSec = 0;
             this.calmRescueSpikeSec = 0;
             this.deepStableSec = 0;
@@ -1912,6 +2043,7 @@ export class OvernightSleepEngine {
             (this.simElapsedSec - this.calmRescueStartedSec) >= 300
           ) {
             this.calmRescueActive = false;
+            this.calmRescueStartedAtMs = null;
             this.lastCalmRescueEndedSec = this.simElapsedSec;
             this._roomAction('calm_rescue_stop', { fadeSec: 20 });
             this._logEvent('Rhythm settled again: gently fading calm rescue audio back down.');
@@ -2052,7 +2184,7 @@ export class OvernightSleepEngine {
         floorRatio: Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100)),
         lateNight: asleepHours >= 4.5,
       });
-    } else if (this.asleepConfirmed && this.didSunrise) {
+    } else if (this.asleepConfirmed && this.asleepAtElapsedSec !== null && this.didSunrise) {
       this.lightSleepTotalSec += dtSec;
     }
 
@@ -2105,7 +2237,10 @@ export class OvernightSleepEngine {
       this.onsetAudioFaded = true;
       if (this._isAllNightAudioMode()) {
         const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
-        this._roomAction('onset_transition_overnight', { floorRatio });
+        this._roomAction('onset_transition_overnight', {
+          floorRatio,
+          ceilingVolumePct: this.onsetStartCeilingPct ?? this.settings.onsetVolumePct ?? 24,
+        });
       } else {
         this._roomAction('onset_audio_fade_off', { fadeSec: this.settings.onsetFadeOutSec });
       }
@@ -2161,7 +2296,8 @@ export class OvernightSleepEngine {
       const radPerSec = (br / 60) * Math.PI * 2;
       const leadRad = (this.settings.btLatencyMs / 1000) * radPerSec;
       const target = (Math.PI / 2 - leadRad + Math.PI * 2) % (Math.PI * 2);
-      const diff = Math.abs(reading.phase - target);
+      const rawDiff = Math.abs(reading.phase - target);
+      const diff = Math.min(rawDiff, Math.PI * 2 - rawDiff);
       if (diff < 0.35 && this.lastBreathTriggerCycle !== this.breathCycles) {
         this.lastBreathTriggerCycle = this.breathCycles;
         this.burstCount++;
