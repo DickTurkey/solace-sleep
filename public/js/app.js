@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261216a';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261216a';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261216a';
-import { BleArmbandManager } from './ble-armband.js?v=20261216a';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261216a';
-import { OvernightSimulator } from './simulator.js?v=20261216a';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261216a';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261216b';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261216b';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261216b';
+import { BleArmbandManager } from './ble-armband.js?v=20261216b';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261216b';
+import { OvernightSimulator } from './simulator.js?v=20261216b';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261216b';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -688,11 +688,15 @@ class SolaceApp {
       }
     }
 
-    if ($('preSleepFireplaceDesc')) {
-      const heatLead = Math.max(3, Number(this.settings.heatLeadTimeMin || 20));
-      const heatStartLabel = this._fmtHM((pos.wakeMin - heatLead + 1440) % 1440);
-      const heatOffLabel = this._fmtHM(this._getEffectiveHeatOffClockMin(activeKey, pos.wakeMin));
-      $('preSleepFireplaceDesc').textContent = `Make sure fireplace heat is OFF right now so your ${heatStartLabel} warm-up turns heat ON cleanly and keeps your room warm until your ${heatOffLabel} shutoff.`;
+    try {
+      if ($('preSleepFireplaceDesc')) {
+        const heatLead = Math.max(3, Number(this.settings.heatLeadTimeMin || 20));
+        const heatStartLabel = this._fmtHM((pos.wakeMin - heatLead + 1440) % 1440);
+        const heatOffLabel = this._fmtHM(this._getEffectiveHeatOffClockMin(pos.activeDayKey, pos.wakeMin));
+        $('preSleepFireplaceDesc').textContent = `Make sure fireplace heat is OFF right now so your ${heatStartLabel} warm-up turns heat ON cleanly and keeps your room warm until your ${heatOffLabel} shutoff.`;
+      }
+    } catch (err) {
+      console.warn('Pre-sleep checklist label warning:', err);
     }
 
     const st = this.lastHubStatus || {};
@@ -737,14 +741,21 @@ class SolaceApp {
       this.api.sendHubCommand('discover_puck', {}, this.settings.localHubUrl).catch(() => {});
     }
 
-    // Unlock audio engine immediately on user gesture (stays unlocked even if armed early at 5:30 PM!)
-    await this.audio.ensureContext();
-    this.audio.setOutputDevice(this.settings.audioOutputDevice);
-    this.audio.setOnsetVolume(this.settings.onsetVolumePct);
-    this.audio.setBurstVolume(this.settings.burstVolumePct);
-    this.audio.setBurstDurationMs(this.settings.burstDurationMs);
-    this.audio.setKeepAliveLevel(this.settings.keepAliveLevel);
-    this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
+    // Unlock audio engine immediately on user gesture (never allow a stale Day-2 Bluetooth AudioContext to block sleep!)
+    try {
+      await Promise.race([
+        this.audio.ensureContext({ freshIfStale: !this.sleepEngine.running }),
+        new Promise((r) => setTimeout(r, 1800)),
+      ]);
+      this.audio.setOutputDevice(this.settings.audioOutputDevice);
+      this.audio.setOnsetVolume(this.settings.onsetVolumePct);
+      this.audio.setBurstVolume(this.settings.burstVolumePct);
+      this.audio.setBurstDurationMs(this.settings.burstDurationMs);
+      this.audio.setKeepAliveLevel(this.settings.keepAliveLevel);
+      this.audio.setBreathPace(this.settings.onsetBreathInSec, this.settings.onsetBreathOutSec);
+    } catch (err) {
+      console.warn('Audio init non-blocking warning:', err);
+    }
 
     const pos = simulated ? null : this.sleepEngine.computeSchedulePosition(this.settings);
     const shouldStartAudioImmediately =
@@ -3068,16 +3079,19 @@ class SolaceApp {
         }
       }
 
-      // Execute remote mobile Sleep/Audio commands when this browser IS the Bedside PC!
+      // Execute remote mobile Sleep/Audio commands & 7:20 AM Master All-Off session reset when this browser IS the Bedside PC!
       if (info.mode === 'local' && st.lastUiEvent && st.lastUiEvent.seq > this.lastProcessedUiEventSeq) {
         this.lastProcessedUiEventSeq = st.lastUiEvent.seq;
-        const ageSec = Date.now() / 1000 - (st.lastUiEvent.ts || 0);
-        if (ageSec < 25) {
-          const act = st.lastUiEvent.action;
+        const evTsMs = Number(st.lastUiEvent.ts || 0) * 1000;
+        const ageSec = (Date.now() - evTsMs) / 1000;
+        const act = st.lastUiEvent.action;
+        const startedBeforeEvent =
+          !this.sleepEngine.sessionStartWallMs || evTsMs >= this.sleepEngine.sessionStartWallMs + 5000;
+        if (act === 'pc_stop_sleep' && this.sleepEngine.running && ageSec < 57600 && startedBeforeEvent) {
+          this._stopSleepSession();
+        } else if (ageSec < 45) {
           if (act === 'pc_start_sleep' && !this.sleepEngine.running) {
             this._startSleepSession(false);
-          } else if (act === 'pc_stop_sleep' && this.sleepEngine.running) {
-            this._stopSleepSession();
           } else if (act === 'stop_sleep_audio' || act === 'pc_stop_audio') {
             this.audio.stopAll();
           }
