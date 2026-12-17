@@ -67,6 +67,8 @@ export class SolaceAudioEngine {
     this._onsetGen = 0;
     this._fadeOutTimer = null;
     this._horizonTimer = null;
+    this._onsetFadingOut = false;
+    this.overnightHorizonActive = false;
     this._initPromise = null;
     this._studioFileBuffer = null;
     this.breathInSec = 4.0;
@@ -119,6 +121,16 @@ export class SolaceAudioEngine {
     this.rescueWaveRaf = null;
     this.rescueAutoStopTimer = null;
     this.rescueRunning = false;
+    this.calmRescueVolumePct = 24;
+    this._onRescueEnded = null;
+
+    this.catSpaRunning = false;
+    this.catSpaGain = null;
+    this.catSpaNodes = [];
+
+    // Master volume ceiling (allows live 0-100% volume control even during Windows Quiet Mode)
+    this.masterCeilingGain = 1.0;
+    this.masterMuted = false;
 
     // Speaker vs Headphones + Studio Masters + Custom Logic Pro Audio Track
     this.outputDevice = 'bose_speaker'; // 'bose_speaker' | 'headphones'
@@ -142,7 +154,53 @@ export class SolaceAudioEngine {
     let scale = 1.0;
     if (this.rescueRunning) scale *= 0.35;
     else if (this.pacerRunning) scale *= 0.86;
+    if (this.overnightHorizonActive && this.onsetModeRunning && this.onsetModeRunning !== 'biometric_rem_hum') {
+      const floor = Math.max(0.25, Math.min(0.85, Number(this.bioHumState?.floorRatio) || 0.55));
+      scale *= floor * 0.72;
+    }
     return Math.max(0.0002, this._percentToLinear(pct) * scale);
+  }
+
+  _smoothParamTo(param, targetVal, tauSec = 0.1, minFloor = 0.00001) {
+    if (!this.ctx || !param) return;
+    const now = this.ctx.currentTime;
+    const safeTarget = Math.max(minFloor, Number.isFinite(targetVal) ? targetVal : minFloor);
+    const safeTau = Math.max(0.015, Number(tauSec) || 0.1);
+    try {
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(now);
+      } else {
+        const cur = Math.max(minFloor, Number(param.value) || minFloor);
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(cur, now);
+      }
+      param.setTargetAtTime(safeTarget, now, safeTau);
+    } catch {
+      try { param.value = safeTarget; } catch {}
+    }
+  }
+
+  setMasterVolumeScale(userPct, hwBaselinePct = null, muted = false) {
+    this.masterMuted = !!muted;
+    const p = Number.isFinite(Number(userPct)) ? Math.max(0, Math.min(100, Number(userPct))) : 50;
+    if (this.masterMuted || p <= 0) {
+      this.masterCeilingGain = 0.00001;
+    } else if (typeof hwBaselinePct === 'number' && Number.isFinite(hwBaselinePct) && hwBaselinePct > 0) {
+      const b = Math.max(2, Math.min(100, hwBaselinePct));
+      const userCurve = Math.pow(p / 100, 1.65);
+      const baseCurve = Math.pow(b / 100, 1.65);
+      this.masterCeilingGain = Math.max(0.0005, Math.min(4.5, userCurve / baseCurve));
+    } else {
+      this.masterCeilingGain = 1.0;
+    }
+    if (this.ctx && this.masterIn) {
+      this._smoothParamTo(
+        this.masterIn.gain,
+        this.masterMuted ? 0.00001 : this.masterCeilingGain,
+        0.045,
+        0.00001
+      );
+    }
   }
 
   setOutputDevice(device) {
@@ -150,7 +208,7 @@ export class SolaceAudioEngine {
     if (this.masterHpf && this.ctx) {
       // Headphones pass deep low-end (18 Hz HPF); Bose SoundLink rolls off below ~72 Hz so 72 Hz HPF protects headroom cleanly
       const cutoff = this.outputDevice === 'headphones' ? 18 : 72;
-      this.masterHpf.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.05);
+      this._smoothParamTo(this.masterHpf.frequency, cutoff, 0.05, 10);
     }
   }
 
@@ -261,12 +319,25 @@ export class SolaceAudioEngine {
     });
   }
 
-    async ensureContext({ resume = true, freshIfStale = false } = {}) {
-    if (this.ctx && (this.ctx.state === 'closed' || (freshIfStale && !this.isOnsetPlaying && !this.pacerRunning && !this.dawnRunning && !this.wakeChimeRunning && this.ctx.currentTime > 3600))) {
+  async ensureContext({ resume = true, freshIfStale = false } = {}) {
+    if (
+      this.ctx &&
+      (this.ctx.state === 'closed' ||
+        (freshIfStale &&
+          !this.isOnsetPlaying &&
+          !this.pacerRunning &&
+          !this.dawnRunning &&
+          !this.wakeChimeRunning &&
+          !this.rescueRunning &&
+          !this.catSpaRunning &&
+          this.ctx.currentTime > 3600))
+    ) {
       try { await this.ctx.close(); } catch {}
       this.ctx = null;
       this._initPromise = null;
       this._wakeMelodyBuffer = null;
+      this.keepAliveRunning = false;
+      this.keepAliveSource = null;
     }
     if (!this.ctx) {
       if (!this._initPromise) {
@@ -282,7 +353,7 @@ export class SolaceAudioEngine {
 
           // Master safety chain: 72 Hz speaker HPF -> -3 dB @ 2.8 kHz calm dip -> brickwall safety limiter
           this.masterIn = ctx.createGain();
-          this.masterIn.gain.value = 1.0;
+          this.masterIn.gain.value = this.masterMuted ? 0.00001 : this.masterCeilingGain;
 
           const hpf = ctx.createBiquadFilter();
           hpf.type = 'highpass';
@@ -297,8 +368,8 @@ export class SolaceAudioEngine {
           calmDip.gain.value = -3.0;
 
           const limiter = ctx.createDynamicsCompressor();
-          limiter.threshold.value = -12;
-          limiter.knee.value = 6;
+          limiter.threshold.value = -2.0;
+          limiter.knee.value = 4;
           limiter.ratio.value = 20;
           limiter.attack.value = 0.003;
           limiter.release.value = 0.25;
@@ -417,7 +488,7 @@ export class SolaceAudioEngine {
     }
 
     if (resume !== false && this.ctx && this.ctx.state !== 'running') {
-            try {
+      try {
         await Promise.race([
           this.ctx.resume(),
           new Promise((r) => setTimeout(r, 1200)),
@@ -567,22 +638,28 @@ export class SolaceAudioEngine {
   }
 
   setOnsetVolume(pct) {
-    this.onsetVolumePct = Math.max(1, Math.min(100, Number(pct) || 24));
+    const num = Number(pct);
+    this.onsetVolumePct = Math.max(1, Math.min(100, Number.isFinite(num) ? num : 24));
+    if (this._onsetFadingOut) {
+      if (this._fadeOutTimer) {
+        clearTimeout(this._fadeOutTimer);
+        this._fadeOutTimer = null;
+      }
+      this._onsetFadingOut = false;
+    }
     if (this.studioAudioEl && this.onsetModeRunning === 'studio_file_master' && !this.studioMediaSource) {
       this.studioAudioEl.volume = Math.max(0.02, Math.min(1.0, this.onsetVolumePct / 100));
     }
     if (this.ctx && this.onsetGain && this.onsetModeRunning) {
-      const now = this.ctx.currentTime;
-      this.onsetGain.gain.cancelScheduledValues(now);
-      this.onsetGain.gain.setValueAtTime(Math.max(0.0002, this.onsetGain.gain.value), now);
-      this.onsetGain.gain.setTargetAtTime(this._getEffectiveOnsetGainLin(this.onsetVolumePct), now, 0.12);
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 0.08, 0.0002);
     }
   }
 
   setBurstVolume(pct) {
-    this.burstVolumePct = pct;
+    const num = Number(pct);
+    this.burstVolumePct = Math.max(1, Math.min(100, Number.isFinite(num) ? num : 18));
     if (this.ctx && this.burstGain) {
-      this.burstGain.gain.setTargetAtTime(this._percentToLinear(pct), this.ctx.currentTime, 0.04);
+      this._smoothParamTo(this.burstGain.gain, this._percentToLinear(this.burstVolumePct), 0.04, 0.0001);
     }
   }
 
@@ -594,7 +671,7 @@ export class SolaceAudioEngine {
     this.keepAliveLevel = level;
     if (this.ctx && this.keepAliveGain && this.keepAliveRunning) {
       const lin = Math.pow(10, this._keepAliveDb(level) / 20);
-      this.keepAliveGain.gain.setTargetAtTime(lin, this.ctx.currentTime, 0.08);
+      this._smoothParamTo(this.keepAliveGain.gain, lin, 0.08, 0.000001);
     }
   }
 
@@ -624,6 +701,8 @@ export class SolaceAudioEngine {
     if (typeof opts.floorRatio === 'number') this.bioHumState.floorRatio = opts.floorRatio;
 
     const now = this.ctx.currentTime;
+    this._onsetFadingOut = false;
+    this.overnightHorizonActive = !!opts.overnightHorizon;
     this.onsetModeRunning = resolvedMode;
     this.onsetStartedAt = performance.now();
     this.overnightLpfNodes = [];
@@ -1020,7 +1099,7 @@ export class SolaceAudioEngine {
     } else if (resolvedMode === 'studio_file_master') {
       // Decoded into an equal-power raised-cosine crossfaded Web Audio buffer so repeat is 100% seamless (zero AAC gap!)
       const startStudioDecoded = (buf) => {
-        if (gen !== this._onsetGen || this.onsetModeRunning !== 'studio_file_master' || !this.ctx) return;
+        if (gen !== this._onsetGen || this.onsetModeRunning !== 'studio_file_master' || this._onsetFadingOut || !this.ctx) return;
         const ct = this.ctx.currentTime;
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
@@ -1237,29 +1316,35 @@ export class SolaceAudioEngine {
         stage: patch.stage,
       });
     }
+    if (
+      this.overnightHorizonActive &&
+      this.onsetModeRunning &&
+      this.onsetModeRunning !== 'biometric_rem_hum' &&
+      !this._onsetFadingOut &&
+      this.ctx &&
+      this.onsetGain
+    ) {
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 1.5, 0.0002);
+    }
   }
 
   /**
    * Transitions bedtime audio smoothly into a REM-Safe All-Night Whisper Horizon (<34 dBA, <450 Hz)
    * instead of cutting to dead silence when allNightAudioEnabled is ON.
    */
-  async transitionOnsetToOvernightHorizon({ floorRatio = 0.55 } = {}) {
+  async transitionOnsetToOvernightHorizon({ floorRatio = 0.55, ceilingVolumePct = null } = {}) {
     if (!this.ctx || !this.onsetGain) return;
+    if (!this.onsetModeRunning || this.onsetModeRunning === 'off') return;
     const clampedFloor = Math.max(0.25, Math.min(0.85, Number(floorRatio) || 0.55));
     this.bioHumState.floorRatio = clampedFloor;
-
-    if (!this.onsetModeRunning || this.onsetModeRunning === 'off') {
-      await this.startOnsetSound('biometric_rem_hum', {
-        volumePct: this.onsetVolumePct,
-        outputDevice: this.outputDevice,
-        bioStage: 'nrem_light',
-        floorRatio: clampedFloor,
-      });
-      return;
+    if (typeof ceilingVolumePct === 'number' && Number.isFinite(ceilingVolumePct) && ceilingVolumePct > 0) {
+      this.onsetVolumePct = Math.max(1, Math.min(100, ceilingVolumePct));
     }
 
     if (this.onsetModeRunning === 'biometric_rem_hum') {
+      this.overnightHorizonActive = false;
       this.updateBiometricHumState({ stage: 'nrem_light', floorRatio: clampedFloor });
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 4.0, 0.0002);
       return;
     }
 
@@ -1288,13 +1373,12 @@ export class SolaceAudioEngine {
     }
 
     // Steady masking / cello drone / custom tracks: darken LPF below 420 Hz (zero 1-4 kHz REM hiss) & lower to whisper floor
-    const now = this.ctx.currentTime;
-    const whisperLin = Math.max(0.0004, this._getEffectiveOnsetGainLin(this.onsetVolumePct) * clampedFloor * 0.72);
-    this.onsetGain.gain.cancelScheduledValues(now);
-    this.onsetGain.gain.setTargetAtTime(whisperLin, now, 10.0);
+    this.overnightHorizonActive = true;
+    const whisperLin = Math.max(0.0004, this._getEffectiveOnsetGainLin(this.onsetVolumePct));
+    this._smoothParamTo(this.onsetGain.gain, whisperLin, 8.0, 0.0002);
     (this.overnightLpfNodes || []).forEach((flt) => {
       try {
-        flt.frequency.setTargetAtTime(Math.min(flt.frequency.value || 420, 420), now, 8.0);
+        this._smoothParamTo(flt.frequency, Math.min(flt.frequency.value || 420, 420), 6.0, 40);
       } catch {}
     });
   }
@@ -1330,8 +1414,8 @@ export class SolaceAudioEngine {
     const now = this.ctx.currentTime;
     this.pacerGain.gain.cancelScheduledValues(now);
     this.pacerGain.gain.setValueAtTime(0.0001, now);
-    if (this.onsetGain && this.onsetModeRunning) {
-      this.onsetGain.gain.setTargetAtTime(this._getEffectiveOnsetGainLin(this.onsetVolumePct), now, 0.3);
+    if (this.onsetGain && this.onsetModeRunning && !this._onsetFadingOut) {
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 0.3, 0.0002);
     }
 
     const initCutoff =
@@ -1473,7 +1557,7 @@ export class SolaceAudioEngine {
       const ct = this.ctx.currentTime;
       const fadeIn = Math.min(1.0, (tNow - startedMs) / 2500);
       const nightCeilLin = this._percentToLinear(this.onsetVolumePct);
-      const depthFrac = Math.max(0.10, Math.min(0.65, Number(this.pacerDepthPct || 36) / 100));
+      const depthFrac = Math.max(0.10, Math.min(0.75, Number(this.pacerDepthPct || 36) / 100));
       const rescueSuppress = this.rescueRunning ? 0.15 : 1.0;
       const userGain = Math.max(0.0001, nightCeilLin * depthFrac * 0.42 * curStageScale * fadeIn * rescueSuppress);
       this.pacerGain.gain.setTargetAtTime(userGain, ct, 0.08);
@@ -1535,14 +1619,10 @@ export class SolaceAudioEngine {
     const nodes = [...this.pacerNodes];
     this.pacerNodes = [];
     if (this.ctx && this.pacerGain) {
-      const now = this.ctx.currentTime;
-      try {
-        this.pacerGain.gain.cancelScheduledValues(now);
-        this.pacerGain.gain.setTargetAtTime(0.0001, now, Math.max(0.05, fadeSec / 3));
-      } catch {}
+      this._smoothParamTo(this.pacerGain.gain, 0.0001, Math.max(0.05, fadeSec / 3), 0.0001);
     }
-    if (this.ctx && this.onsetGain && this.onsetModeRunning) {
-      this.onsetGain.gain.setTargetAtTime(this._getEffectiveOnsetGainLin(this.onsetVolumePct), this.ctx.currentTime, 0.35);
+    if (this.ctx && this.onsetGain && this.onsetModeRunning && !this._onsetFadingOut) {
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 0.35, 0.0002);
     }
     if (nodes.length) {
       setTimeout(() => this._cleanupOnsetNodes(nodes), Math.round(fadeSec * 1000) + 120);
@@ -1551,12 +1631,21 @@ export class SolaceAudioEngine {
 
   /** Smoothly crossfades falling-asleep sound OFF once sleep is detected (protects REM; Basner 2026). */
   fadeOutOnset(durationSec = 45) {
+    if (this._horizonTimer) {
+      clearTimeout(this._horizonTimer);
+      this._horizonTimer = null;
+    }
     if (!this.onsetModeRunning || !this.ctx || !this.onsetGain) return;
+    this._onsetFadingOut = true;
     const now = this.ctx.currentTime;
     const dur = Math.max(0.5, durationSec);
-    this.onsetGain.gain.cancelScheduledValues(now);
-    const cur = Math.max(0.0002, this.onsetGain.gain.value);
-    this.onsetGain.gain.setValueAtTime(cur, now);
+    if (typeof this.onsetGain.gain.cancelAndHoldAtTime === 'function') {
+      this.onsetGain.gain.cancelAndHoldAtTime(now);
+    } else {
+      const cur = Math.max(0.0002, Number(this.onsetGain.gain.value) || 0.0002);
+      this.onsetGain.gain.cancelScheduledValues(now);
+      this.onsetGain.gain.setValueAtTime(cur, now);
+    }
     this.onsetGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     clearInterval(this.studioFadeTimer);
@@ -1594,6 +1683,8 @@ export class SolaceAudioEngine {
         }
         this._cleanupOnsetNodes(nodesToClean);
         this.onsetModeRunning = null;
+        this._onsetFadingOut = false;
+        this.overnightHorizonActive = false;
         if (!this.keepAliveNeededOvernight) {
           this.stopKeepAlive();
         }
@@ -1643,10 +1734,10 @@ export class SolaceAudioEngine {
     this.onsetNodes = [];
     this.overnightLpfNodes = [];
     this.onsetModeRunning = null;
+    this._onsetFadingOut = false;
+    this.overnightHorizonActive = false;
     if (this.ctx && this.onsetGain) {
-      const now = this.ctx.currentTime;
-      this.onsetGain.gain.cancelScheduledValues(now);
-      this.onsetGain.gain.setTargetAtTime(0.0001, now, Math.max(0.04, rampSec / 3));
+      this._smoothParamTo(this.onsetGain.gain, 0.0001, Math.max(0.04, rampSec / 3), 0.0001);
     }
     setTimeout(() => this._cleanupOnsetNodes(oldNodes), Math.round(rampSec * 1000) + 120);
   }
@@ -1796,6 +1887,7 @@ export class SolaceAudioEngine {
   // ---- STAGE 4: MELODIC ANTI-INERTIA MORNING WAKE MELODY (McFarlane 2020a/b/c: 105 BPM, Key of C, ~500 Hz) ----
   stopWakeChime(fadeSec = 0.8) {
     this.wakeChimeRunning = false;
+    this._dawnMotifMuted = false;
     if (this._wakeChimeTimer) {
       clearTimeout(this._wakeChimeTimer);
       this._wakeChimeTimer = null;
@@ -2031,7 +2123,7 @@ export class SolaceAudioEngine {
     dawnGain.connect(this.masterIn);
     this.dawnGain = dawnGain;
     this.dawnRunning = true;
-    this._dawnMotifMuted = false;
+    this._dawnMotifMuted = !!this.wakeChimeRunning;
 
     // Gentle morning rain bed (single ultra-lightweight looping AudioBufferSourceNode, <0.02% CPU)
     const rainSrc = this.ctx.createBufferSource();
@@ -2157,14 +2249,23 @@ export class SolaceAudioEngine {
   }
 
   // ---- STAGE 4: MOTIONLESS LATE-NIGHT / NIGHTMARE CALM RESCUE (0.10 Hz VAGAL BROWN WARMTH, <= BOSE CEILING) ----
-  async startCalmRescue({ volumePct = 24, maxCeilingVolPct = null, durationSec = 300, preview = false } = {}) {
+  async startCalmRescue({ volumePct = 24, maxCeilingVolPct = null, durationSec = 300, preview = false, onEnded = null } = {}) {
     await this.ensureContext();
     this.stopCalmRescue(0.2);
     this.emergencySilenceBursts();
 
+    this._onRescueEnded = typeof onEnded === 'function' ? onEnded : null;
     const now = this.ctx.currentTime;
-    const hardCap = Number(maxCeilingVolPct ?? this.onsetVolumePct ?? 24);
-    const effVolPct = Math.min(Number(volumePct || 24), hardCap);
+    const reqVol = Math.max(8, Math.min(80, Number(volumePct) || 24));
+    const effVolPct =
+      typeof maxCeilingVolPct === 'number' && Number.isFinite(maxCeilingVolPct) && maxCeilingVolPct > 0
+        ? Math.min(reqVol, maxCeilingVolPct)
+        : reqVol;
+    this.calmRescueVolumePct = effVolPct;
+    this._calmRescueMaxCeilingPct =
+      typeof maxCeilingVolPct === 'number' && Number.isFinite(maxCeilingVolPct) && maxCeilingVolPct > 0
+        ? maxCeilingVolPct
+        : null;
     const targetLin = Math.max(0.002, this._percentToLinear(effVolPct) * 0.62);
     const fadeSec = preview ? 4.0 : 18.0; // 18s ultra-slow ramp avoids Griefahn 2008 rise-time cardiac startle!
     const rescueGain = this.ctx.createGain();
@@ -2175,8 +2276,8 @@ export class SolaceAudioEngine {
     this.rescueRunning = true;
 
     // Gently duck underlying sleep bed + pacer so total combined speaker output NEVER exceeds Bose ceiling!
-    if (this.onsetGain && this.onsetModeRunning) {
-      this.onsetGain.gain.setTargetAtTime(this._getEffectiveOnsetGainLin(this.onsetVolumePct), now, 3.0);
+    if (this.onsetGain && this.onsetModeRunning && !this._onsetFadingOut) {
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 3.0, 0.0002);
     }
 
     // Layer 1: Ultra-warm 0.10 Hz Baroreflex Brown Cushion (zero energy >350 Hz, zero heartbeat thump)
@@ -2242,15 +2343,31 @@ export class SolaceAudioEngine {
       padLpf.frequency.setTargetAtTime(180 + wave * 60, ct, 0.18);
     }, 50);
 
-    if (durationSec > 0 && !preview) {
+    if (durationSec > 0) {
       this.rescueAutoStopTimer = setTimeout(() => {
-        if (this.rescueRunning) this.stopCalmRescue(20);
+        if (this.rescueRunning) this.stopCalmRescue(preview ? 2.0 : 20);
       }, Math.round(durationSec * 1000));
     }
   }
 
+  setCalmRescueVolume(pct) {
+    const reqVol = Math.max(8, Math.min(80, Number(pct) || 24));
+    const effVolPct =
+      typeof this._calmRescueMaxCeilingPct === 'number' && this._calmRescueMaxCeilingPct > 0
+        ? Math.min(reqVol, this._calmRescueMaxCeilingPct)
+        : reqVol;
+    this.calmRescueVolumePct = effVolPct;
+    if (this.rescueRunning && this.rescueGain && this.ctx) {
+      const targetLin = Math.max(0.002, this._percentToLinear(effVolPct) * 0.62);
+      this._smoothParamTo(this.rescueGain.gain, targetLin, 0.12, 0.0001);
+    }
+  }
+
   stopCalmRescue(fadeSec = 20) {
+    const wasRunning = this.rescueRunning;
     this.rescueRunning = false;
+    const endedCb = this._onRescueEnded;
+    this._onRescueEnded = null;
     if (this.rescueAutoStopTimer) {
       clearTimeout(this.rescueAutoStopTimer);
       this.rescueAutoStopTimer = null;
@@ -2268,14 +2385,10 @@ export class SolaceAudioEngine {
     this.rescueNodes = [];
     this.rescueGain = null;
     if (gain && this.ctx) {
-      const now = this.ctx.currentTime;
-      try {
-        gain.gain.cancelScheduledValues(now);
-        gain.gain.setTargetAtTime(0.0001, now, Math.max(0.08, fadeSec / 4));
-      } catch {}
+      this._smoothParamTo(gain.gain, 0.0001, Math.max(0.08, fadeSec / 4), 0.0001);
     }
-    if (this.ctx && this.onsetGain && this.onsetModeRunning) {
-      this.onsetGain.gain.setTargetAtTime(this._getEffectiveOnsetGainLin(this.onsetVolumePct), this.ctx.currentTime, 3.0);
+    if (this.ctx && this.onsetGain && this.onsetModeRunning && !this._onsetFadingOut) {
+      this._smoothParamTo(this.onsetGain.gain, this._getEffectiveOnsetGainLin(this.onsetVolumePct), 3.0, 0.0002);
     }
     if (nodes.length) {
       setTimeout(() => {
@@ -2284,6 +2397,9 @@ export class SolaceAudioEngine {
           try { n.disconnect(); } catch {}
         });
       }, Math.round(fadeSec * 1000) + 150);
+    }
+    if (wasRunning && typeof endedCb === 'function') {
+      try { endedCb(); } catch {}
     }
   }
 
@@ -2528,7 +2644,7 @@ export class SolaceAudioEngine {
     this.catSpaVolumePct = Math.max(4, Math.min(90, Number(pct) || 28));
     if (this.catSpaRunning && this.catSpaGain && this.ctx) {
       const targetLin = Math.max(0.002, this._percentToLinear(this.catSpaVolumePct) * 0.62);
-      this.catSpaGain.gain.setTargetAtTime(targetLin, this.ctx.currentTime, 0.08);
+      this._smoothParamTo(this.catSpaGain.gain, targetLin, 0.08, 0.0001);
     }
   }
 
@@ -2547,11 +2663,7 @@ export class SolaceAudioEngine {
     this.catSpaNodes = [];
     this.catSpaGain = null;
     if (gain && this.ctx) {
-      const now = this.ctx.currentTime;
-      try {
-        gain.gain.cancelScheduledValues(now);
-        gain.gain.setTargetAtTime(0.0001, now, Math.max(0.05, fadeSec / 3));
-      } catch {}
+      this._smoothParamTo(gain.gain, 0.0001, Math.max(0.05, fadeSec / 3), 0.0001);
     }
     if (nodes.length) {
       setTimeout(() => this._cleanupOnsetNodes(nodes), Math.round(fadeSec * 1000) + 120);
