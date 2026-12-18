@@ -175,6 +175,13 @@ export class OvernightSleepEngine {
     this.calmRescueStartedSec = -9999;
     this.calmRescueStartedAtMs = null;
     this.lastCalmRescueEndedSec = -9999;
+    this.nightWakeAssistActive = false;
+    this.wasoAwakeSec = 0;
+    this.wasoCalmBackSec = 0;
+    this.wasoStartedSec = -9999;
+    this.wasoStartedAtMs = null;
+    this.lastWasoEndedSec = -9999;
+    this.nightWakeAssistCount = 0;
     this.didCatPadOn = false;
     this.didCatPadOff = false;
     this.didTvNightMode = false;
@@ -531,6 +538,13 @@ export class OvernightSleepEngine {
         this.lastCalmRescueEndedSec = this.simElapsedSec;
         this._roomAction('calm_rescue_stop', { fadeSec: 20 });
       }
+      if (this.nightWakeAssistActive && this.wasoStartedAtMs !== null && nowMs - this.wasoStartedAtMs >= 35 * 60000) {
+        this.nightWakeAssistActive = false;
+        this.wasoStartedAtMs = null;
+        this.lastWasoEndedSec = this.simElapsedSec;
+        const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+        this._roomAction('night_wake_assist_end', { floorRatio, allNight: this._isAllNightAudioMode() });
+      }
 
       // Pre-wake water bed pad shutoff so mattress warms naturally
       if (this.settings.bedPadEnabled && !this.didBedPadWakeOff && minsUntilWake <= bedPadOffBeforeMin && minsUntilWake >= -15) {
@@ -601,6 +615,10 @@ export class OvernightSleepEngine {
         if (this.calmRescueActive) {
           this.calmRescueActive = false;
           this._roomAction('calm_rescue_stop', { fadeSec: 4 });
+        }
+        if (this.nightWakeAssistActive) {
+          this.nightWakeAssistActive = false;
+          this.wasoStartedAtMs = null;
         }
         this._roomAction('onset_audio_fade_off', { fadeSec: 18 });
         if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
@@ -1659,6 +1677,10 @@ export class OvernightSleepEngine {
           this.calmRescueActive = false;
           this._roomAction('calm_rescue_stop', { fadeSec: 4 });
         }
+        if (this.nightWakeAssistActive) {
+          this.nightWakeAssistActive = false;
+          this.wasoStartedAtMs = null;
+        }
         this._roomAction('onset_audio_fade_off', { fadeSec: 18 });
         if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
           this._roomAction('sunrise_start', {
@@ -2051,6 +2073,87 @@ export class OvernightSleepEngine {
         }
       }
 
+      // 6c. Armband Middle-of-the-Night Awakening (WASO) Back-to-Sleep Assist:
+      //     Ignores brief 5-15s roll-overs & motionless REM dreams; once genuinely awake for 45s (at least 30 min before wake),
+      //     smoothly swells calming back-to-sleep warmth + breathing sync overlay (pitch-dark, strictly <= Bose ceiling)
+      //     and automatically glides back down into soft REM-safe mode once the armband confirms you are back asleep!
+      const minsLeftToWake = this.simulatedMode
+        ? (wakeUpMin - elapsedMin)
+        : (typeof this.scheduledWakeAtMs === 'number' ? (this.scheduledWakeAtMs - Date.now()) / 60000 : 120);
+      const hrAboveNadir = reading.hr !== null && this.lowestHr !== null ? reading.hr - this.lowestHr : 0;
+      const hrMeanAboveNadir = hrMean60 !== null && this.lowestHr !== null ? hrMean60 - this.lowestHr : 0;
+      const nearAwakeHr = this.awakeHrBaseline !== null && reading.hr !== null && reading.hr >= this.awakeHrBaseline - 2.0;
+      const inQuietRem = this.phase === PHASES.REM_SLEEP && (reading.movement ?? 0) < 8;
+
+      if (!this.nightWakeAssistActive) {
+        const canEnterWaso =
+          minsLeftToWake > 30 &&
+          asleepMin >= (this.simulatedMode ? 10 : 15) &&
+          (this.simElapsedSec - this.lastWasoEndedSec) >= (this.simulatedMode ? 30 : 240) &&
+          this.settings.onsetSoundMode &&
+          this.settings.onsetSoundMode !== 'off';
+        const awakeCue =
+          canEnterWaso &&
+          reading.present !== false &&
+          this.sensorContactLostSec === 0 &&
+          !inQuietRem &&
+          (((reading.movement ?? 0) >= 8 && hrAboveNadir >= 4.5) ||
+            ((this.phase === PHASES.PAUSED_STIR || this.arousalRefractorySec > 0) && hrAboveNadir >= 5.0) ||
+            hrMeanAboveNadir >= 7.5 ||
+            (nearAwakeHr && hrAboveNadir >= 5.0));
+        if (awakeCue) {
+          this.wasoAwakeSec += dtSec;
+        } else {
+          this.wasoAwakeSec = Math.max(0, this.wasoAwakeSec - dtSec * 0.6);
+        }
+        if (this.wasoAwakeSec >= (this.simulatedMode ? 10 : 45)) {
+          this.nightWakeAssistActive = true;
+          this.nightWakeAssistCount++;
+          this.wasoStartedSec = this.simElapsedSec;
+          this.wasoStartedAtMs = this.simulatedMode ? null : Date.now();
+          this.wasoAwakeSec = 0;
+          this.wasoCalmBackSec = 0;
+          this.deepStableSec = 0;
+          const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+          this._roomAction('night_wake_assist_start', {
+            volumePct: this.onsetStartCeilingPct ?? this.settings.onsetVolumePct ?? 24,
+            floorRatio,
+          });
+          this._logEvent('Middle-of-the-night awakening detected by armband: gently swelling calming back-to-sleep sound and breathing sync overlay (staying pitch-dark and below your Bose ceiling).');
+        }
+      } else {
+        const settledBackAsleep =
+          !sensorContactLost &&
+          isStill &&
+          !moving &&
+          (steadiness ?? 0) >= 68 &&
+          hrAboveNadir <= 4.5;
+        if (settledBackAsleep) {
+          this.wasoCalmBackSec += dtSec;
+        } else if (moving || hrAboveNadir >= 7.0) {
+          this.wasoCalmBackSec = Math.max(0, this.wasoCalmBackSec - dtSec * 1.5);
+        } else {
+          this.wasoCalmBackSec = Math.max(0, this.wasoCalmBackSec - dtSec * 0.35);
+        }
+        if (
+          this.wasoCalmBackSec >= (this.simulatedMode ? 25 : 240) ||
+          (this.simElapsedSec - this.wasoStartedSec) >= 2100 ||
+          minsLeftToWake <= 30
+        ) {
+          this.nightWakeAssistActive = false;
+          this.wasoStartedAtMs = null;
+          this.wasoCalmBackSec = 0;
+          this.lastWasoEndedSec = this.simElapsedSec;
+          const floorRatio = Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+          this._roomAction('night_wake_assist_end', { floorRatio, allNight: this._isAllNightAudioMode() });
+          this._logEvent(
+            this._isAllNightAudioMode()
+              ? 'Back asleep confirmed by armband: gliding back down into soft REM-safe overnight mode.'
+              : 'Back asleep confirmed by armband: smoothly fading back-to-sleep sound silent again.'
+          );
+        }
+      }
+
       // REM Dream-Sleep Detection: Physical muscle atonia (stillness) + elevated HR/respiratory non-stationarity
       const hasLiveHr = reading.present !== false && this._hrWindow60.length >= 6;
       const cyclePosMin = ((asleepMin - 20) % 90 + 90) % 90;
@@ -2169,6 +2272,8 @@ export class OvernightSleepEngine {
       let bioStage = 'nrem_light';
       if (this.nightmareSootheActive) {
         bioStage = 'nightmare_soothe';
+      } else if (this.nightWakeAssistActive) {
+        bioStage = 'night_wake_soothe';
       } else if (acuteArousal || this.phase === PHASES.PAUSED_STIR) {
         bioStage = 'micro_arousal';
       } else if (this.phase === PHASES.REM_SLEEP || isRemCandidate) {
