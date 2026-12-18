@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261216c';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261216c';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261216c';
-import { BleArmbandManager } from './ble-armband.js?v=20261216c';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261216c';
-import { OvernightSimulator } from './simulator.js?v=20261216c';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261216c';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261217a';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261217a';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261217a';
+import { BleArmbandManager } from './ble-armband.js?v=20261217a';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261217a';
+import { OvernightSimulator } from './simulator.js?v=20261217a';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261217a';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -901,6 +901,7 @@ class SolaceApp {
       // Keep sub-sonic Bluetooth stream alive overnight if deep-sleep pulses OR morning wake audio are enabled
       try {
         const keepBtAwake =
+          this.settings.allNightAudioEnabled !== false ||
           this.settings.deepPinkEnabled === true ||
           this.settings.dawnChorusEnabled !== false ||
           !!this.settings.wakeChimeEnabled;
@@ -1163,7 +1164,7 @@ class SolaceApp {
       });
       if (
         this.sleepEngine.running &&
-        this.sleepEngine.phase === PHASES.FALLING_ASLEEP &&
+        (this.sleepEngine.phase === PHASES.FALLING_ASLEEP || this.sleepEngine.nightWakeAssistActive) &&
         reading.br &&
         reading.br >= 8 &&
         reading.br <= 22
@@ -1251,6 +1252,47 @@ class SolaceApp {
     }
     if (action === 'biometric_audio_update') {
       this.audio.updateBiometricHumState(payload);
+      return;
+    }
+    if (action === 'night_wake_assist_start') {
+      const floorRatio = payload.floorRatio ?? Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+      this.audio.updateBiometricHumState({ stage: 'night_wake_soothe', floorRatio });
+      if ((!this.audio.isOnsetPlaying || this.audio._onsetFadingOut) && this.settings.onsetSoundMode && this.settings.onsetSoundMode !== 'off') {
+        await this.audio.startOnsetSound('biometric_rem_hum', {
+          volumePct: payload.volumePct ?? this.settings.onsetVolumePct,
+          outputDevice: this.settings.audioOutputDevice,
+          bioStage: 'night_wake_soothe',
+          floorRatio,
+          fadeInSec: 16.0,
+        });
+      } else if (this.audio.isOnsetPlaying) {
+        this.audio.swellOvernightHorizonForWakeAssist();
+      }
+      if (this.settings.syncedPacerEnabled !== false && !this.audio.pacerRunning) {
+        await this.audio.startSyncedPacer({
+          style: this.settings.syncedPacerStyle || 'vagal_harmonic_tide',
+          depthPct: this.settings.syncedPacerDepthPct ?? 36,
+          keepInDeep: this.settings.syncedPacerKeepSteadyInDeep !== false,
+          stage: 'night_wake_soothe',
+          outputDevice: this.settings.audioOutputDevice,
+        });
+      }
+      return;
+    }
+    if (action === 'night_wake_assist_end') {
+      const floorRatio = payload.floorRatio ?? Math.max(0.25, Math.min(0.85, Number(this.settings.allNightWhisperFloorPct ?? 55) / 100));
+      if (payload.allNight) {
+        this.audio.updateBiometricHumState({ stage: 'nrem_light', floorRatio });
+        if (this.audio.onsetModeRunning && this.audio.onsetModeRunning !== 'biometric_rem_hum') {
+          this.audio.transitionOnsetToOvernightHorizon({
+            floorRatio,
+            ceilingVolumePct: this.settings.onsetVolumePct,
+          });
+        }
+      } else {
+        this.audio.fadeOutOnset(this.settings.onsetFadeOutSec || 45);
+        this.audio.stopSyncedPacer(15);
+      }
       return;
     }
     if (action === 'morning_volume_boost') {
