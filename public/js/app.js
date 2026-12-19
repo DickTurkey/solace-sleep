@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261217a';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261217a';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261217a';
-import { BleArmbandManager } from './ble-armband.js?v=20261217a';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261217a';
-import { OvernightSimulator } from './simulator.js?v=20261217a';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261217a';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261218a';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261218a';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261218a';
+import { BleArmbandManager } from './ble-armband.js?v=20261218a';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261218a';
+import { OvernightSimulator } from './simulator.js?v=20261218a';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261218a';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -457,7 +457,7 @@ class SolaceApp {
     }
     if ($('inpWeekendWake')) {
       $('inpWeekendWake').addEventListener('change', (e) => {
-        const val = e.target.value || '10:30';
+        const val = e.target.value || '09:30';
         this.settings.weekendWakeStart = val;
         this.sleepEngine.updateSettings(this.settings);
         this._renderWeeklyScheduleGrid();
@@ -1388,7 +1388,9 @@ class SolaceApp {
     } else if (action === 'light_off') {
       this._syncTonightLightReadout(0);
     } else if (action === 'sunrise_start') {
-      this._syncTonightLightReadout(payload.maxPct || 100, 80);
+      this._syncTonightLightReadout(payload.maxPct || 100, 82);
+    } else if (action === 'light_set' && typeof payload.brightnessPct === 'number') {
+      this._syncTonightLightReadout(payload.brightnessPct, payload.warmthPct ?? 82);
     }
 
     // In Fast Sleep Preview, log hardware actions cleanly without blasting real bedroom gear mid-day
@@ -4222,7 +4224,7 @@ class SolaceApp {
     $('chkAutoAdaptEnabled').checked = s.autoAdaptEnabled !== false;
     if ($('chkWeekendSleepIn')) $('chkWeekendSleepIn').checked = s.weekendSleepInEnabled !== false;
     if ($('inpWeekendWake')) {
-      $('inpWeekendWake').value = s.weekendWakeStart || '10:30';
+      $('inpWeekendWake').value = s.weekendWakeStart || '09:30';
     }
     $('chkAllNightAudio').checked = s.allNightAudioEnabled !== false;
     $('chkSyncedPacer').checked = s.syncedPacerEnabled !== false;
@@ -4328,7 +4330,7 @@ class SolaceApp {
       this.settings.wakeWindowStart = src.wakeTime;
       this._toast(`Copied Monday's schedule (${this._fmtHM(this._parseHM(src.bedtime))} bed, ${this._fmtHM(this._parseHM(src.wakeTime))} wake) to all Mon-Fri workdays.`);
     } else {
-      const src = ws.sat || { bedtime: '22:30', wakeTime: '10:30' };
+      const src = ws.sat || { bedtime: '22:30', wakeTime: '09:30' };
       ['sat', 'sun'].forEach((k) => {
         ws[k] = { bedtime: src.bedtime, wakeTime: src.wakeTime };
       });
@@ -4403,7 +4405,7 @@ class SolaceApp {
         const wakeInp = row.querySelector(`[data-day-wake="${dm.key}"]`);
         const onTimeChange = () => {
           const nextBed = bedInp.value || '22:30';
-          const nextWake = wakeInp.value || (dm.isWeekend ? '10:30' : '06:20');
+          const nextWake = wakeInp.value || (dm.isWeekend ? '09:30' : '06:20');
           s.weeklySchedule[dm.key] = { bedtime: nextBed, wakeTime: nextWake };
           if (dm.key === 'mon') {
             s.bedtime = nextBed;
@@ -4434,7 +4436,7 @@ class SolaceApp {
       let masterMin = this._parseHM(s.masterAllOffTime || '07:20', '07:20');
       const isWeekend = dayKey === 'sat' || dayKey === 'sun';
       if (isWeekend && s.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
-        const wkShift = this._parseHM(s.weekendWakeStart || '10:30', '10:30') - this._parseHM(s.wakeWindowStart || '06:20', '06:20');
+        const wkShift = this._parseHM(s.weekendWakeStart || '09:30', '09:30') - this._parseHM(s.wakeWindowStart || '06:20', '06:20');
         if (wkShift > 0) masterMin = (masterMin + wkShift) % 1440;
       }
       const delta = (masterMin - wakeMin + 1440) % 1440;
