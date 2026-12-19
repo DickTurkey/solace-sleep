@@ -14,19 +14,19 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
   wed: { bedtime: '22:30', wakeTime: '06:20' },
   thu: { bedtime: '22:30', wakeTime: '06:20' },
   fri: { bedtime: '22:30', wakeTime: '06:20' },
-  sat: { bedtime: '22:30', wakeTime: '10:30' },
-  sun: { bedtime: '22:30', wakeTime: '10:30' },
+  sat: { bedtime: '22:30', wakeTime: '09:30' },
+  sun: { bedtime: '22:30', wakeTime: '09:30' },
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612161,
+  settingsRev: 202612181,
   // Schedule & Wake Window
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
   weekendSleepInEnabled: true,
-  weekendWakeStart: '10:30',
-  weekendExtraHours: 4.1667,
+  weekendWakeStart: '09:30',
+  weekendExtraHours: 3.1667,
   weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
@@ -478,7 +478,7 @@ function buildHubEffectiveSettings(settings, hubStatus) {
     const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const dIdx = Math.max(0, dayOrder.indexOf(wday));
     const todayKey = keyOrder[dIdx];
-    const todayWakeStr = settings.weeklySchedule?.[todayKey]?.wakeTime || (dIdx === 0 || dIdx === 6 ? (settings.weekendWakeStart || '10:30') : (settings.wakeWindowStart || '06:20'));
+    const todayWakeStr = settings.weeklySchedule?.[todayKey]?.wakeTime || (dIdx === 0 || dIdx === 6 ? (settings.weekendWakeStart || '09:30') : (settings.wakeWindowStart || '06:20'));
     const todayWakeMin = parseClockMin(todayWakeStr, 380);
     const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 120;
     activeWakeKey = keyOrder[useUpcomingNight ? (dIdx + 1) % 7 : dIdx];
@@ -551,13 +551,13 @@ function buildHubEffectiveSettings(settings, hubStatus) {
   if (!isWeekendMorning) {
     return settings;
   }
-  let shiftMin = 250;
+  let shiftMin = 190;
   if (settings.weekendWakeStart && /^\d{1,2}:\d{2}$/.test(String(settings.weekendWakeStart).trim())) {
     const baseWake = parseClockMin(settings.wakeWindowStart || '06:20', 380);
-    const wkndWake = parseClockMin(settings.weekendWakeStart, 630);
+    const wkndWake = parseClockMin(settings.weekendWakeStart, 570);
     shiftMin = ((wkndWake - baseWake) % 1440 + 1440) % 1440;
   } else {
-    const extraHrs = Math.min(6, Math.max(0.5, Number(settings.weekendExtraHours ?? 4.1667)));
+    const extraHrs = Math.min(6, Math.max(0.5, Number(settings.weekendExtraHours ?? 3.1667)));
     shiftMin = Math.round(extraHrs * 60);
   }
   const eff = {
@@ -587,8 +587,8 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
   const base = mergeSettings(baseObj);
   const rawPatch = patchObj && typeof patchObj === 'object' ? patchObj : {};
   const isStaleFullOverwrite =
-    Number(base.settingsRev || 0) >= 202612161 &&
-    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612161) &&
+    Number(base.settingsRev || 0) >= 202612181 &&
+    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612181) &&
     'onsetSoundMode' in rawPatch &&
     'syncedPacerEnabled' in rawPatch &&
     'weeklySchedule' in rawPatch;
@@ -608,6 +608,8 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
       'acColdGuardTimerFallback',
       'wakeWindowStart',
       'wakeWindowEnd',
+      'weekendWakeStart',
+      'weekendExtraHours',
       'sunriseMaxPct',
       'settingsRev',
     ].forEach((k) => delete patch[k]);
@@ -625,7 +627,7 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
   const weekly = {};
   for (const [k, def] of Object.entries(base.weeklySchedule || DEFAULT_WEEKLY_SCHEDULE)) {
     const dayPatch = (patch.weeklySchedule && patch.weeklySchedule[k]) || {};
-    if (isStaleFullOverwrite && ['mon', 'tue', 'wed', 'thu', 'fri'].includes(k)) {
+    if (isStaleFullOverwrite) {
       weekly[k] = { ...def, ...dayPatch, wakeTime: def.wakeTime };
     } else {
       weekly[k] = { ...def, ...dayPatch };
@@ -707,6 +709,18 @@ function mergeSettings(rawJson) {
       merged.sunriseMaxPct = 100;
       merged.settingsRev = 202612161;
     }
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612181) {
+      merged.sunriseMaxPct = 100;
+      merged.weekendWakeStart = '09:30';
+      merged.weekendExtraHours = 3.1667;
+      ['sat', 'sun'].forEach((dk) => {
+        merged.weeklySchedule[dk] = {
+          ...merged.weeklySchedule[dk],
+          wakeTime: '09:30',
+        };
+      });
+      merged.settingsRev = 202612181;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -722,7 +736,7 @@ async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
     return { settings: mergeSettings(null), updatedAt: null };
   }
   const merged = mergeSettings(parsed);
-  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612161) {
+  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612181) {
     const serialized = JSON.stringify(merged);
     const nowIso = new Date().toISOString();
     try {
