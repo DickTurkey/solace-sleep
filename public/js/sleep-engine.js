@@ -197,6 +197,7 @@ export class OvernightSleepEngine {
     this.morningMovingSec = 0;
     this.didAcBoostOff = false;
     this.didSunrise = false;
+    this.didSunrisePeakHold = false;
     this.didWakeChime = false;
     this.didHeatAutoOff = false;
     this.preHeatElapsedSec = null;
@@ -603,6 +604,7 @@ export class OvernightSleepEngine {
 
       if (!this.didSunrise && minsUntilWake <= sunriseDur && minsUntilWake >= -15) {
         const remMin = Math.max(2, Math.round(minsUntilWake > 0 ? minsUntilWake : 2));
+        const rampMin = Math.max(2, remMin > 3 ? remMin - 1 : remMin);
         const maxPct = Math.min(100, this.settings.sunriseMaxPct || 100);
         this.didSunrise = true;
         this.asleepConfirmed = true;
@@ -623,7 +625,7 @@ export class OvernightSleepEngine {
         this._roomAction('onset_audio_fade_off', { fadeSec: 18 });
         if (this.settings.lightEnabled && this.settings.sunriseEnabled !== false) {
           this._roomAction('sunrise_start', {
-            durationMin: remMin,
+            durationMin: rampMin,
             startPct: this.settings.sunriseStartPct || 1,
             maxPct,
             endWarmthK: this.settings.sunriseEndWarmthK || 5000,
@@ -634,6 +636,23 @@ export class OvernightSleepEngine {
 
       if (minsUntilWake <= 0 && minsUntilWake >= -240) {
         this.didWakeTimeReached = true;
+        if (
+          this.didSunrise &&
+          !this.didSunrisePeakHold &&
+          !this.manualLightOverride &&
+          this.settings.lightEnabled &&
+          this.settings.sunriseEnabled !== false
+        ) {
+          this.didSunrisePeakHold = true;
+          const peakPct = Math.min(100, this.settings.sunriseMaxPct || 100);
+          this._roomAction('light_set', {
+            brightnessPct: peakPct,
+            warmthPct: 82,
+            durationMs: 1200,
+            target: 'both',
+          });
+          this._logEvent(`Wake time reached: locked bedside sunrise light cleanly to full ${peakPct}% crisp morning daylight.`);
+        }
         if (this.bandRemovedDuringSunrise) {
           this.bandRemovedDuringSunrise = false;
           this.didRevertSleepVolume = true;
@@ -729,10 +748,10 @@ export class OvernightSleepEngine {
     const ws = settings?.weeklySchedule;
     let todayWakeMin = 380;
     if (ws && ws[todayKey]?.wakeTime) {
-      todayWakeMin = this._parseClockMinutes(ws[todayKey].wakeTime, d === 0 || d === 6 ? '10:30' : '06:20');
+      todayWakeMin = this._parseClockMinutes(ws[todayKey].wakeTime, d === 0 || d === 6 ? '09:30' : '06:20');
     } else {
       const isWknd = (d === 0 || d === 6) && settings?.weekendSleepInEnabled !== false;
-      todayWakeMin = this._parseClockMinutes(isWknd ? (settings?.weekendWakeStart || '10:30') : (settings?.wakeWindowStart || '06:20'), '06:20');
+      todayWakeMin = this._parseClockMinutes(isWknd ? (settings?.weekendWakeStart || '09:30') : (settings?.wakeWindowStart || '06:20'), '06:20');
     }
     // Before noon (and up to 45 min after this morning's wake time), we are still in last night -> this morning's sleep cycle.
     // Once 45+ min past this morning's wake (or >= 12:00 PM), we automatically show & arm TONIGHT -> tomorrow morning!
@@ -761,7 +780,7 @@ export class OvernightSleepEngine {
     const isWknd = dayKey === 'sat' || dayKey === 'sun';
     const fallbackBed = s.bedtime || '22:30';
     const fallbackWake = isWknd && s.weekendSleepInEnabled !== false
-      ? (s.weekendWakeStart || '10:30')
+      ? (s.weekendWakeStart || '09:30')
       : (s.wakeWindowStart || '06:20');
     const row = s.weeklySchedule && s.weeklySchedule[dayKey];
     const bedStr = row?.bedtime || fallbackBed;
@@ -1707,6 +1726,11 @@ export class OvernightSleepEngine {
           (sinceSunriseMin >= wakeAudioTriggerMin || lightSleepSurfaced)
         ) {
           this._startWakeSound('Wake audio went live at full wake volume (2 min before wake): 105 BPM C-Major melody and morning birdsong.');
+        }
+        if (!this.didSunrisePeakHold && !this.manualLightOverride && this.settings.lightEnabled && this.settings.sunriseEnabled !== false && sinceSunriseMin >= sunriseDur) {
+          this.didSunrisePeakHold = true;
+          const peakPct = Math.min(100, this.settings.sunriseMaxPct || 100);
+          this._roomAction('light_set', { brightnessPct: peakPct, warmthPct: 82, durationMs: 1200, target: 'both' });
         }
         if (!this.didWakeAudioAutoStop && sinceSunriseMin >= sunriseDur + 20) {
           this.didWakeAudioAutoStop = true;
