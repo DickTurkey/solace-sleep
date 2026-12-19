@@ -20,18 +20,18 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
   wed: { bedtime: '22:30', wakeTime: '06:20' },
   thu: { bedtime: '22:30', wakeTime: '06:20' },
   fri: { bedtime: '22:30', wakeTime: '06:20' },
-  sat: { bedtime: '22:30', wakeTime: '10:30' },
-  sun: { bedtime: '22:30', wakeTime: '10:30' },
+  sat: { bedtime: '22:30', wakeTime: '09:30' },
+  sun: { bedtime: '22:30', wakeTime: '09:30' },
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612161,
+  settingsRev: 202612181,
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
   weekendSleepInEnabled: true,
-  weekendWakeStart: '10:30',
-  weekendExtraHours: 4.1667,
+  weekendWakeStart: '09:30',
+  weekendExtraHours: 3.1667,
   weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
@@ -339,6 +339,19 @@ export function mergeWithDefaults(raw = {}) {
   if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612161) {
     merged.sunriseMaxPct = 100;
     merged.settingsRev = 202612161;
+  }
+  // One-time upgrade migration to Release 202612181 (lock wake-up sunrise peak to 100% & weekend wake to 9:30 AM)
+  if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612181) {
+    merged.sunriseMaxPct = 100;
+    merged.weekendWakeStart = '09:30';
+    merged.weekendExtraHours = 3.1667;
+    ['sat', 'sun'].forEach((dk) => {
+      merged.weeklySchedule[dk] = {
+        ...merged.weeklySchedule[dk],
+        wakeTime: '09:30',
+      };
+    });
+    merged.settingsRev = 202612181;
   }
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
