@@ -19,7 +19,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612181,
+  settingsRev: 202612201,
   // Schedule & Wake Window
   bedtime: '22:30',
   wakeWindowStart: '06:20',
@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS = {
   weekendSleepInEnabled: true,
   weekendWakeStart: '09:30',
   weekendExtraHours: 3.1667,
+  tonightWakeOverride: null,
   weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
@@ -453,24 +454,36 @@ function parseClockMin(hhmm, fallbackMin) {
   return (Number(m[1]) * 60 + Number(m[2])) % 1440;
 }
 
+function addDaysToYmd(ymd, deltaDays) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+  if (!m) return ymd;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
 function buildHubEffectiveSettings(settings, hubStatus) {
   if (!settings) return settings;
-  // Newer PC Hubs (hubBuild >= 2026121102) resolve per-day weeklySchedule & weekend shifts locally
-  if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
-    return settings;
-  }
-  // Resolve today's active per-day bedtime & wake time from weeklySchedule when present
+  // Resolve active wake day & local calendar date (honoring one-night tonightWakeOverride!)
   let activeWakeKey = null;
+  let activeWakeDateStr = null;
   try {
     const tz = String(settings.timeZone || 'America/Denver');
+    const now = new Date();
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
       weekday: 'short',
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
-    }).formatToParts(new Date());
+    }).formatToParts(now);
     const wday = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
+    const yr = parts.find((p) => p.type === 'year')?.value || '2026';
+    const mo = parts.find((p) => p.type === 'month')?.value || '01';
+    const da = parts.find((p) => p.type === 'day')?.value || '01';
+    const todayDateStr = `${yr}-${mo}-${da}`;
     const hr = (Number(parts.find((p) => p.type === 'hour')?.value || 0) || 0) % 24;
     const mn = Number(parts.find((p) => p.type === 'minute')?.value || 0) || 0;
     const nowMin = hr * 60 + mn;
@@ -478,16 +491,52 @@ function buildHubEffectiveSettings(settings, hubStatus) {
     const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const dIdx = Math.max(0, dayOrder.indexOf(wday));
     const todayKey = keyOrder[dIdx];
-    const todayWakeStr = settings.weeklySchedule?.[todayKey]?.wakeTime || (dIdx === 0 || dIdx === 6 ? (settings.weekendWakeStart || '09:30') : (settings.wakeWindowStart || '06:20'));
+    const ov = settings.tonightWakeOverride;
+    const todayOvWake =
+      ov && typeof ov === 'object' && ov.forDate === todayDateStr && /^\d{1,2}:\d{2}$/.test(String(ov.wakeTime || ''))
+        ? String(ov.wakeTime)
+        : null;
+    const todayWakeStr =
+      todayOvWake ||
+      settings.weeklySchedule?.[todayKey]?.wakeTime ||
+      (dIdx === 0 || dIdx === 6 ? (settings.weekendWakeStart || '09:30') : (settings.wakeWindowStart || '06:20'));
     const todayWakeMin = parseClockMin(todayWakeStr, 380);
-    const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 120;
+    // Stay on today's morning cycle until 2 hours AFTER today's effective wake so late-morning Master All-Off always fires!
+    const useUpcomingNight = nowMin >= todayWakeMin + 120;
     activeWakeKey = keyOrder[useUpcomingNight ? (dIdx + 1) % 7 : dIdx];
+    activeWakeDateStr = useUpcomingNight ? addDaysToYmd(todayDateStr, 1) : todayDateStr;
   } catch {}
+
+  const activeOv =
+    activeWakeDateStr &&
+    settings.tonightWakeOverride &&
+    typeof settings.tonightWakeOverride === 'object' &&
+    settings.tonightWakeOverride.forDate === activeWakeDateStr &&
+    /^\d{1,2}:\d{2}$/.test(String(settings.tonightWakeOverride.wakeTime || ''))
+      ? String(settings.tonightWakeOverride.wakeTime)
+      : null;
+
+  // Newer PC Hubs (hubBuild >= 2026121102) compute Master All-Off shift directly from weeklySchedule[dayKey].wakeTime
+  if (Number(hubStatus?.hubBuild || 0) >= 2026121102) {
+    if (activeOv && activeWakeKey && settings.weeklySchedule && settings.weeklySchedule[activeWakeKey]) {
+      return {
+        ...settings,
+        weeklySchedule: {
+          ...settings.weeklySchedule,
+          [activeWakeKey]: {
+            ...settings.weeklySchedule[activeWakeKey],
+            wakeTime: activeOv,
+          },
+        },
+      };
+    }
+    return settings;
+  }
 
   if (activeWakeKey && settings.weeklySchedule && settings.weeklySchedule[activeWakeKey]) {
     const dayCfg = settings.weeklySchedule[activeWakeKey];
     const effBed = dayCfg.bedtime || settings.bedtime || '22:30';
-    const effWake = dayCfg.wakeTime || settings.wakeWindowStart || '06:20';
+    const effWake = activeOv || dayCfg.wakeTime || settings.wakeWindowStart || '06:20';
     const baseWeekdayWake = parseClockMin(settings.wakeWindowStart || '06:20', 380);
     const effWakeMin = parseClockMin(effWake, baseWeekdayWake);
     let shiftMin = effWakeMin - baseWeekdayWake;
@@ -587,8 +636,8 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
   const base = mergeSettings(baseObj);
   const rawPatch = patchObj && typeof patchObj === 'object' ? patchObj : {};
   const isStaleFullOverwrite =
-    Number(base.settingsRev || 0) >= 202612181 &&
-    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612181) &&
+    Number(base.settingsRev || 0) >= 202612201 &&
+    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612201) &&
     'onsetSoundMode' in rawPatch &&
     'syncedPacerEnabled' in rawPatch &&
     'weeklySchedule' in rawPatch;
@@ -610,6 +659,7 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
       'wakeWindowEnd',
       'weekendWakeStart',
       'weekendExtraHours',
+      'tonightWakeOverride',
       'sunriseMaxPct',
       'settingsRev',
     ].forEach((k) => delete patch[k]);
@@ -721,6 +771,21 @@ function mergeSettings(rawJson) {
       });
       merged.settingsRev = 202612181;
     }
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612201) {
+      merged.tonightWakeOverride = { wakeTime: '10:59', forDate: '2026-12-20' };
+      merged.settingsRev = 202612201;
+    }
+    const rawOv = merged.tonightWakeOverride;
+    if (
+      rawOv &&
+      typeof rawOv === 'object' &&
+      /^\d{1,2}:\d{2}$/.test(String(rawOv.wakeTime || '')) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(String(rawOv.forDate || ''))
+    ) {
+      merged.tonightWakeOverride = { wakeTime: String(rawOv.wakeTime), forDate: String(rawOv.forDate) };
+    } else {
+      merged.tonightWakeOverride = null;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -736,7 +801,7 @@ async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
     return { settings: mergeSettings(null), updatedAt: null };
   }
   const merged = mergeSettings(parsed);
-  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612181) {
+  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612201) {
     const serialized = JSON.stringify(merged);
     const nowIso = new Date().toISOString();
     try {
