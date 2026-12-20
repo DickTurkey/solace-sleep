@@ -376,23 +376,26 @@ export class OvernightSleepEngine {
   _effectiveHeatOffAfterWakeMin(nowDate = new Date()) {
     const baseAfter = Math.max(10, Number(this.settings?.heatAutoOffAfterWakeMin ?? 60));
     if (this.settings?.masterAllOffEnabled !== false) {
+      const ctx = this._resolveWakeDayContext(this.settings, nowDate);
       const dayKey =
         this.running && !this.simulatedMode && this.sessionWakeDayKey
           ? this.sessionWakeDayKey
-          : this.getActiveWakeDayKey(this.settings, nowDate);
-      const wakeMin = this.getDayScheduleForKey(dayKey, this.settings).wakeMin;
+          : ctx.dayKey;
+      const effSched = this.getDayScheduleForKey(dayKey, this.settings, { applyOverride: true, nowDate });
+      const wakeMin = effSched.wakeMin;
       const mMatch = String(this.settings?.masterAllOffTime || '07:20').match(/^(\d{1,2}):(\d{2})$/);
       if (mMatch) {
         let masterMin = parseInt(mMatch[1], 10) * 60 + parseInt(mMatch[2], 10);
-        const isWknd = dayKey === 'sat' || dayKey === 'sun';
-        if (isWknd && this.settings?.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
+        if (masterMin >= 180 && masterMin < 720) {
           const baseW = String(this.settings?.wakeWindowStart || '06:20').match(/^(\d{1,2}):(\d{2})$/);
           if (baseW) {
-            const shift = wakeMin - (parseInt(baseW[1], 10) * 60 + parseInt(baseW[2], 10));
-            if (shift > 0) masterMin = (masterMin + shift) % 1440;
+            let shift = wakeMin - (parseInt(baseW[1], 10) * 60 + parseInt(baseW[2], 10));
+            if (shift > 720) shift -= 1440;
+            if (shift < -720) shift += 1440;
+            if (shift !== 0) masterMin = ((masterMin + shift) % 1440 + 1440) % 1440;
           }
         }
-        const delta = masterMin - wakeMin;
+        const delta = (masterMin - wakeMin + 1440) % 1440;
         if (delta >= 15 && delta <= 180) {
           return Math.max(baseAfter, delta);
         }
@@ -739,29 +742,53 @@ export class OvernightSleepEngine {
     }
   }
 
+  _formatLocalDateStr(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  _getValidOverrideForDate(settings, dateStr) {
+    const ov = settings?.tonightWakeOverride;
+    if (!ov || typeof ov !== 'object') return null;
+    if (ov.forDate !== dateStr) return null;
+    if (!/^\d{1,2}:\d{2}$/.test(String(ov.wakeTime || ''))) return null;
+    return String(ov.wakeTime);
+  }
+
   _resolveWakeDayContext(settings = this.settings, nowDate = new Date()) {
     const keyOrder = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const d = nowDate.getDay(); // 0=Sun .. 6=Sat
     const hr = nowDate.getHours();
     const nowMin = hr * 60 + nowDate.getMinutes();
     const todayKey = keyOrder[d];
+    const todayDateStr = this._formatLocalDateStr(nowDate);
+    const todayOv = this._getValidOverrideForDate(settings, todayDateStr);
     const ws = settings?.weeklySchedule;
     let todayWakeMin = 380;
-    if (ws && ws[todayKey]?.wakeTime) {
+    if (todayOv) {
+      todayWakeMin = this._parseClockMinutes(todayOv, '06:20');
+    } else if (ws && ws[todayKey]?.wakeTime) {
       todayWakeMin = this._parseClockMinutes(ws[todayKey].wakeTime, d === 0 || d === 6 ? '09:30' : '06:20');
     } else {
       const isWknd = (d === 0 || d === 6) && settings?.weekendSleepInEnabled !== false;
       todayWakeMin = this._parseClockMinutes(isWknd ? (settings?.weekendWakeStart || '09:30') : (settings?.wakeWindowStart || '06:20'), '06:20');
     }
-    // Before noon (and up to 45 min after this morning's wake time), we are still in last night -> this morning's sleep cycle.
-    // Once 45+ min past this morning's wake (or >= 12:00 PM), we automatically show & arm TONIGHT -> tomorrow morning!
-    const useUpcomingNight = hr >= 12 || nowMin >= todayWakeMin + 45;
+    // Stay on today's sleep/wake cycle until 45 min after today's effective wake (supports late sleep-ins like 10:59 AM or noon cleanly!)
+    const useUpcomingNight = nowMin >= todayWakeMin + 45;
     const wakeIdx = useUpcomingNight ? (d + 1) % 7 : d;
-    return { dayKey: keyOrder[wakeIdx], useUpcomingNight };
+    const wakeDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + (useUpcomingNight ? 1 : 0));
+    const wakeDateStr = this._formatLocalDateStr(wakeDate);
+    return { dayKey: keyOrder[wakeIdx], useUpcomingNight, wakeDateStr };
   }
 
   getActiveWakeDayKey(settings = this.settings, nowDate = new Date()) {
     return this._resolveWakeDayContext(settings, nowDate).dayKey;
+  }
+
+  getActiveWakeDateStr(settings = this.settings, nowDate = new Date()) {
+    return this._resolveWakeDayContext(settings, nowDate).wakeDateStr;
   }
 
   getUpcomingWakeDayIndex(nowDate = new Date()) {
@@ -775,7 +802,7 @@ export class OvernightSleepEngine {
     return k === 'sat' || k === 'sun';
   }
 
-  getDayScheduleForKey(dayKey, settings = this.settings) {
+  getDayScheduleForKey(dayKey, settings = this.settings, opts = {}) {
     const s = settings || {};
     const isWknd = dayKey === 'sat' || dayKey === 'sun';
     const fallbackBed = s.bedtime || '22:30';
@@ -784,11 +811,28 @@ export class OvernightSleepEngine {
       : (s.wakeWindowStart || '06:20');
     const row = s.weeklySchedule && s.weeklySchedule[dayKey];
     const bedStr = row?.bedtime || fallbackBed;
-    const wakeStr = row?.wakeTime || fallbackWake;
+    const scheduledWakeStr = row?.wakeTime || fallbackWake;
+    let wakeStr = scheduledWakeStr;
+    let isOverride = false;
+    let wakeDateStr = null;
+    if (opts && opts.applyOverride) {
+      const ctx = this._resolveWakeDayContext(s, opts.nowDate || new Date());
+      wakeDateStr = ctx.wakeDateStr;
+      if (ctx.dayKey === dayKey) {
+        const ovWake = this._getValidOverrideForDate(s, ctx.wakeDateStr);
+        if (ovWake) {
+          wakeStr = ovWake;
+          isOverride = true;
+        }
+      }
+    }
     return {
       dayKey,
       bedtime: bedStr,
       wakeTime: wakeStr,
+      scheduledWakeTime: scheduledWakeStr,
+      isOverride,
+      wakeDateStr,
       bedMin: this._parseClockMinutes(bedStr, '22:30'),
       wakeMin: this._parseClockMinutes(wakeStr, '06:20'),
     };
@@ -796,30 +840,27 @@ export class OvernightSleepEngine {
 
   getEffectiveBedtimeMinutes(settings = this.settings, nowDate = new Date()) {
     const k = this.getActiveWakeDayKey(settings, nowDate);
-    return this.getDayScheduleForKey(k, settings).bedMin;
+    return this.getDayScheduleForKey(k, settings, { applyOverride: true, nowDate }).bedMin;
   }
 
   getWeekendShiftMinutes(settings = this.settings, nowDate = new Date()) {
-    if (!this.isUpcomingWakeWeekend(settings, nowDate) || settings?.weekendSleepInEnabled === false) {
-      return 0;
-    }
     const baseWake = this._parseClockMinutes(settings?.wakeWindowStart, '06:20');
     const effWake = this.getEffectiveWakeMinutes(settings, nowDate);
     let diff = effWake - baseWake;
     if (diff > 720) diff -= 1440;
     if (diff < -720) diff += 1440;
-    return Math.max(0, diff);
+    return diff;
   }
 
   getEffectiveWakeMinutes(settings = this.settings, nowDate = new Date()) {
     const k = this.getActiveWakeDayKey(settings, nowDate);
-    return this.getDayScheduleForKey(k, settings).wakeMin;
+    return this.getDayScheduleForKey(k, settings, { applyOverride: true, nowDate }).wakeMin;
   }
 
   computeSchedulePosition(settings = this.settings, nowDate = new Date()) {
     const s = settings || {};
-    const { dayKey: activeDayKey, useUpcomingNight } = this._resolveWakeDayContext(s, nowDate);
-    const daySched = this.getDayScheduleForKey(activeDayKey, s);
+    const { dayKey: activeDayKey, useUpcomingNight, wakeDateStr } = this._resolveWakeDayContext(s, nowDate);
+    const daySched = this.getDayScheduleForKey(activeDayKey, s, { applyOverride: true, nowDate });
     const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes() + nowDate.getSeconds() / 60;
     const bedMin = daySched.bedMin;
     const sunsetDur = Math.max(15, Number(s.sunsetDurationMin) || 150);
