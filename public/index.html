@@ -16,10 +16,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261218a" />
+  <link rel="stylesheet" href="/css/styles.css?v=20261220a" />
   <script>
     (function () {
-      var VER = '20261218a';
+      var VER = '20261220a';
       try {
         if (localStorage.getItem('solace_live_ver') !== VER) {
           localStorage.setItem('solace_live_ver', VER);
@@ -87,7 +87,7 @@
       </button>
       <button class="nav-btn" data-view="schedules">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span>Schedules &amp; All-Off</span>
+        <span>Routine &amp; Schedule</span>
       </button>
       <button class="nav-btn" data-view="hub">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
@@ -191,6 +191,29 @@
                   <button class="btn" id="btnOledMode">Pitch-Black Screen</button>
                   <button class="btn" type="button" id="btnCalmRescueHero">Calm Me Down Now</button>
                 </div>
+
+                <!-- QUICK ALARM-CLOCK WAKE-UP TIME OVERRIDE (ONE NIGHT ONLY) -->
+                <div class="tonight-alarm-bar" id="tonightAlarmBar">
+                  <div class="tonight-alarm-top">
+                    <div class="tonight-alarm-title-wrap">
+                      <svg class="tonight-alarm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5"/><path d="M5 3 2 6M22 6l-3-3"/></svg>
+                      <div>
+                        <div class="tonight-alarm-heading">
+                          <span>Set Wake Time</span>
+                          <span class="badge teal" id="badgeTonightWakeMode">Scheduled</span>
+                        </div>
+                        <div class="tonight-alarm-sub" id="tonightWakeSummary">Shifts tonight's fireplace, 100% sunrise, wake melody &amp; all-off automatically.</div>
+                      </div>
+                    </div>
+                    <div class="tonight-alarm-controls">
+                      <button class="btn btn-sm" type="button" id="btnTonightWakeMinus" title="15 minutes earlier">-15m</button>
+                      <input type="time" id="inpTonightWake" class="tonight-alarm-input" aria-label="Tonight's wake-up time" value="06:20" />
+                      <button class="btn btn-sm" type="button" id="btnTonightWakePlus" title="15 minutes later">+15m</button>
+                      <button class="btn btn-sm" type="button" id="btnResetTonightWake" style="display:none;">Reset</button>
+                    </div>
+                  </div>
+                </div>
+
                 <div class="hero-utility-bar">
                   <button class="btn-subtle" type="button" id="btnConnectArmbandHero">Connect Armband</button>
                   <span class="utility-dot" aria-hidden="true">&bull;</span>
@@ -2285,7 +2308,7 @@
     </button>
     <button class="mobile-nav-btn" data-view="schedules">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-      <span>Times</span>
+      <span>Routine</span>
     </button>
     <button class="mobile-nav-btn" data-view="hub">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
@@ -2368,6 +2391,6 @@
   <!-- Toast Feedback -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=20261218a"></script>
+  <script type="module" src="/js/app.js?v=20261220a"></script>
 </body>
 </html>
