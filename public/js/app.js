@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261218a';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261218a';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261218a';
-import { BleArmbandManager } from './ble-armband.js?v=20261218a';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261218a';
-import { OvernightSimulator } from './simulator.js?v=20261218a';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261218a';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261220a';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261220a';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261220a';
+import { BleArmbandManager } from './ble-armband.js?v=20261220a';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261220a';
+import { OvernightSimulator } from './simulator.js?v=20261220a';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261220a';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
@@ -329,6 +329,23 @@ class SolaceApp {
     }
 
     $('btnConnectArmbandHero').addEventListener('click', () => this._connectDirectArmband());
+    if ($('inpTonightWake')) {
+      $('inpTonightWake').addEventListener('change', (e) => {
+        const val = String(e.target.value || '').trim();
+        if (/^\d{1,2}:\d{2}$/.test(val)) {
+          this._setTonightWakeOverride(val);
+        }
+      });
+    }
+    if ($('btnTonightWakeMinus')) {
+      $('btnTonightWakeMinus').addEventListener('click', () => this._nudgeTonightWake(-15));
+    }
+    if ($('btnTonightWakePlus')) {
+      $('btnTonightWakePlus').addEventListener('click', () => this._nudgeTonightWake(15));
+    }
+    if ($('btnResetTonightWake')) {
+      $('btnResetTonightWake').addEventListener('click', () => this._setTonightWakeOverride(null));
+    }
     if ($('btnQuickConnectArmband')) {
       $('btnQuickConnectArmband').addEventListener('click', () => this._connectDirectArmband());
     }
@@ -4289,6 +4306,7 @@ class SolaceApp {
     this._renderLightStudioUI();
     this._renderRemotesStatusBadges();
     this._renderWeeklyScheduleGrid();
+    this._renderTonightWakeAlarm();
     this._renderPreHeatBanner();
     this._renderNightTimeline();
     this._renderDeviceSchedules();
@@ -4341,6 +4359,7 @@ class SolaceApp {
     this.settings.weeklySchedule = ws;
     this.sleepEngine.updateSettings(this.settings);
     this._renderWeeklyScheduleGrid();
+    this._renderTonightWakeAlarm();
     this._renderNightTimeline();
     this._renderPreHeatBanner();
     this._renderMasterAllOffBanner();
@@ -4416,6 +4435,7 @@ class SolaceApp {
           this._previewDayKey = dm.key;
           this.sleepEngine.updateSettings(s);
           this._renderWeeklyScheduleGrid();
+          this._renderTonightWakeAlarm();
           this._renderNightTimeline();
           this._renderPreHeatBanner();
           this._renderMasterAllOffBanner();
@@ -4428,16 +4448,99 @@ class SolaceApp {
     });
   }
 
+  _setTonightWakeOverride(hhmm) {
+    const activeKey = this.sleepEngine.getActiveWakeDayKey(this.settings);
+    const wakeDateStr = this.sleepEngine.getActiveWakeDateStr(this.settings);
+    const baseSched = this.sleepEngine.getDayScheduleForKey(activeKey, this.settings, { applyOverride: false });
+    this._lastLocalSettingEditMs = Date.now();
+
+    if (!hhmm || hhmm === baseSched.wakeTime) {
+      this.settings.tonightWakeOverride = null;
+      this.sleepEngine.updateSettings(this.settings);
+      this._renderTonightWakeAlarm();
+      this._renderPreHeatBanner();
+      this._renderNightTimeline();
+      this._renderMasterAllOffBanner();
+      this._scheduleSave();
+      this._toast(`Using your normal scheduled wake time (${this._fmtHM(baseSched.wakeMin)}).`);
+      return;
+    }
+
+    const parts = String(hhmm).match(/^(\d{1,2}):(\d{2})$/);
+    if (!parts) return;
+    const norm = `${String(Number(parts[1]) % 24).padStart(2, '0')}:${parts[2]}`;
+    this.settings.tonightWakeOverride = { wakeTime: norm, forDate: wakeDateStr };
+    this.sleepEngine.updateSettings(this.settings);
+    this._renderTonightWakeAlarm();
+    this._renderPreHeatBanner();
+    this._renderNightTimeline();
+    this._renderMasterAllOffBanner();
+    this._scheduleSave();
+    this._toast(`Tonight's wake-up set to ${this._fmtHM(this._parseHM(norm))} (returns to normal schedule next night).`);
+  }
+
+  _nudgeTonightWake(deltaMin) {
+    const activeKey = this.sleepEngine.getActiveWakeDayKey(this.settings);
+    const eff = this.sleepEngine.getDayScheduleForKey(activeKey, this.settings, { applyOverride: true });
+    const nextMin = ((eff.wakeMin + deltaMin) % 1440 + 1440) % 1440;
+    const hh = String(Math.floor(nextMin / 60)).padStart(2, '0');
+    const mm = String(nextMin % 60).padStart(2, '0');
+    this._setTonightWakeOverride(`${hh}:${mm}`);
+  }
+
+  _renderTonightWakeAlarm() {
+    const inp = $('inpTonightWake');
+    const bar = $('tonightAlarmBar');
+    const badge = $('badgeTonightWakeMode');
+    const sub = $('tonightWakeSummary');
+    const resetBtn = $('btnResetTonightWake');
+    if (!inp || !bar) return;
+
+    const s = this.settings;
+    const activeKey = this.sleepEngine.getActiveWakeDayKey(s);
+    const meta = WEEKLY_DAY_META.find((d) => d.key === activeKey) || WEEKLY_DAY_META[0];
+    const eff = this.sleepEngine.getDayScheduleForKey(activeKey, s, { applyOverride: true });
+    const heatLead = Math.max(3, Number(s.heatLeadTimeMin || 20));
+    const sunriseDur = Math.max(10, Number(s.sunriseDurationMin || 15));
+    const wakeLead = Math.max(1, Number(s.wakeSoundLeadMin || 2));
+    const heatStart = (eff.wakeMin - heatLead + 1440) % 1440;
+    const dawnStart = (eff.wakeMin - sunriseDur + 1440) % 1440;
+    const soundStart = (eff.wakeMin - wakeLead + 1440) % 1440;
+    const allOffMin = this._getEffectiveHeatOffClockMin(activeKey, eff.wakeMin);
+
+    if (document.activeElement !== inp) {
+      inp.value = eff.wakeTime;
+    }
+    bar.classList.toggle('is-override', !!eff.isOverride);
+    if (badge) {
+      badge.className = eff.isOverride ? 'badge gold' : 'badge teal';
+      badge.textContent = eff.isOverride
+        ? `Tonight Only (${meta.wakeShort})`
+        : `Scheduled (${meta.wakeShort})`;
+    }
+    if (resetBtn) {
+      resetBtn.style.display = eff.isOverride ? 'inline-flex' : 'none';
+      resetBtn.title = `Reset back to scheduled ${this._fmtHM(this._parseHM(eff.scheduledWakeTime))}`;
+    }
+    if (sub) {
+      const resetNote = eff.isOverride
+        ? ` • Normal ${meta.wakeShort}: ${this._fmtHM(this._parseHM(eff.scheduledWakeTime))}`
+        : '';
+      sub.innerHTML = `Fireplace <strong>${this._fmtHM(heatStart)}</strong> &bull; 100% Sunrise <strong>${this._fmtHM(dawnStart)}</strong> &bull; Wake Sound <strong>${this._fmtHM(soundStart)}</strong> &bull; All-Off <strong>${this._fmtHM(allOffMin)}</strong>${resetNote}`;
+    }
+  }
+
   _getEffectiveHeatOffClockMin(dayKey, wakeMin) {
     const s = this.settings || {};
     const baseOffAfter = Math.max(10, Number(s.heatAutoOffAfterWakeMin ?? 60));
     let offMin = (wakeMin + baseOffAfter) % 1440;
     if (s.masterAllOffEnabled !== false) {
       let masterMin = this._parseHM(s.masterAllOffTime || '07:20', '07:20');
-      const isWeekend = dayKey === 'sat' || dayKey === 'sun';
-      if (isWeekend && s.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
-        const wkShift = this._parseHM(s.weekendWakeStart || '09:30', '09:30') - this._parseHM(s.wakeWindowStart || '06:20', '06:20');
-        if (wkShift > 0) masterMin = (masterMin + wkShift) % 1440;
+      if (masterMin >= 180 && masterMin < 720) {
+        let shift = wakeMin - this._parseHM(s.wakeWindowStart || '06:20', '06:20');
+        if (shift > 720) shift -= 1440;
+        if (shift < -720) shift += 1440;
+        if (shift !== 0) masterMin = ((masterMin + shift) % 1440 + 1440) % 1440;
       }
       const delta = (masterMin - wakeMin + 1440) % 1440;
       if (delta >= 15 && delta <= 180) {
@@ -4457,7 +4560,7 @@ class SolaceApp {
     }
     const activeKey = this.sleepEngine.getActiveWakeDayKey(s);
     const activeMeta = WEEKLY_DAY_META.find((d) => d.key === activeKey) || WEEKLY_DAY_META[0];
-    const dayCfg = this.sleepEngine.getDayScheduleForKey(activeKey, s);
+    const dayCfg = this.sleepEngine.getDayScheduleForKey(activeKey, s, { applyOverride: true });
     const wakeStart = dayCfg.wakeMin;
     const heatStart = (wakeStart - s.heatLeadTimeMin + 1440) % 1440;
     const heatOffMin = this._getEffectiveHeatOffClockMin(activeKey, wakeStart);
@@ -4477,8 +4580,8 @@ class SolaceApp {
     const shownKey = this._previewDayKey || tonightKey;
     const tonightMeta = WEEKLY_DAY_META.find((d) => d.key === tonightKey) || WEEKLY_DAY_META[0];
     const shownMeta = WEEKLY_DAY_META.find((d) => d.key === shownKey) || tonightMeta;
-    const dayCfg = this.sleepEngine.getDayScheduleForKey(shownKey, s);
-    const tonightCfg = this.sleepEngine.getDayScheduleForKey(tonightKey, s);
+    const dayCfg = this.sleepEngine.getDayScheduleForKey(shownKey, s, { applyOverride: shownKey === tonightKey });
+    const tonightCfg = this.sleepEngine.getDayScheduleForKey(tonightKey, s, { applyOverride: true });
 
     const bedMin = dayCfg.bedMin;
     const sunsetDur = Math.max(15, Number(s.sunsetDurationMin || 120));
@@ -4622,14 +4725,12 @@ class SolaceApp {
     if (this.settings?.masterAllOffEnabled !== false) {
       const now = new Date();
       const nowMin = now.getHours() * 60 + now.getMinutes();
-      const dayIdx = now.getDay();
-      const isWeekend = dayIdx === 0 || dayIdx === 6;
       let masterMin = this._parseHM(this.settings?.masterAllOffTime || '07:20', '07:20');
-      if (isWeekend && this.settings?.weekendSleepInEnabled !== false && masterMin >= 180 && masterMin < 720) {
-        const wkShift = this._parseHM(this.settings?.weekendWakeStart || '10:30', '10:30') - this._parseHM(this.settings?.wakeWindowStart || '06:20', '06:20');
-        if (wkShift > 0) masterMin = (masterMin + wkShift) % 1440;
+      if (masterMin >= 180 && masterMin < 720) {
+        const shiftMin = this.sleepEngine.getWeekendShiftMinutes(this.settings, now);
+        if (shiftMin !== 0) masterMin = ((masterMin + shiftMin) % 1440 + 1440) % 1440;
       }
-      const diff = masterMin - nowMin;
+      const diff = (masterMin - nowMin + 1440) % 1440;
       if (diff >= 3 && diff <= 150) {
         return diff + 2;
       }
