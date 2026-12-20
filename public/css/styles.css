@@ -1680,8 +1680,89 @@ input:focus, select:focus {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   margin-top: 2px;
+}
+
+.tonight-alarm-bar {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(111, 207, 191, 0.28);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.tonight-alarm-bar.is-override {
+  border-color: rgba(244, 185, 102, 0.65);
+  background: rgba(244, 185, 102, 0.08);
+}
+
+.tonight-alarm-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tonight-alarm-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 210px;
+  flex: 1 1 240px;
+}
+
+.tonight-alarm-icon {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--teal);
+}
+
+.tonight-alarm-bar.is-override .tonight-alarm-icon {
+  color: var(--accent-soft, #f4b966);
+}
+
+.tonight-alarm-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.tonight-alarm-sub {
+  font-size: 0.79rem;
+  color: var(--text-soft);
+  margin-top: 3px;
+  line-height: 1.35;
+}
+
+.tonight-alarm-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tonight-alarm-input {
+  min-height: 40px;
+  padding: 6px 10px;
+  font-size: 1.05rem;
+  font-weight: 700;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 13, 18, 0.72);
+  color: var(--text);
+  font-family: inherit;
+}
+
+.tonight-alarm-bar.is-override .tonight-alarm-input {
+  border-color: rgba(244, 185, 102, 0.72);
+  color: #ffe3b8;
 }
 
 .preflight-trigger-row {
