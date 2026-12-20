@@ -25,13 +25,14 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612181,
+  settingsRev: 202612201,
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
   weekendSleepInEnabled: true,
   weekendWakeStart: '09:30',
   weekendExtraHours: 3.1667,
+  tonightWakeOverride: null, // { wakeTime: 'HH:MM', forDate: 'YYYY-MM-DD' } one-night alarm override
   weeklySchedule: { ...DEFAULT_WEEKLY_SCHEDULE },
   timeZone: 'America/Denver',
   smartLightSleepWake: true,
@@ -274,6 +275,17 @@ export function mergeWithDefaults(raw = {}) {
   }
   merged.deviceSchedules = sched;
 
+  const rawOv = merged.tonightWakeOverride;
+  if (
+    rawOv &&
+    typeof rawOv === 'object' &&
+    /^\d{1,2}:\d{2}$/.test(String(rawOv.wakeTime || '')) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(String(rawOv.forDate || ''))
+  ) {
+    merged.tonightWakeOverride = { wakeTime: String(rawOv.wakeTime), forDate: String(rawOv.forDate) };
+  } else {
+    merged.tonightWakeOverride = null;
+  }
   const baseBed = /^\d{1,2}:\d{2}$/.test(String(merged.bedtime || '')) ? merged.bedtime : '22:30';
   const baseWeekdayWake = /^\d{1,2}:\d{2}$/.test(String(merged.wakeWindowStart || '')) ? merged.wakeWindowStart : '06:20';
   const baseWeekendWake =
@@ -352,6 +364,11 @@ export function mergeWithDefaults(raw = {}) {
       };
     });
     merged.settingsRev = 202612181;
+  }
+  // One-time upgrade migration to Release 202612201 (add Tonight's Wake-Up Alarm override & pre-set Sun Dec 20 to 10:59 AM)
+  if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612201) {
+    merged.tonightWakeOverride = { wakeTime: '10:59', forDate: '2026-12-20' };
+    merged.settingsRev = 202612201;
   }
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
