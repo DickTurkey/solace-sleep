@@ -19,7 +19,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612201,
+  settingsRev: 202612202,
   // Schedule & Wake Window
   bedtime: '22:30',
   wakeWindowStart: '06:20',
@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS = {
 
   // LIFX Bedroom Lighting (8:00 PM Mid-Dim Natural Sunset -> Lowest 1% ~630nm Red @ 10:30 PM -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 150,
+  sunsetDurationMin: 90,
   sunsetStartWarmthK: 2600,
   sunsetStartBriPct: 45,
   sunsetEndZeroBlueRed: true,
@@ -636,8 +636,8 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
   const base = mergeSettings(baseObj);
   const rawPatch = patchObj && typeof patchObj === 'object' ? patchObj : {};
   const isStaleFullOverwrite =
-    Number(base.settingsRev || 0) >= 202612201 &&
-    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612201) &&
+    Number(base.settingsRev || 0) >= 202612202 &&
+    (rawPatch.settingsRev === undefined || Number(rawPatch.settingsRev || 0) < 202612202) &&
     'onsetSoundMode' in rawPatch &&
     'syncedPacerEnabled' in rawPatch &&
     'weeklySchedule' in rawPatch;
@@ -660,6 +660,7 @@ function deepMergeSettingsObjects(baseObj, patchObj) {
       'weekendWakeStart',
       'weekendExtraHours',
       'tonightWakeOverride',
+      'sunsetDurationMin',
       'sunriseMaxPct',
       'settingsRev',
     ].forEach((k) => delete patch[k]);
@@ -775,6 +776,10 @@ function mergeSettings(rawJson) {
       merged.tonightWakeOverride = { wakeTime: '10:59', forDate: '2026-12-20' };
       merged.settingsRev = 202612201;
     }
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612202) {
+      merged.sunsetDurationMin = 90;
+      merged.settingsRev = 202612202;
+    }
     const rawOv = merged.tonightWakeOverride;
     if (
       rawOv &&
@@ -801,7 +806,7 @@ async function persistMigratedSettingsIfNeeded(env, userId, settingsRow) {
     return { settings: mergeSettings(null), updatedAt: null };
   }
   const merged = mergeSettings(parsed);
-  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612201) {
+  if (parsed && Object.keys(parsed).length > 0 && Number(parsed.settingsRev || 0) < 202612202) {
     const serialized = JSON.stringify(merged);
     const nowIso = new Date().toISOString();
     try {
