@@ -25,7 +25,7 @@ export const DEFAULT_WEEKLY_SCHEDULE = {
 };
 
 export const DEFAULT_SETTINGS = {
-  settingsRev: 202612201,
+  settingsRev: 202612202,
   bedtime: '22:30',
   wakeWindowStart: '06:20',
   wakeWindowEnd: '06:35',
@@ -81,7 +81,7 @@ export const DEFAULT_SETTINGS = {
 
   // Bedside LIFX Lighting (Pre-10:30 PM Wind-Down -> 1% ~630nm Red BY 10:30 -> Off on Sleep; Ultra-Slow 100% Dawn BY Wake Time)
   lightEnabled: true,
-  sunsetDurationMin: 150,
+  sunsetDurationMin: 90,
   sunsetStartWarmthK: 2600,
   sunsetStartBriPct: 45,
   sunsetEndZeroBlueRed: true,
@@ -369,6 +369,11 @@ export function mergeWithDefaults(raw = {}) {
   if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612201) {
     merged.tonightWakeOverride = { wakeTime: '10:59', forDate: '2026-12-20' };
     merged.settingsRev = 202612201;
+  }
+  // One-time upgrade migration to Release 202612202 (set sunset wind-down to 90 min -> starts at 9:00 PM for 10:30 PM bedtime)
+  if (raw && Object.keys(raw).length > 0 && Number(raw.settingsRev || 0) < 202612202) {
+    merged.sunsetDurationMin = 90;
+    merged.settingsRev = 202612202;
   }
   const rawLearn = (raw && raw.adaptiveLearner) || {};
   merged.adaptiveLearner = {
