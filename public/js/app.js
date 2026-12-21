@@ -9,13 +9,13 @@
  *  - Overnight Sleep-Stage & Bedroom Automation Engine (LIFX, Wall AC, Fireplace Heat, Bed Pad)
  */
 
-import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261220a';
-import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261220a';
-import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261220a';
-import { BleArmbandManager } from './ble-armband.js?v=20261220a';
-import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261220a';
-import { OvernightSimulator } from './simulator.js?v=20261220a';
-import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261220a';
+import { DEFAULT_SETTINGS, WEEKLY_DAY_META, SolaceApi, mergeWithDefaults } from './api.js?v=20261220b';
+import { AdaptiveSleepCoach } from './adaptive-coach.js?v=20261220b';
+import { SolaceAudioEngine, RoomDecibelMonitor } from './audio-engine.js?v=20261220b';
+import { BleArmbandManager } from './ble-armband.js?v=20261220b';
+import { OvernightSleepEngine, PHASES, PHASE_META } from './sleep-engine.js?v=20261220b';
+import { OvernightSimulator } from './simulator.js?v=20261220b';
+import { BiometricWaveChart, drawHypnogram } from './charts.js?v=20261220b';
 
 const LATEST_HUB_BUILD = 2026121306;
 const MIN_SAFE_WIN_QUIET_HUB_BUILD = 2026121203;
