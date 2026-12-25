@@ -11,3 +11,5 @@ A tranquil, science-backed sleep environment controller across **iPhone, Android
 6. **Water-Cooled Mattress Pad Ready:** Built-in pre-chill, night cooling level, early pre-wake shutoff, and 1-tap remote learning.
 
 edited from my server PC
+
+made from the server PC
