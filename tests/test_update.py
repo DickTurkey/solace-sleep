@@ -1,0 +1,179 @@
+"""New versions of the bedroom program: nothing half, nothing at night, and always a way back."""
+import hashlib, http.server, json, os, sys, tempfile, threading, unittest
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hub_stub import ROOT, load_hub
+
+sys.path.insert(0, str(ROOT / "hub"))
+import solace_update as u
+
+hub_mod = load_hub()
+
+
+class Releases(http.server.BaseHTTPRequestHandler):
+    files, cut = {}, set()
+
+    def do_GET(self):
+        name = self.path.rsplit("/", 1)[-1]
+        body = self.files.get(name)
+        if body is None:
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body[: len(body) // 2] if name in self.cut else body)
+
+    def log_message(self, *a):
+        pass
+
+
+class Update(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="solace-update-"))
+        os.environ["LOCALAPPDATA"] = str(self.dir)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        os.environ["SOLACE_TEST_RELEASES"] = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.install = self.dir / "Programs"
+        self.install.mkdir()
+        (self.install / "SolaceHub.exe").write_bytes(b"old")
+        self.sleep, u.time.sleep = u.time.sleep, lambda s: None
+        self.running = "old"
+        self.works = {"old", "new"}
+        self.real = {k: getattr(u, k) for k in ("stop_hub", "start_hub", "answers", "self_test")}
+        u.stop_hub = self.stop
+        u.start_hub = lambda d: setattr(self, "running", (d / "SolaceHub.exe").read_text())
+        u.answers = lambda build, within=0: self.running in self.works
+        self.night = False
+
+    def tearDown(self):
+        for k, v in self.real.items():
+            setattr(u, k, v)
+        u.time.sleep = self.sleep
+        self.server.shutdown()
+        self.server.server_close()
+
+    def stop(self, patience=0, polite=False):
+        if polite and self.night:
+            return False
+        self.running = None
+        return True
+
+    def release(self, build=2, cut=()):
+        body = {n: (n.encode() + b"x" * 200_000) for n in u.FILES}
+        Releases.files = {**body, "hub.json": json.dumps({"build": build, "files": {n: {"sha256": hashlib.sha256(b).hexdigest(), "size": len(b)} for n, b in body.items()}}).encode()}
+        Releases.cut = set(cut)
+        return body
+
+    def folder(self):
+        f = self.dir / "SolaceSleep" / "update"
+        f.mkdir(parents=True)
+        (f / "SolaceHub.exe").write_text("new")
+        (f / "SolaceSleep.exe").write_text("starter")
+        u.write_json(f / "plan.json", {"build": 2, "from": 1, "dir": str(self.install)})
+        return f
+
+    def test_whole_download(self):
+        body = self.release()
+        new = u.newest()
+        path = u.fetch(new["build"], "SolaceHub.exe", new["files"]["SolaceHub.exe"], self.dir)
+        self.assertEqual(path.read_bytes(), body["SolaceHub.exe"])
+
+    def test_half_download_is_refused(self):
+        self.release(cut={"SolaceHub.exe"})
+        new = u.newest()
+        with self.assertRaises(Exception):
+            u.fetch(2, "SolaceHub.exe", new["files"]["SolaceHub.exe"], self.dir)
+        self.assertFalse((self.dir / "SolaceHub.exe").exists())
+
+    def test_wrong_file_is_refused(self):
+        self.release()
+        new = u.newest()
+        Releases.files["SolaceHub.exe"] = b"y" * len(Releases.files["SolaceHub.exe"])
+        with self.assertRaises(RuntimeError):
+            u.fetch(2, "SolaceHub.exe", new["files"]["SolaceHub.exe"], self.dir)
+
+    def test_nothing_newer(self):
+        self.release(build=1)
+        self.assertIsNone(u.prepare(1, self.install))
+
+    def test_a_version_that_fails_its_own_test_is_never_tried_again(self):
+        self.release()
+
+        def fails(*a, **k):
+            raise RuntimeError("The new version did not start.")
+
+        u.self_test = fails
+        with self.assertRaises(RuntimeError):
+            u.prepare(1, self.install)
+        self.assertEqual(self.running, "old")
+        with self.assertRaisesRegex(RuntimeError, "skipped"):
+            u.prepare(1, self.install)
+
+    def test_other_addresses_are_ignored(self):
+        os.environ["SOLACE_TEST_RELEASES"] = "https://evil.example"
+        self.assertEqual(u._base(), u.RELEASES)
+
+    def test_swap(self):
+        self.assertTrue(u.swap(self.folder()))
+        self.assertEqual((self.running, (self.install / "SolaceHub.before.exe").read_text()), ("new", "old"))
+        self.assertTrue(u.result()["ok"])
+
+    def test_back_when_the_new_one_does_not_answer(self):
+        self.works = {"old"}
+        self.assertFalse(u.swap(self.folder()))
+        self.assertEqual((self.running, (self.install / "SolaceHub.exe").read_text()), ("old", "old"))
+        self.assertEqual((u.result()["ok"], u.result()["bad"]), (False, [2]))
+
+    def test_a_night_that_began_meanwhile_goes_first(self):
+        self.night = True
+        self.assertFalse(u.swap(self.folder()))
+        self.assertEqual((self.running, (self.install / "SolaceHub.exe").read_text()), ("old", "old"))
+        self.assertEqual(u.result().get("bad"), None)
+
+    def test_power_cut_in_the_middle(self):
+        (self.install / "SolaceHub.exe").rename(self.install / "SolaceHub.before.exe")
+        self.assertTrue(u.mend(self.install))
+        self.assertEqual((self.install / "SolaceHub.exe").read_text(), "old")
+
+    def test_after_the_installer(self):
+        (self.install / "SolaceHub.exe").rename(self.install / "SolaceHub.before.exe")
+        (self.install / "SolaceHub.exe").write_text("broken")
+        u.start_checked(self.install)
+        self.assertEqual(self.running, "old")
+
+
+class When(unittest.TestCase):
+    def test_only_well_after_waking(self):
+        hub = hub_mod.SolaceBedroomHub()
+        days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+        for wake, yes, no in (("06:20", ("09:00", "15:30"), ("03:00", "06:20", "08:00", "17:00", "21:30", "23:59")), ("15:00", ("18:00", "23:00"), ("07:30", "12:00", "15:30", "02:00"))):
+            hub.settings = {"wakeWindowStart": wake, "weeklySchedule": {d: {"wakeTime": wake} for d in days}}
+            for t in yes + no:
+                self.assertEqual(hub._good_time_for_update(datetime.fromisoformat(f"2026-12-29T{t}")), t in yes, (wake, t))
+
+    def test_tonight_only_counts(self):
+        hub = hub_mod.SolaceBedroomHub()
+        hub.settings = {"wakeWindowStart": "06:20", "tonightWakeOverride": {"forDate": "2026-12-29", "wakeTime": "11:00"}}
+        self.assertFalse(hub._good_time_for_update(datetime.fromisoformat("2026-12-29T10:00")))
+        self.assertTrue(hub._good_time_for_update(datetime.fromisoformat("2026-12-29T14:00")))
+
+    def test_reasons_to_wait(self):
+        hub = hub_mod.SolaceBedroomHub()
+        hub_mod.sys = type(sys)("sys")
+        hub_mod.sys.frozen, hub_mod.sys.platform = True, "win32"
+        try:
+            self.assertIsNone(hub.why_no_update())
+            hub.heat.on = True
+            self.assertIn("heater", hub.why_no_update())
+            hub.heat.on = False
+            hub.sleep_session_active = True
+            self.assertIn("night", hub.why_no_update())
+        finally:
+            hub_mod.sys = sys
+
+
+if __name__ == "__main__":
+    unittest.main()

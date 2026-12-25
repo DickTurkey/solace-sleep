@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import shutil
 import webbrowser
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
@@ -49,11 +50,21 @@ except ImportError:
     KasaDiscover = None
     KasaSmartPlug = None
 
+try:
+    import solace_update
+except ImportError:  # the copy for a Mac comes without it
+    solace_update = None
+
 if getattr(sys, "frozen", False):
     _app_data = os.environ.get("LOCALAPPDATA") or str(Path.home())
     BASE_DIR = Path(_app_data) / "SolaceSleep"
     BASE_DIR.mkdir(parents=True, exist_ok=True)
     if sys.stdout is None or sys.stderr is None:
+        try:
+            if (BASE_DIR / "hub.log").stat().st_size > 5_000_000:
+                os.replace(BASE_DIR / "hub.log", BASE_DIR / "hub.old.log")
+        except OSError:
+            pass
         _log_fh = open(BASE_DIR / "hub.log", "a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
             sys.stdout = _log_fh
@@ -70,6 +81,22 @@ CORNER_LAMP_CACHE_FILE = BASE_DIR / "corner_lamp_ble_local.json"
 ROKU_CACHE_FILE = BASE_DIR / "roku_ip_cache.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
+NIGHT_FILE = BASE_DIR / "hub_night.json"
+WAKE_WAV_FILE = BASE_DIR / "wake_sound.wav"
+
+
+def _write_json(path: Path, data: Any):
+    """Whole file or nothing: a power cut in the middle can not leave half a file behind."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2), "utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path, default: Any = None) -> Any:
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except Exception:
+        return default
 
 VERIFIED_ROKU_NIGHT_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Down,Select,Wait1,Down,Select,Wait1,Down,Select,Wait1,Back,Wait1,Down,Select,Wait1,Down,Select,Wait1,Info"
 VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Down,Down,Down,Select,Wait1,Info"
@@ -77,7 +104,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026121601
+HUB_BUILD = 2026122504
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -113,7 +140,7 @@ def _hold_windows_background_awake_allow_screen_off():
         k32.PowerSetRequest.restype = ctypes.c_int
         handle = k32.PowerCreateRequest(ctypes.byref(ctx))
         if handle and handle != ctypes.c_void_p(-1).value:
-            k32.PowerSetRequest(handle, 0)  # PowerRequestSystemRequired
+            k32.PowerSetRequest(handle, 0)  # PowerRequestDisplayRequired: on purpose, this PC drops everything when its screen sleeps
             k32.PowerSetRequest(handle, 3)  # PowerRequestExecutionRequired (Surface Pro Modern Standby S0ix)
     except Exception:
         pass
@@ -153,6 +180,9 @@ class LifxLanController:
     """Pure-Python LIFX LAN binary protocol (zero cloud, zero LIFX app needed)."""
 
     def __init__(self):
+        self._last_order_ts: float = 0.0
+        self._as_wanted: Dict[str, float] = {}  # lamp -> last time it was seen exactly as asked
+        self.changed_elsewhere = False
         self.lights: Dict[str, Dict[str, Any]] = {}  # mac_hex -> {ip, mac, target, label}
         self._source_id = 0x534F4C43  # 'SOLC'
         self._seq = 1
@@ -322,6 +352,7 @@ class LifxLanController:
             sock.close()
 
     def set_power(self, on: bool, duration_ms: int = 1200, also_broadcast: bool = True):
+        self._last_order_ts = time.time()
         level = 65535 if on else 0
         payload = struct.pack("<HI", level, max(0, int(duration_ms)))
         self._send_to_all(117, payload, also_broadcast=also_broadcast)  # SetPower (117)
@@ -335,6 +366,7 @@ class LifxLanController:
         duration_ms: int = 1500,
         also_broadcast: bool = True,
     ):
+        self._last_order_ts = time.time()
         hue = int((hue_deg % 360.0) / 360.0 * 65535)
         sat = int(max(0.0, min(100.0, sat_pct)) / 100.0 * 65535)
         bri = int(max(0.0, min(100.0, bri_pct)) / 100.0 * 65535)
@@ -363,6 +395,7 @@ class LifxLanController:
         if self._active_ramp_task and not self._active_ramp_task.done():
             self._active_ramp_task.cancel()
         self._active_ramp_task = None
+        self._as_wanted = {}
 
     def _sunset_hsbk(self, t: float, start_warmth_k: int, end_zero_blue_red: bool, start_bri: float = 45.0):
         t = max(0.0, min(1.0, float(t)))
@@ -454,7 +487,8 @@ class LifxLanController:
         if mode == "sunrise":
             total_sec = max(1.0, float(cfg.get("total_sec", 1200.0)))
             start_ts = float(cfg.get("start_ts", time.time()))
-            t = min(1.0, max(0.0, (time.time() - start_ts) / total_sec))
+            p0 = max(0.0, min(0.99, float(cfg.get("p0", 0.0))))
+            t = p0 + (1.0 - p0) * min(1.0, max(0.0, (time.time() - start_ts) / total_sec))
             hue, sat, bri, kel = self._sunrise_hsbk(
                 t,
                 float(cfg.get("start_pct", 1.0)),
@@ -559,8 +593,10 @@ class LifxLanController:
             and self._active_ramp_task is not None
             and not self._active_ramp_task.done()
         )
+        now = time.time()
         for mac, actual in states.items():
             reconnected = mac not in self._online_macs
+            was_right_at = self._as_wanted.get(mac, 0.0)
             if not target["power"]:
                 needs_fix = actual["power"]
             elif ramp_live:
@@ -578,6 +614,16 @@ class LifxLanController:
                     or abs(actual["sat_pct"] - target["sat"]) > 16.0
                     or (target["sat"] > 45.0 and hue_diff > 18.0)
                 )
+            if not needs_fix:
+                self._as_wanted[mac] = now
+            elif was_right_at and not reconnected and not ramp_live and self._last_order_ts < was_right_at:
+                # It was as asked, nothing was sent since, and now it is different:
+                # someone changed it at the lamp, in the LIFX app or by voice. That is a wish, not a fault.
+                self.changed_elsewhere = True
+                self.clear_cycle_enforcement()
+                self._as_wanted = {}
+                print(f"[Lamp] {mac} was changed from somewhere else, leaving it like that.")
+                return False
             if needs_fix:
                 light = self.lights.get(mac)
                 if light:
@@ -653,12 +699,14 @@ class LifxLanController:
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
-    def start_sunrise(self, duration_min: float = 20, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5000):
+    def start_sunrise(self, duration_min: float = 20, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5000, initial_progress: float = 0.0):
         self.cancel_ramp()
-        total_sec = max(15.0, float(duration_min) * 60.0)
+        p0 = max(0.0, min(0.99, float(initial_progress or 0.0)))
+        total_sec = max(15.0, float(duration_min) * 60.0 * (1.0 - p0))
         self.set_cycle_target(
             "sunrise",
             {
+                "p0": p0,
                 "total_sec": total_sec,
                 "start_ts": time.time(),
                 "start_pct": float(start_pct),
@@ -678,13 +726,17 @@ class LifxLanController:
             step_ms = int(step_sec * 1000)
 
             # Phase 0: Start at barely-perceptible deep pre-dawn twilight violet-crimson BEFORE turning power on
-            self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500, duration_ms=400, also_broadcast=True)
+            if p0 > 0:
+                h0, s0, b0, k0 = self._sunrise_hsbk(p0, float(start_pct), float(max_pct), int(end_warmth_k or 5000))
+                self.set_hsbk(h0, s0, b0, k0, duration_ms=2500, also_broadcast=True)
+            else:
+                self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500, duration_ms=400, also_broadcast=True)
             await asyncio.sleep(0.45)
             self.set_power(True, duration_ms=2500, also_broadcast=True)
 
             hue, sat, bri, kel = 38.0, 0.0, float(max_pct), int(end_warmth_k or 5000)
             for i in range(1, steps + 1):
-                t = i / steps
+                t = p0 + (1.0 - p0) * (i / steps)
                 hue, sat, bri, kel = self._sunrise_hsbk(t, float(start_pct), float(max_pct), int(end_warmth_k or 5000))
                 self.set_hsbk(hue, sat, bri, kel, duration_ms=step_ms, also_broadcast=True)
                 await asyncio.sleep(step_sec)
@@ -1173,34 +1225,29 @@ class CornerBleLampController:
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
-    def start_sunrise(self, duration_min: float = 20, start_pct: float = 1, max_pct: float = 85, end_warmth_k: int = 5000):
+    def start_sunrise(
+        self,
+        lifx_ref: LifxLanController,
+        duration_min: float = 20,
+        start_pct: float = 1,
+        max_pct: float = 85,
+        end_warmth_k: int = 5000,
+        initial_progress: float = 0.0,
+    ):
         self.cancel_ramp()
         if not self.address or not self.sync_with_lifx:
             return
 
         async def _runner():
-            total_sec = max(15.0, float(duration_min) * 60.0)
+            p0 = max(0.0, min(0.99, float(initial_progress or 0.0)))
+            total_sec = max(15.0, float(duration_min) * 60.0 * (1.0 - p0))
             steps = max(16, int(total_sec / 12))
             step_sec = total_sec / steps
-            await self.set_hsbk(335.0, 92.0, max(1.0, start_pct), 1500)
-            for i in range(1, steps + 1):
-                await asyncio.sleep(step_sec)
-                t = i / steps
-                bri = start_pct + (max_pct - start_pct) * (t ** 2.3)
-                if t < 0.22:
-                    u = t / 0.22
-                    hue, sat, kel = (335.0 + 28.0 * u) % 360.0, 92.0 + 6.0 * u, 1500
-                elif t < 0.55:
-                    u = (t - 0.22) / 0.33
-                    hue, sat, kel = 4.0 + 24.0 * u, 96.0 - 34.0 * u, int(1600 + 1100 * u)
-                elif t < 0.82:
-                    u = (t - 0.55) / 0.27
-                    hue, sat, kel = 28.0 + 10.0 * u, 62.0 - 44.0 * u, int(2700 + 1300 * u)
-                else:
-                    u = (t - 0.82) / 0.18
-                    target_k = max(4200, min(6500, int(end_warmth_k or 5000)))
-                    hue, sat, kel = 38.0, max(0.0, 18.0 * (1.0 - u)), int(4000 + (target_k - 4000) * u)
-                await self.set_hsbk(hue, sat, bri, kel)
+            for i in range(0, steps + 1):
+                t = p0 + (1.0 - p0) * (i / steps)
+                await self.set_hsbk(*lifx_ref._sunrise_hsbk(t, float(start_pct), float(max_pct), int(end_warmth_k or 5000)))
+                if i < steps:
+                    await asyncio.sleep(step_sec)
 
         self._active_ramp_task = asyncio.create_task(_runner())
 
@@ -1392,6 +1439,263 @@ class BestConPuckController:
             return {"ok": False, "message": f"Send error: {exc}"}
 
 
+    def press_toggle_sync(self, slot_key: str) -> Dict[str, Any]:
+        """
+        One press of a button that flips between on and off, sent at most once.
+        "sent" is "yes", "no" (certainly not pressed) or "maybe" (no answer, so the state is unknown).
+        The normal sender repeats itself when an answer is late, which would flip such a button twice.
+        """
+        entry = self.codes.get(slot_key)
+        if (not entry or not entry.get("codeB64")) and slot_key in ("fireplace_heat_on", "fireplace_heat_off"):
+            entry = self.codes.get("fireplace_heat_off" if slot_key == "fireplace_heat_on" else "fireplace_heat_on")
+        if not entry or not entry.get("codeB64"):
+            return {"ok": False, "sent": "no", "message": "The heater button has not been paired yet."}
+        group = entry.get("deviceGroup", "")
+        dev = self._pick_device_for_slot(slot_key, group) if self.device else None
+        wanted_mac = getattr(dev, "mac", None)
+        if not self._answers(dev):
+            self.discover_sync(3)
+            dev = self._pick_device_for_slot(slot_key, group)
+            if dev is not None and wanted_mac is not None and getattr(dev, "mac", None) != wanted_mac:
+                # After a search the first puck to answer can be the one in another room.
+                dev = next((d for d in self.pucks.values() if getattr(d, "mac", None) == wanted_mac), None)
+            if not self._answers(dev):
+                return {"ok": False, "sent": "no", "message": "The bedroom puck is not answering on Wi-Fi."}
+        normal_wait = getattr(dev, "timeout", 10)
+        try:
+            dev.timeout = 0.9  # shorter than the library's repeat, so the press goes out once
+            dev.send_data(base64.b64decode(entry["codeB64"]))
+            return {"ok": True, "sent": "yes", "slotKey": slot_key}
+        except Exception as exc:
+            return {"ok": False, "sent": "maybe", "message": f"No answer after the press: {exc}"}
+        finally:
+            dev.timeout = normal_wait
+
+    @staticmethod
+    def _answers(dev) -> bool:
+        if dev is None:
+            return False
+        for check in ("get_fwversion", "auth"):
+            if hasattr(dev, check):
+                try:
+                    getattr(dev, check)()
+                    return True
+                except Exception:
+                    continue
+        return False
+
+
+# =============================================================================
+# 2A. FIREPLACE HEAT: ONE BUTTON FOR ON AND OFF, SO ONE PLACE THAT MAY PRESS IT
+# =============================================================================
+class HeatGuard:
+    """
+    The heater has a single button, so every press flips it and nothing reports back.
+    The guard keeps the best guess it can and stops the app from fooling itself:
+      - Every press goes through here, one at a time, and goes out once.
+      - The off time is written to disk before the heater goes on, and survives a restart.
+      - An off that certainly did not go out is tried again.
+      - Always an off time, at most MAX_ON_MIN after he or the schedule last asked for heat.
+      - When a press got no answer it carries on with the likely state, and says it is not sure.
+
+    Certain on and off, once the remote's I and II buttons are paired. Each of them turns the heat on, turns it
+    off when it is already on that strength, and switches when it is on the other one. So, wherever the heater
+    was, "I, II" always ends on II, and "I, II, II" always ends off. A sequence that was cut short can simply
+    be done again. This needs the fireplace itself (the red button) to be on.
+    """
+
+    MAX_ON_MIN = 180
+    RETRY_SEC = 30
+    TOO_LATE_SEC = 2 * 3600
+    FORGET_SEC = 14 * 3600
+    GAP_SEC = 1.5  # between two presses, so the heater sees two and not one long one
+    TRIES = 3
+    SURE_FOR_SEC = 120
+
+    def __init__(self, press, save=None, saved: Optional[Dict[str, Any]] = None, clock=time.time, press_level=None, has_levels=None):
+        self._press = press
+        self._press_level = press_level  # async, takes 1 or 2
+        self._has_levels = has_levels or (lambda: press_level is not None)
+        self.level = 2  # the strength it goes on with
+        self._sure_at = 0.0
+        self._save = save or (lambda: None)
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        d = saved if isinstance(saved, dict) else {}
+        now = clock()
+        self.on: bool = d.get("on") is True and now - float(d.get("at") or 0) < self.FORGET_SEC
+        self.since: Optional[float] = d.get("since") if self.on else None
+        self.off_at: Optional[float] = d.get("off_at") if self.on else None
+        self.why: str = str(d.get("why") or "")
+        self.note: str = str(d.get("note") or "")
+        self.fails = 0
+        self._next_try = 0.0
+        self._pressing: Optional[str] = None
+        if d.get("pressing") in ("on", "off"):
+            # The program stopped in the middle of a press. It most likely went out.
+            # With I and II an unfinished "off" is just done again.
+            self.on = d["pressing"] == "on" or self.certain
+            self.since = now if self.on else None
+            self.off_at = d.get("off_at") if self.on else None
+            self._unsure()
+        if self.on and not self.off_at:
+            self.off_at = now + 85 * 60
+
+    @property
+    def certain(self) -> bool:
+        return bool(self._press_level and self._has_levels())
+
+    def to_save(self) -> Dict[str, Any]:
+        return {
+            "on": self.on,
+            "since": self.since,
+            "off_at": self.off_at,
+            "why": self.why,
+            "note": self.note,
+            "pressing": self._pressing,
+            "at": self._clock(),
+        }
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "fireplaceHeatActive": self.on,
+            "fireplaceHeatOffAt": int(self.off_at * 1000) if (self.on and self.off_at) else None,
+            "heatNote": self.note or None,
+            "heatCertain": self.certain,
+        }
+
+    def _unsure(self):
+        self.note = "The heater may still be on." if not self.on else "The heater may not have come on."
+        print(f"[Heat] No answer after a press. {self.note}")
+
+    async def _go(self, turning: str) -> str:
+        """To on or off. "yes", "no" (certainly nothing happened) or "maybe"."""
+        if not self.certain:
+            return await self._press_once(turning, self._press)
+        want = 1 if self.level == 1 else 2
+        steps = [3 - want, want] + ([want] if turning == "off" else [])
+        touched = False
+        for attempt in range(self.TRIES):
+            if attempt:
+                await asyncio.sleep(self.GAP_SEC)
+            for i, level in enumerate(steps):
+                if i:
+                    await asyncio.sleep(self.GAP_SEC)
+                sent = await self._press_once(turning, lambda n=level: self._press_level(n))
+                touched = touched or sent != "no"
+                if sent != "yes":
+                    break
+            else:
+                self._sure_at = self._clock()
+                return "yes"
+        return "maybe" if touched else "no"
+
+    async def _press_once(self, turning: str, press) -> str:
+        self._pressing = turning
+        self._save()
+        sent = "maybe"
+        try:
+            res = await press()
+            sent = str(res.get("sent") or "maybe")
+            if sent != "yes":
+                print(f"[Heat] Press not confirmed: {res.get('message', '')}")
+        finally:
+            self._pressing = None
+        return sent
+
+    async def start(self, minutes: float, why: str = "heat", extend: bool = True) -> Dict[str, Any]:
+        async with self._lock:
+            now = self._clock()
+            minutes = max(1.0, min(float(self.MAX_ON_MIN), float(minutes)))
+            if self.on and (not self.certain or not extend or now - self._sure_at < self.SURE_FOR_SEC):
+                if extend:
+                    self.off_at = max(self.off_at or 0, now + minutes * 60)
+                    self.why = why
+                    self._save()
+                return {"ok": True, "alreadyActive": True}
+            was_on = self.on
+            self.off_at = max(self.off_at or 0, now + minutes * 60) if was_on else now + minutes * 60
+            self.why = why
+            sent = await self._go("on")
+            if sent == "no" and was_on:
+                self.note = "The bedroom puck did not answer, so the heater is as it was."
+            elif sent == "no":
+                self.off_at = None
+                self.note = "The heater did not go on: the bedroom puck did not answer."
+            else:
+                self.on, self.since, self.fails, self.note = True, (self.since if was_on else None) or now, 0, ""
+                if sent == "maybe":
+                    self._unsure()
+            self._save()
+            return {"ok": sent != "no", "sent": sent, "message": self.note}
+
+    async def stop(self, only_why: Optional[str] = None, make_sure: bool = False) -> Dict[str, Any]:
+        """make_sure: with I and II paired, go to off even when the guess already says off."""
+        async with self._lock:
+            return await self._stop_locked(only_why, make_sure)
+
+    async def _stop_locked(self, only_why: Optional[str] = None, make_sure: bool = False) -> Dict[str, Any]:
+        now = self._clock()
+        if not self.on and not (make_sure and self.certain and now - self._sure_at > self.SURE_FOR_SEC):
+            return {"ok": True, "alreadyOff": True}
+        if self.on and only_why and self.why != only_why:
+            return {"ok": True, "kept": self.why}
+        self.off_at = min(self.off_at or now, now)
+        sent = await self._go("off")
+        if sent == "no" or (sent == "maybe" and self.certain and self.fails < 3):
+            # With I and II it is safe to do it all again, so it is only given up when it keeps failing.
+            if sent == "maybe" and not self.on:
+                self.on, self.since = True, now
+            return self._off_failed(now)
+        self.on, self.since, self.off_at, self.fails, self.note = False, None, None, 0, ""
+        if sent == "maybe":
+            self._unsure()
+        self._save()
+        return {"ok": True, "sent": sent, "message": self.note}
+
+    def _off_failed(self, now: float) -> Dict[str, Any]:
+        self.fails += 1
+        self._next_try = now + self.RETRY_SEC
+        if self.fails >= 3:
+            self.note = "The heater is still on. The bedroom puck does not answer, I keep trying."
+        self._save()
+        return {"ok": False, "sent": "no", "message": self.note or "The bedroom puck did not answer. Trying again."}
+
+    async def confirm(self, is_on: bool, minutes: float = 85) -> Dict[str, Any]:
+        """He says how the heater really is. Nothing is pressed."""
+        async with self._lock:
+            now = self._clock()
+            if is_on and not self.on:
+                self.since = now
+                self.off_at = now + max(1.0, min(float(self.MAX_ON_MIN), float(minutes))) * 60
+                self.why = "confirmed"
+            elif not is_on:
+                self.since = None
+                self.off_at = None
+            self.on = bool(is_on)
+            self.fails = 0
+            self.note = ""
+            self._save()
+            return {"ok": True, **self.status()}
+
+    async def check(self) -> bool:
+        """Every few seconds: is it time for off? True when something happened."""
+        now = self._clock()
+        if not self.on or not self.off_at or now < self.off_at or now < self._next_try:
+            return False
+        async with self._lock:
+            if not self.on or not self.off_at or self._clock() < self.off_at:
+                return False
+            if self._clock() - self.off_at > self.TOO_LATE_SEC and not self.certain:
+                # Hours late: he has most likely switched it himself, so a press now would turn it on.
+                self.on, self.since, self.off_at, self.fails = False, None, None, 0
+                self.note = "The heater may still be on. The bedroom PC could not switch it off in time."
+                self._save()
+                return True
+            await self._stop_locked()
+            return True
+
+
 # =============================================================================
 # 2B. TP-LINK KASA WI-FI SMART PLUG CONTROLLER (CAT HEATED BED IN ANY ROOM!)
 # =============================================================================
@@ -1423,6 +1727,12 @@ class KasaSmartPlugController:
         except Exception as exc:
             print(f"[Kasa] Discovery note: {exc}")
             return []
+
+    async def set_plug(self, ip: str, turn_on: bool) -> Dict[str, Any]:
+        keep = self.cat_plug_ip
+        res = await self.set_cat_pad(turn_on, str(ip or "").strip() or "-")
+        self.cat_plug_ip = keep
+        return res
 
     async def set_cat_pad(self, turn_on: bool, explicit_ip: str = "") -> Dict[str, Any]:
         if KasaSmartPlug is None:
@@ -2195,6 +2505,17 @@ class HubClockScheduler:
         h = int(m.group(1))
         return 3 <= h < 12
 
+    def wake_minutes(self, settings: Dict[str, Any], now: datetime) -> int:
+        """Today's wake time in minutes after midnight, with the time for one night only."""
+        s = settings or {}
+        once = s.get("tonightWakeOverride") or {}
+        text = str(s.get("wakeWindowStart") or "06:20")
+        shift = self._weekend_shift_minutes(s, now.weekday())
+        if once.get("forDate") == now.strftime("%Y-%m-%d") and once.get("wakeTime"):
+            text, shift = str(once["wakeTime"]), 0
+        m = re.match(r"^(\d{1,2}):(\d{2})$", text.strip())
+        return ((int(m.group(1)) * 60 + int(m.group(2)) if m else 380) + shift) % 1440
+
     def _weekend_shift_minutes(self, settings: Dict[str, Any], weekday_idx: int) -> int:
         # Python weekday(): 0=Mon .. 4=Fri, 5=Sat, 6=Sun -> weeklySchedule key order
         key_order = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -2270,104 +2591,30 @@ class HubClockScheduler:
         if len(self._fired_keys) > 200:
             self._fired_keys = {k for k in self._fired_keys if k.startswith(today)}
 
-        # 0. Automatic Daily Circadian Timeline (DISABLED by default: nothing runs unless explicitly clicked!)
-        if s.get("autoDailySunAndHeat", False) and self.hub.sleep_session_active:
-            bedtime = str(s.get("bedtime", "22:30")).strip()
-            sunset_dur = int(s.get("sunsetDurationMin", 150))
-            winddown_start = (
-                self._shift_hhmm(bedtime, -sunset_dur)
-                if s.get("sunsetFinishByBedtime", True)
-                else bedtime
-            )
-            now_min = now.hour * 60 + now.minute
-            try:
-                bh, bm = [int(x) for x in bedtime.split(":")]
-                bed_min = bh * 60 + bm
-            except Exception:
-                bed_min = 22 * 60 + 30
-            start_min = (bed_min - sunset_dur) % 1440 if s.get("sunsetFinishByBedtime", True) else bed_min
-            in_evening_window = (
-                (start_min <= now_min < bed_min)
-                if start_min < bed_min
-                else (now_min >= start_min or now_min < bed_min)
-            )
-            if s.get("lightEnabled", True) and (winddown_start == hhmm or in_evening_window):
-                fk = f"{today}:auto_winddown:{winddown_start}"
-                if fk not in self._fired_keys:
-                    self._fired_keys.add(fk)
-                    elapsed_sunset = (now_min - start_min) % 1440
-                    init_prog = min(0.96, max(0.0, elapsed_sunset / max(1, sunset_dur))) if in_evening_window else 0.0
-                    self.last_action = f"Evening natural sunset started at {self._fmt_12h(hhmm)} (mid-dim -> lowest 1% sleep red by {self._fmt_12h(bedtime)})"
-                    print(f"[Scheduler] {self.last_action}")
-                    await self.hub.execute_command("sunset_start", {
-                        "durationMin": sunset_dur,
-                        "startWarmthK": s.get("sunsetStartWarmthK", 2600),
-                        "endZeroBlueRed": s.get("sunsetEndZeroBlueRed", True),
-                        "startBriPct": 45.0,
-                        "initialProgress": init_prog,
-                    })
-                    if s.get("rokuTvEnabled", True) and s.get("rokuTvNightModeAtBedtime", False):
-                        await self.hub.execute_command("tv_night_mode_on", {
-                            "ip": s.get("rokuTvIp", ""),
-                            "macro": s.get("rokuTvNightMacro", VERIFIED_ROKU_NIGHT_MACRO),
-                            "delayMs": s.get("rokuTvStepDelayMs", 650),
-                        })
-
-            weekend_shift = self._weekend_shift_minutes(s, wday)
-            base_wake_time = str(s.get("wakeWindowStart", "06:20")).strip()
-            wake_time = self._shift_hhmm(base_wake_time, weekend_shift) or base_wake_time
-            sunrise_dur = int(s.get("sunriseDurationMin", 20))
-            sunrise_start = self._shift_hhmm(wake_time, -sunrise_dur)
-            if s.get("lightEnabled", True) and s.get("sunriseEnabled", True) and sunrise_start == hhmm:
-                fk = f"{today}:auto_sunrise:{sunrise_start}"
-                if fk not in self._fired_keys:
-                    self._fired_keys.add(fk)
-                    max_pct = min(100, max(10, int(s.get("sunriseMaxPct", 70))))
-                    self.last_action = f"Slow {sunrise_dur}-min dawn sunrise started at {self._fmt_12h(hhmm)} ({max_pct}% max daylight by {self._fmt_12h(wake_time)})"
-                    print(f"[Scheduler] {self.last_action}")
-                    await self.hub.execute_command("sunrise_start", {
-                        "durationMin": sunrise_dur,
-                        "startPct": s.get("sunriseStartPct", 1),
-                        "maxPct": max_pct,
-                        "endWarmthK": s.get("sunriseEndWarmthK", 6500),
-                    })
-
-            heat_lead = int(s.get("heatLeadTimeMin", 10))
-            heat_start = self._shift_hhmm(wake_time, -heat_lead)
-            if s.get("heatEnabled", True) and heat_start == hhmm:
-                fk = f"{today}:auto_preheat:{heat_start}"
-                if fk not in self._fired_keys:
-                    self._fired_keys.add(fk)
-                    self.last_action = f"Pre-wake room heat started at {self._fmt_12h(hhmm)} (warm by {self._fmt_12h(wake_time)})"
-                    print(f"[Scheduler] {self.last_action}")
-                    await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
-
-            heat_off_after = max(5, int(s.get("heatAutoOffAfterWakeMin", 60)))
-            heat_end = self._shift_hhmm(wake_time, heat_off_after)
-            if s.get("heatEnabled", True) and heat_end == hhmm:
-                fk_off = f"{today}:auto_preheat_off:{heat_end}"
-                if fk_off not in self._fired_keys:
-                    self._fired_keys.add(fk_off)
-                    self.last_action = f"Post-wake room heat auto-off at {self._fmt_12h(hhmm)}"
-                    print(f"[Scheduler] {self.last_action}")
-                    await self.hub.execute_command("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
-
         # 1. Master Daily All-Off Shutoff (DISABLED by default unless explicitly armed)
         weekend_shift = self._weekend_shift_minutes(s, wday)
+        night_on = self.hub.night.running()
         if s.get("masterAllOffEnabled", False):
             base_master_time = str(s.get("masterAllOffTime", "07:20")).strip()
-            master_time = (
-                (self._shift_hhmm(base_master_time, weekend_shift) or base_master_time)
-                if self._is_morning_hhmm(base_master_time)
-                else base_master_time
-            )
-            master_days = str(s.get("masterAllOffDays", "all"))
-            fire_key = f"{today}:master_all_off:{master_time}"
-            if master_time == hhmm and self._day_matches(master_days, wday) and fire_key not in self._fired_keys:
+            master_time = base_master_time
+            if self._is_morning_hhmm(base_master_time):
+                shift = weekend_shift
+                once = s.get("tonightWakeOverride") or {}
+                if isinstance(once, dict) and once.get("forDate") == today:
+                    a, b = self._minutes(once.get("wakeTime")), self._minutes(s.get("wakeWindowStart", "06:20"))
+                    if a is not None and b is not None:
+                        shift = a - b
+                master_time = self._shift_hhmm(base_master_time, shift) or base_master_time
+            fire_key = f"{today}:master_all_off"
+            if night_on:
+                pass  # a running night has its own time for everything off, that follows the wake time of that night
+            elif self.hub.night.all_off_done_on(today):
                 self._fired_keys.add(fire_key)
-                self.last_action = f"Master All-Off fired at {self._fmt_12h(hhmm)}"
+            elif self._is_due(master_time, now) and self._day_matches(str(s.get("masterAllOffDays", "all")), wday) and fire_key not in self._fired_keys:
+                self._fired_keys.add(fire_key)
+                self.last_action = f"Everything off at {self._fmt_12h(hhmm)}"
                 print(f"[Scheduler] {self.last_action}")
-                await self.hub.execute_command("master_all_off", {"targets": s.get("masterAllOffTargets") or {}})
+                await self.hub.scheduled("master_all_off", {"targets": s.get("masterAllOffTargets") or {}})
 
         # 2. Individual Device Schedules (evening times stay same; morning 03:00-11:59 times shift +3h on Sat/Sun!)
         schedules = s.get("deviceSchedules") or {}
@@ -2382,17 +2629,31 @@ class HubClockScheduler:
             on_time = (self._shift_hhmm(raw_on, weekend_shift) or raw_on) if (raw_on and self._is_morning_hhmm(raw_on)) else raw_on
             off_time = (self._shift_hhmm(raw_off, weekend_shift) or raw_off) if (raw_off and self._is_morning_hhmm(raw_off)) else raw_off
 
-            if on_time and on_time == hhmm:
+            if night_on and dev_key in ("light", "tv", "pandora", "heat", "ac"):
+                continue  # daily times wait while a night runs, so they never switch something on beside his bed
+
+            if on_time and self._is_due(on_time, now, 5):
                 fk = f"{today}:{dev_key}:on:{on_time}"
                 if fk not in self._fired_keys:
                     self._fired_keys.add(fk)
                     await self._run_device_event(dev_key, True, s)
 
-            if off_time and off_time == hhmm:
+            if off_time and self._is_due(off_time, now):
                 fk = f"{today}:{dev_key}:off:{off_time}"
                 if fk not in self._fired_keys:
                     self._fired_keys.add(fk)
                     await self._run_device_event(dev_key, False, s)
+
+    @staticmethod
+    def _minutes(hhmm: Any) -> Optional[int]:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+        return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+    @classmethod
+    def _is_due(cls, hhmm: str, now: datetime, late_min: int = 45) -> bool:
+        """Also when the PC was asleep or restarting at that exact minute."""
+        at = cls._minutes(hhmm)
+        return at is not None and 0 <= now.hour * 60 + now.minute - at <= late_min
 
     async def _run_device_event(self, dev_key: str, turn_on: bool, s: Dict[str, Any]):
         label = f"{dev_key} {'ON' if turn_on else 'OFF'} @ {datetime.now().strftime('%H:%M')}"
@@ -2401,47 +2662,47 @@ class HubClockScheduler:
 
         if dev_key == "light":
             if turn_on:
-                await self.hub.execute_command("sunset_start", {
+                await self.hub.scheduled("sunset_start", {
                     "durationMin": s.get("sunsetDurationMin", 25),
                     "startWarmthK": s.get("sunsetStartWarmthK", 2600),
                     "endZeroBlueRed": s.get("sunsetEndZeroBlueRed", True),
                 })
             else:
-                await self.hub.execute_command("light_off", {})
+                await self.hub.scheduled("light_off", {})
         elif dev_key == "heat":
             if turn_on:
-                await self.hub.execute_command("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
+                await self.hub.scheduled("preheat_start", {"source": s.get("heatSource", "fireplace_only")})
             else:
-                await self.hub.execute_command("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
+                await self.hub.scheduled("preheat_off", {"source": s.get("heatSource", "fireplace_only")})
         elif dev_key == "ac":
             if turn_on:
                 cmd = "ac_winter_hold" if s.get("acSeasonMode", "winter_heat_hold") == "winter_heat_hold" else "ac_sleep_cool"
-                await self.hub.execute_command(cmd, {"displayOff": s.get("acDisplayLightOff", True)})
+                await self.hub.scheduled(cmd, {"displayOff": s.get("acDisplayLightOff", True)})
             else:
-                await self.hub.execute_command("ac_off", {})
+                await self.hub.scheduled("ac_off", {})
         elif dev_key == "downstairs":
-            await self.hub.execute_command("downstairs_heat_on" if turn_on else "downstairs_heat_off", {})
+            await self.hub.scheduled("downstairs_heat_on" if turn_on else "downstairs_heat_off", {})
         elif dev_key == "catPad":
-            await self.hub.execute_command("cat_pad_on" if turn_on else "cat_pad_off", {"plugIp": s.get("catPadPlugIp", "")})
+            await self.hub.scheduled("cat_pad_on" if turn_on else "cat_pad_off", {"plugIp": s.get("catPadPlugIp", "")})
         elif dev_key == "bedPad":
             if turn_on:
-                await self.hub.execute_command("bed_pad_precool", {})
+                await self.hub.scheduled("bed_pad_precool", {})
             else:
-                await self.hub.execute_command("bed_pad_off", {})
+                await self.hub.scheduled("bed_pad_off", {})
         elif dev_key == "tv":
             if turn_on:
-                await self.hub.execute_command("tv_night_mode_on", {
+                await self.hub.scheduled("tv_night_mode_on", {
                     "ip": s.get("rokuTvIp", ""),
                     "macro": s.get("rokuTvNightMacro", VERIFIED_ROKU_NIGHT_MACRO),
                     "delayMs": s.get("rokuTvStepDelayMs", 650),
                 })
             else:
-                await self.hub.execute_command("tv_power_off", {"ip": s.get("rokuTvIp", "")})
+                await self.hub.scheduled("tv_power_off", {"ip": s.get("rokuTvIp", "")})
         elif dev_key == "pandora":
             if turn_on:
-                await self.hub.execute_command("pandora_play", {"stationUrl": s.get("pandoraStationUrl", "")})
+                await self.hub.scheduled("pandora_play", {"stationUrl": s.get("pandoraStationUrl", "")})
             else:
-                await self.hub.execute_command("pandora_stop", {})
+                await self.hub.scheduled("pandora_stop", {})
 
     async def run_forever(self):
         while True:
@@ -2455,6 +2716,109 @@ class HubClockScheduler:
 # =============================================================================
 # 3. COOSPO HW807 ARMBAND AUTO-MONITOR (BLEAK)
 # =============================================================================
+class StirFinder:
+    """
+    Counts sudden rises of the pulse. A body that turns over or half wakes shows one, a few seconds long.
+    The armband has no motion sensor, so these are "stirs", never "movements".
+    """
+
+    def __init__(self):
+        self._last: List[tuple] = []
+        self._ev: Optional[Dict[str, float]] = None
+        self._low_at = 0.0
+        self._end_at = 0.0
+
+    def add(self, t: float, hr: int) -> Optional[str]:
+        """Returns "stir", "big" or "awake" at the moment one is complete."""
+        before = [v for (x, v) in self._last if t - 60.0 <= x < t]
+        self._last.append((t, hr))
+        self._last = [x for x in self._last if x[0] >= t - 70.0]
+        ev = self._ev
+        if ev:
+            ev["peak"] = max(ev["peak"], hr)
+            if t - ev["seen"] > 12:  # readings stopped in the middle
+                self._ev = None
+                return None
+            ev["seen"] = t
+            if hr < ev["base"] * 1.05:
+                self._ev = None
+                return self._done(t, "big" if ev["peak"] >= ev["base"] * 1.20 else "stir")
+            if t - ev["at"] > 60:
+                self._ev = None
+                self._last = self._last[-5:]  # a new level: start comparing from here
+                return self._done(t, "awake")
+            return None
+        if len(before) < 25:
+            return None
+        base = sorted(before)[len(before) // 2]
+        if hr < base * 1.05:
+            self._low_at = t
+        elif hr >= base * 1.10 and t - self._low_at <= 12:
+            self._ev = {"at": t, "seen": t, "base": float(base), "peak": float(hr)}
+        return None
+
+    def _done(self, t: float, kind: str) -> Optional[str]:
+        near = t - self._end_at < 30
+        self._end_at = t
+        return None if near and kind != "awake" else kind
+
+
+def beat_values(beats: List[tuple]) -> Dict[str, Any]:
+    """
+    Values over the last five minutes of beats: spread (SDNN), how much each beat looks like the one before (r1),
+    and slow against fast swings (LF/HF). The morning report compares them within the same night.
+    """
+    if len(beats) < 150 or beats[-1][0] - beats[0][0] < 240:
+        return {}
+    # A turn in bed speeds the heart up for half a minute, and that would hide what kind of sleep it is.
+    # So those beats are left out: ten in a row that are 7% faster than usual, and a few on both sides.
+    v = [b[1] for b in beats]
+    usual, near = sorted(v)[len(v) // 2], sum(v[:10])
+    keep = [True] * len(v)
+    for i in range(10, len(v) + 1):
+        if near / 10.0 < usual * 0.93:
+            keep[max(0, i - 14):i + 6] = [False] * len(keep[max(0, i - 14):i + 6])
+        if i < len(v):
+            near += v[i] - v[i - 10]
+    pairs = [(v[i], v[i + 1]) for i in range(len(v) - 1) if keep[i] and keep[i + 1]]
+    beats = [b for b, ok in zip(beats, keep) if ok]
+    v = [b[1] for b in beats]
+    n = len(v)
+    if n < 120 or len(pairs) < 100:
+        return {}
+    m = sum(v) / n
+    var = sum((x - m) ** 2 for x in v) / n
+    if var <= 0:
+        return {}
+    ma, mb = sum(p[0] for p in pairs) / len(pairs), sum(p[1] for p in pairs) / len(pairs)
+    sa, sb = math.sqrt(sum((p[0] - ma) ** 2 for p in pairs)), math.sqrt(sum((p[1] - mb) ** 2 for p in pairs))
+    r1 = sum((x - ma) * (y - mb) for x, y in pairs) / (sa * sb) if sa and sb else 0.0
+    start, count, k, xs = beats[0][0], int((beats[-1][0] - beats[0][0]) * 2), 0, []
+    for i in range(count):
+        t = start + i / 2.0
+        while k + 2 < n and beats[k + 1][0] < t:
+            k += 1
+        (t0, v0), (t1, v1) = beats[k][:2], beats[k + 1][:2]
+        xs.append(v0 if t1 <= t0 else v0 + (v1 - v0) * max(0.0, min(1.0, (t - t0) / (t1 - t0))))
+    mid, mx = (count - 1) / 2.0, sum(xs) / count
+    slope = sum((i - mid) * (x - mx) for i, x in enumerate(xs)) / sum((i - mid) ** 2 for i in range(count))
+    xs = [(x - mx - slope * (i - mid)) * (0.5 - 0.5 * math.cos(2 * math.pi * i / (count - 1))) for i, x in enumerate(xs)]
+
+    def power(lo: float, hi: float) -> float:
+        total, f = 0.0, lo
+        while f < hi:
+            c = 2 * math.cos(math.pi * f)
+            p = q = 0.0
+            for x in xs:
+                p, q = x + c * p - q, p
+            total += p * p + q * q - c * p * q
+            f += 0.005
+        return total
+
+    hf = power(0.15, 0.40)
+    return {"sdnn": round(math.sqrt(var), 1), "r1": round(r1, 3), "lfhf": round(power(0.04, 0.15) / hf, 2) if hf > 0 else None}
+
+
 class CoospoArmbandMonitor:
     def __init__(self):
         self.connected = False
@@ -2466,10 +2830,58 @@ class CoospoArmbandMonitor:
         self.movement: float = 0.0
         self.last_packet_ts: float = 0.0
         self.packet_seq: int = 0
-        self._smooth_move: float = 2.0
         self._last_hr: Optional[int] = None
-        self._rr_buf: List[tuple] = []
-        self._hr_buf: List[tuple] = []
+        self._rr_buf: List[tuple] = []  # (time of the beat, ms since the beat before, follows directly on the one before)
+        self._recent: List[Dict[str, Any]] = []  # last readings as they came in, for the page
+        self._epoch: Dict[str, Any] = {}
+        self.epochs: List[Dict[str, Any]] = []  # 30-second summaries of the running night, in memory only
+        self.sends_beats = False
+        self._stirs = StirFinder()
+        self._long: List[tuple] = []  # five minutes of clean beats
+
+    def _forget(self):
+        self.hr = None
+        self._last_hr = None
+        self.rmssd = None
+        self.br = None
+        self.movement = 0.0
+        self._rr_buf.clear()
+
+    def recent(self, after_seq: int = 0) -> List[Dict[str, Any]]:
+        return [r for r in self._recent if r["n"] > after_seq]
+
+    def _note(self, now: float, present: bool, hr: Optional[int], beats: List[int]):
+        self._recent.append({"n": self.packet_seq, "t": int(now * 1000), "on": present, "hr": hr, "rr": beats})
+        if len(self._recent) > 40:
+            del self._recent[:-40]
+        slot = int(now // 30) * 30
+        if self._epoch.get("t") != slot:
+            self._close_epoch()
+            self._epoch = {"t": slot, "hr": [], "on": 0, "all": 0, "stir": 0, "big": 0, "awake": 0}
+        self._epoch["all"] += 1
+        if present and hr:
+            self._epoch["on"] += 1
+            self._epoch["hr"].append(hr)
+            kind = self._stirs.add(now, hr)
+            if kind:
+                self._epoch[kind] += 1
+
+    def _close_epoch(self):
+        e = self._epoch
+        if not e or not e.get("all"):
+            return
+        hrs = e["hr"]
+        self.epochs.append({
+            "t": e["t"] * 1000,
+            "hr": round(sum(hrs) / len(hrs), 1) if hrs else None,
+            "lo": min(hrs) if hrs else None,
+            "hi": max(hrs) if hrs else None,
+            "on": round(e["on"] / e["all"], 2),
+            **{k: e[k] for k in ("stir", "big", "awake") if e.get(k)},
+            **beat_values([b for b in self._long if b[0] >= e["t"] + 30 - 300]),
+        })
+        if len(self.epochs) > 1800:  # 15 hours
+            del self.epochs[:-1800]
 
     def _parse_hr(self, _sender: int, data: bytearray):
         if len(data) < 2:
@@ -2494,90 +2906,101 @@ class CoospoArmbandMonitor:
         present = (hr > 30) and (contact_detected if contact_supported else True)
         self.present = present
         if not present:
-            self.hr = None
-            self._last_hr = None
-            self.rmssd = None
-            self.br = None
-            self.movement = 0.0
-            self._smooth_move = 0.0
-            self._rr_buf.clear()
-            self._hr_buf.clear()
+            self._forget()
+            self._note(now, False, None, [])
             return
 
+        packet_rrs: List[float] = []
+        clean = True
         if has_rr:
-            packet_rrs: List[float] = []
             while idx + 1 < len(data):
                 rr_raw = struct.unpack_from("<H", data, idx)[0]
                 idx += 2
                 rr_ms = (rr_raw / 1024.0) * 1000.0
-                if 320 <= rr_ms <= 1900:
+                if 300 <= rr_ms <= 2000:
                     packet_rrs.append(rr_ms)
-            # Space multi-RR intervals backward sequentially so peak timing isn't collapsed onto one instant
+                else:
+                    clean = False
+            # Several beats in one message: space them back in time instead of putting them all at "now".
             t_beat = now
-            pts_rev = []
+            back = []
             for rr_ms in reversed(packet_rrs):
-                pts_rev.append((t_beat, rr_ms))
+                back.append((t_beat, rr_ms))
                 t_beat -= rr_ms / 1000.0
-            for pt in reversed(pts_rev):
-                self._rr_buf.append(pt)
-            cutoff = now - 60.0
-            self._rr_buf = [x for x in self._rr_buf if x[0] >= cutoff]
+            for t, rr_ms in reversed(back):
+                last = self._rr_buf[-1] if self._rr_buf else None
+                follows = bool(last) and clean and abs((t - last[0]) - rr_ms / 1000.0) < 1.6
+                near = sorted(x[1] for x in self._rr_buf[-9:])
+                if near and abs(rr_ms - near[len(near) // 2]) > 0.25 * near[len(near) // 2]:
+                    clean = False  # an early or missed beat says nothing about rest
+                    continue
+                self._rr_buf.append((t, rr_ms, follows))
+                self._long.append((t, rr_ms))
+                clean = True
+            self.sends_beats = self.sends_beats or bool(packet_rrs)
+        # Old beats go, also when only the pulse keeps coming in.
+        self._rr_buf = [x for x in self._rr_buf if x[0] >= now - 90.0]
+        if self._long and self._long[0][0] < now - 345.0:
+            self._long = [x for x in self._long if x[0] >= now - 330.0]
 
-        self._hr_buf.append((now, int(hr)))
-        self._hr_buf = [x for x in self._hr_buf if x[0] >= now - 60.0]
-
-        if self._last_hr is not None:
-            raw_step = max(0.0, abs(hr - self._last_hr) - 2.4) * 3.8
-            self._smooth_move = self._smooth_move * 0.65 + raw_step * 0.35
-            self.movement = min(100.0, round(self._smooth_move, 1))
+        self.movement = 0.0 if self._last_hr is None else min(100.0, round(max(0.0, abs(hr - self._last_hr) - 2.4) * 3.8, 1))
         self._last_hr = hr
         self.hr = int(hr)
-        self.rmssd = self._calc_rmssd()
-        self.br = self._calc_rsa_br()
+        self.rmssd = self._calc_rmssd(now)
+        if self.packet_seq % 5 == 0:
+            self.br = self._calc_breaths(now)
+        self._note(now, True, int(hr), [int(round(x)) for x in packet_rrs])
 
-    def _calc_rmssd(self) -> Optional[int]:
-        if len(self._rr_buf) < 8:
+    def _calc_rmssd(self, now: float) -> Optional[int]:
+        """Beat to beat change over the last minute. Nothing when the beats are not recent."""
+        beats = [x for x in self._rr_buf if x[0] >= now - 60.0]
+        if len(beats) < 20 or now - beats[-1][0] > 10.0:
             return None
-        vals = [x[1] for x in self._rr_buf[-30:]]
-        diffs = [vals[i] - vals[i - 1] for i in range(1, len(vals)) if abs(vals[i] - vals[i - 1]) < 280]
-        if len(diffs) < 4:
+        diffs = [beats[i][1] - beats[i - 1][1] for i in range(1, len(beats)) if beats[i][2]]
+        if len(diffs) < 15:
             return None
         return int(round(math.sqrt(sum(d * d for d in diffs) / len(diffs))))
 
-    def _calc_rsa_br(self) -> Optional[float]:
-        if len(self._rr_buf) >= 18:
-            smooth = []
-            for i in range(1, len(self._rr_buf) - 1):
-                t = self._rr_buf[i][0]
-                v = (self._rr_buf[i - 1][1] + self._rr_buf[i][1] + self._rr_buf[i + 1][1]) / 3.0
-                smooth.append((t, v))
-            mean = sum(x[1] for x in smooth) / len(smooth)
-            peaks = []
-            for i in range(1, len(smooth) - 1):
-                if smooth[i][1] < smooth[i - 1][1] and smooth[i][1] <= smooth[i + 1][1] and smooth[i][1] < mean - 6:
-                    if not peaks or smooth[i][0] - peaks[-1] >= 2.2:
-                        peaks.append(smooth[i][0])
-            if len(peaks) >= 3:
-                span_min = (peaks[-1] - peaks[0]) / 60.0
-                if span_min > 0.18:
-                    est = (len(peaks) - 1) / span_min
-                    if 6.0 <= est <= 24.0:
-                        return round(est, 1)
-        if len(self._hr_buf) >= 12:
-            mean_hr = sum(x[1] for x in self._hr_buf) / len(self._hr_buf)
-            peaks_hr = []
-            for i in range(1, len(self._hr_buf) - 1):
-                cur_v = self._hr_buf[i][1]
-                if cur_v > self._hr_buf[i - 1][1] and cur_v >= self._hr_buf[i + 1][1] and cur_v > mean_hr + 0.35:
-                    if not peaks_hr or self._hr_buf[i][0] - peaks_hr[-1] >= 3.1:
-                        peaks_hr.append(self._hr_buf[i][0])
-            if len(peaks_hr) >= 3:
-                span_min = (peaks_hr[-1] - peaks_hr[0]) / 60.0
-                if span_min > 0.20:
-                    est = (len(peaks_hr) - 1) / span_min
-                    if 9.5 <= est <= 20.0:
-                        return round(est, 1)
-        return None
+    def _calc_breaths(self, now: float) -> Optional[float]:
+        """
+        Breaths a minute, from the small speeding up and slowing down of the heart with each breath.
+        Only when one rhythm clearly stands out over a full minute. Otherwise nothing: no guess.
+        """
+        beats = [x for x in self._rr_buf if x[0] >= now - 64.0]
+        if len(beats) < 40 or now - beats[-1][0] > 10.0 or beats[-1][0] - beats[0][0] < 50.0:
+            return None
+        start, end = beats[0][0], beats[-1][0]
+        n = int((end - start) * 4)
+        xs, k = [], 0
+        for i in range(n):
+            t = start + i / 4.0
+            while k + 1 < len(beats) - 1 and beats[k + 1][0] < t:
+                k += 1
+            (t0, v0, _a), (t1, v1, _b) = beats[k], beats[k + 1]
+            xs.append(v0 if t1 <= t0 else v0 + (v1 - v0) * max(0.0, min(1.0, (t - t0) / (t1 - t0))))
+        mid = (n - 1) / 2.0
+        mean = sum(xs) / n
+        slope = sum((i - mid) * (x - mean) for i, x in enumerate(xs)) / sum((i - mid) ** 2 for i in range(n))
+        xs = [(x - mean - slope * (i - mid)) * (0.5 - 0.5 * math.cos(2 * math.pi * i / (n - 1))) for i, x in enumerate(xs)]
+        power = []
+        f = 0.10
+        while f <= 0.451:
+            c = 2 * math.cos(2 * math.pi * f / 4.0)
+            a = b = 0.0
+            for x in xs:
+                a, b = x + c * a - b, a
+            power.append((f, a * a + b * b - c * a * b))
+            f += 0.0125
+        best = max(range(len(power)), key=lambda i: power[i][1])
+        if best in (0, len(power) - 1):
+            return None
+        around = sum(power[i][1] for i in range(max(0, best - 2), min(len(power), best + 3)))
+        total = sum(x[1] for x in power) or 1.0
+        rest = sorted(power[i][1] for i in range(len(power)) if abs(i - best) > 2)
+        typical = rest[len(rest) // 2] if rest else 0.0
+        if around / total < 0.62 or power[best][1] < 9 * max(typical, 1e-9):
+            return None
+        return round(power[best][0] * 60.0, 1)
 
     async def run_forever(self):
         if BleakScanner is None or BleakClient is None:
@@ -2609,27 +3032,274 @@ class CoospoArmbandMonitor:
                     self.connected = True
                     await client.start_notify(HR_CHAR_UUID, self._parse_hr)
                     print(f"[Armband] Live stream active from {self.device_name}!")
+                    self.last_packet_ts = time.time()
                     while client.is_connected:
                         await asyncio.sleep(2.0)
+                        if time.time() - self.last_packet_ts > 25.0:
+                            print("[Armband] Connected but silent, connecting again.")
+                            break
             except Exception as exc:
                 print(f"[Armband] Standby ({exc})")
             finally:
                 self.connected = False
                 self.present = False
-                self.hr = None
-                self._last_hr = None
-                self.rmssd = None
-                self.br = None
-                self.movement = 0.0
-                self._rr_buf.clear()
-                self._hr_buf.clear()
-                await asyncio.sleep(5.0)
+                self._forget()
+                await asyncio.sleep(3.0)
+
+
+# =============================================================================
+# 3B. THE NIGHT, SEEN FROM THIS PROGRAM
+# =============================================================================
+class WakeSound:
+    """A soft wake melody this program can play itself, for when the page is not there to do it."""
+
+    NOTES = (392.0, 440.0, 523.25, 587.33, 523.25, 440.0)
+
+    def __init__(self, audio: "PcAudioMediaController"):
+        self.audio = audio
+        self.playing = False
+        self.started_at: Optional[float] = None
+        self._proc: Optional[subprocess.Popen] = None
+
+    @classmethod
+    def make_file(cls, path: Path = WAKE_WAV_FILE) -> Path:
+        import array
+        import wave
+        if path.exists() and path.stat().st_size > 100_000:
+            return path
+        rate, beat = 16000, 0.9
+        total = int(rate * beat * len(cls.NOTES) * 2)
+        mix = [0.0] * total
+        for i, f in enumerate(cls.NOTES * 2):
+            start = int(i * beat * rate)
+            for k in range(int(rate * 2.4)):
+                t = k / rate
+                v = min(1.0, t / 0.06) * math.exp(-t * 1.7) * (math.sin(2 * math.pi * f * t) + 0.25 * math.sin(4 * math.pi * f * t))
+                mix[(start + k) % total] += v
+        top = max(abs(v) for v in mix) or 1.0
+        data = array.array("h", (int(v / top * 15000) for v in mix))
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(data.tobytes())
+        return path
+
+    def start(self) -> bool:
+        if self.playing:
+            return True
+        try:
+            path = self.make_file()
+            if sys.platform.startswith("win"):
+                import winsound
+                winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP)
+            elif sys.platform == "darwin" and os.environ.get("SOLACE_HUB_REAL_SOUND"):
+                self._proc = subprocess.Popen(["afplay", str(path)])
+            self.playing = True
+            self.started_at = time.time()
+            return True
+        except Exception as exc:
+            print(f"[Wake] Could not play the wake sound: {exc}")
+            return False
+
+    def stop(self):
+        if not self.playing:
+            return
+        self.playing = False
+        try:
+            if sys.platform.startswith("win"):
+                import winsound
+                winsound.PlaySound(None, 0)
+            elif self._proc:
+                self._proc.terminate()
+        except Exception as exc:
+            print(f"[Wake] Could not stop the wake sound: {exc}")
+
+
+def open_app_window(url: str) -> bool:
+    """Opens the app on this PC, allowed to play sound without a click first."""
+    url = f"{url}/?t={int(time.time())}"
+    if sys.platform.startswith("win"):
+        for browser in (
+            shutil.which("msedge"),
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ):
+            if browser and os.path.exists(browser):
+                try:
+                    subprocess.Popen(
+                        [
+                            browser, f"--app={url}", "--autoplay-policy=no-user-gesture-required",
+                            "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                            "--disable-backgrounding-occluded-windows",
+                        ],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    return True
+                except Exception as exc:
+                    print(f"[Hub] Could not open the app window: {exc}")
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:
+            return False
+    return False
+
+
+class NightKeeper:
+    """
+    The page runs the night. This remembers the plan it gave, on disk, and stands in when the page is gone
+    (closed, crashed, Windows restarted): heat, sunrise, wake sound, everything off still happen on time.
+    """
+
+    GONE_SEC = 100
+
+    def __init__(self, hub: "SolaceBedroomHub", clock=time.time):
+        self.hub = hub
+        self._clock = clock
+        d = _read_json(NIGHT_FILE, {}) or {}
+        self.id: Optional[str] = d.get("id")
+        self.plan: Dict[str, float] = d.get("plan") or {}
+        self.done: Dict[str, float] = d.get("done") or {}
+        self.own: Dict[str, float] = d.get("own") or {}  # what this program did in place of the page
+        self.view: Dict[str, Any] = d.get("view") or {}
+        self.alarm_off_id: Optional[str] = d.get("alarm_off_id")
+        self.last_all_off: str = str(d.get("last_all_off") or "")
+        self.seen_at: float = 0.0
+        self._saved_at: float = 0.0
+
+    def _save(self):
+        self._saved_at = self._clock()
+        try:
+            _write_json(NIGHT_FILE, {
+                "id": self.id, "plan": self.plan, "done": self.done, "own": self.own, "view": self.view,
+                "alarm_off_id": self.alarm_off_id, "last_all_off": self.last_all_off,
+            })
+        except Exception as exc:
+            print(f"[Night] Could not save the night: {exc}")
+
+    def running(self) -> bool:
+        return bool(self.id) and self._clock() * 1000 < float(self.plan.get("finishAt") or 0)
+
+    def page_is_there(self) -> bool:
+        return self.running() and self._clock() - self.seen_at < self.GONE_SEC
+
+    def all_off_done_on(self, day: str) -> bool:
+        return self.last_all_off == day
+
+    def from_page(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        now = self._clock()
+        self.seen_at = now
+        if p.get("ended"):
+            if self.id and p.get("id") in (None, self.id):
+                self.id, self.plan, self.done, self.own, self.view = None, {}, {}, {}, {}
+                self.hub.wake_sound.stop()
+                self._save()
+            return {"ok": True}
+        new = p.get("id") != self.id
+        if new:
+            self.own, self.done = {}, {}
+        changed = new or p.get("plan") != self.plan or set(p.get("done") or {}) != set(self.done)
+        self.id = p.get("id")
+        self.hub.start_wanted = None  # the page has started
+        self.plan = p.get("plan") or {}
+        self.done = p.get("done") or {}
+        self.view = p.get("view") or {}
+        if "allOff" in self.done:
+            self.last_all_off = datetime.now().strftime("%Y-%m-%d")
+        if self.hub.wake_sound.playing and self.view.get("ringing"):
+            self.hub.wake_sound.stop()  # the page is back and rings itself
+        if changed or now - self._saved_at > 60:
+            self._save()
+        return {"ok": True, "own": self.own}
+
+    def is_this_alarm(self, alarm_id: Any) -> bool:
+        """An old popup from another day may not silence this morning."""
+        return not alarm_id or not self.id or str(alarm_id).startswith(self.id)
+
+    def alarm_stopped(self, alarm_id: Any = None):
+        self.alarm_off_id = self.id
+        self._save()
+
+    def out(self) -> Optional[Dict[str, Any]]:
+        if not self.running():
+            return None
+        here = self.page_is_there()
+        by_page = here and bool(self.view.get("ringing"))
+        ringing = by_page or self.hub.wake_sound.playing
+        alarm_id = self.view.get("alarmId") if by_page else f"{self.id}_pc"
+        return {
+            **self.view, "running": True, "id": self.id, "ringing": ringing, "alarmId": alarm_id if ringing else None, "own": self.own,
+            "pageAway": not self.page_is_there(),
+            "wakeAt": self.plan.get("wakeAt"), "bedAt": self.plan.get("bedAt"),
+            "winddownAt": self.plan.get("winddownAt"), "allOffAt": self.plan.get("allOffAt"),
+        }
+
+    async def stand_in(self):
+        """Called every few seconds. Does nothing while the page is there."""
+        now = self._clock()
+        if self.hub.wake_sound.playing and now - (self.hub.wake_sound.started_at or now) > 22 * 60:
+            self.hub.wake_sound.stop()
+        if not self.running() or now - self.seen_at < self.GONE_SEC:
+            return
+        p, s, ms = self.plan, self.hub.settings or {}, now * 1000
+        wake = float(p.get("wakeAt") or 0)
+
+        async def step(name: str, at: str, until: float, allowed: bool, command: str, payload: Dict[str, Any]):
+            start = float(p.get(at) or 0)
+            if not allowed or not start or name in self.done or name in self.own or not (start <= ms < until):
+                return
+            self.own[name] = ms
+            self._save()
+            print(f"[Night] The page is away, so I do this: {name}")
+            await self.hub.scheduled(command, payload)
+
+        late = wake + 5 * 60000
+        end = float(p.get("finishAt") or 0)
+        source = s.get("heatSource", "fireplace_only")
+        heat_on = "heatOn" in self.done or "heatOn" in self.own
+        await step("bedPadOff", "bedPadOffAt", wake + 15 * 60000, bool(s.get("bedPadEnabled")), "bed_pad_off", {})
+        if s.get("acEnabled") and source == "fireplace_only":
+            await step("acOffForHeat", "heatOnAt", late, s.get("heatEnabled", True) and not heat_on, "ac_off", {})
+        await step("heatOn", "heatOnAt", late, bool(s.get("heatEnabled", True)), "preheat_start", {
+            "source": source, "autoOffMin": max(10, min(150, round((float(p.get("heatOffAt") or wake) - ms) / 60000) + 5)),
+        })
+        await step("downstairsOn", "downstairsOnAt", late, bool(s.get("downstairsHeatEnabled", True)), "downstairs_heat_on", {})
+        light = bool(s.get("lightEnabled", True)) and bool(s.get("sunriseEnabled", True))
+        peak = max(5, min(100, int(s.get("sunriseMaxPct", 100) or 100)))
+        up_from = float(p.get("sunriseAt") or 0)
+        whole = max(1.0, (wake - up_from) / 60000)
+        await step("sunriseLight", "sunriseAt", wake, light, "sunrise_start", {
+            "fullDurationMin": whole, "initialProgress": max(0.0, min(0.98, (ms - up_from) / 60000 / whole)),
+            "curveStartPct": s.get("sunriseStartPct", 1), "maxPct": peak, "endWarmthK": s.get("sunriseEndWarmthK", 5000),
+        })
+        await step("dayLight", "wakeAt", wake + 20 * 60000, light, "light_set", {"brightnessPct": peak, "warmthPct": 82})
+        wants_sound = s.get("wakeChimeEnabled", True) or s.get("dawnChorusEnabled", True)
+        ring_at = float(p.get("wakeSoundAt") or 0)
+        if (
+            wants_sound and ring_at and "wakeSound" not in self.done and "wakeSound" not in self.own
+            and self.alarm_off_id != self.id and ring_at <= ms < float(p.get("wakeSoundMaxAt") or wake + 20 * 60000)
+        ):
+            self.own["wakeSound"] = ms
+            self._save()
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, self.hub.audio_ctrl.set_windows_quiet_mode_sync, False)
+            await loop.run_in_executor(None, self.hub.wake_sound.start)
+            print("[Night] The page is away, so I play the wake sound.")
+        await step("catPadOff", "catPadOffAt", end, bool(s.get("catPadEnabled")) and "catPadOn" in self.done, "cat_pad_off", {"plugIp": s.get("catPadPlugIp", "")})
+        await step("downstairsOff", "downstairsOffAt", end, "downstairsOn" in self.done or "downstairsOn" in self.own, "downstairs_heat_off", {})
+        await step("heatOff", "heatOffAt", end, heat_on, "preheat_off", {"source": source})
+        if p.get("allOffAt") and "allOff" not in self.done and "allOff" not in self.own and float(p["allOffAt"]) <= ms < end:
+            self.last_all_off = datetime.now().strftime("%Y-%m-%d")
+        await step("allOff", "allOffAt", end, bool(p.get("allOffAt")), "master_all_off", {"targets": s.get("masterAllOffTargets") or {}, "from": "night"})
 
 
 # =============================================================================
 # 4. SOLACE HUB SERVER + CLOUDFLARE CLOUD SYNC BRIDGE
 # =============================================================================
 class SolaceBedroomHub:
+    HEAT_LEVELS = {1: "fireplace_heat_1", 2: "fireplace_heat_2"}  # the I and II buttons on the fireplace remote
+
     def __init__(self):
         self.config = self._load_config()
         self.lifx = LifxLanController()
@@ -2643,19 +3313,75 @@ class SolaceBedroomHub:
         self.settings: Dict[str, Any] = self._load_cached_settings()
         self.settings_updated_at: Optional[str] = None
         self.scheduler = HubClockScheduler(self)
-        self._ui_event_seq: int = 0
+        self._ui_event_seq: int = int(time.time())  # goes on rising after a restart, so the page never misses one
         self.last_ui_event: Optional[Dict[str, Any]] = None
+        self.ui_events: List[Dict[str, Any]] = []
+        self._leave = asyncio.Event()
+        self._tasks: set = set()
+        self.latest_build = 0
+        self.update_state = ""
+        self.update_note = ""
+        self.update_tried_at = 0.0
+        self.night = NightKeeper(self)
+        self.wake_sound = WakeSound(self.audio_ctrl)
         self._cloud_sync_task: Optional[asyncio.Task] = None
+        self.start_wanted: Optional[Dict[str, Any]] = None  # "Begin sleep" was pressed on the phone
+        self.page_seen_at: float = 0.0
         rt = self._load_runtime_state()
         rt_updated = float(rt.get("updated_at", 0) or 0)
         rt_fresh = (time.time() - rt_updated) < (14 * 3600) if rt_updated > 0 else False
         self.ac_led_silenced: bool = bool(rt.get("ac_led_silenced", False)) and rt_fresh
         self.windows_quiet_active: bool = bool(rt.get("windows_quiet_active", False)) and rt_fresh
         self.sleep_session_active: bool = bool(rt.get("sleep_session_active", False)) and rt_fresh
-        self.fireplace_heat_active: bool = bool(rt.get("fireplace_heat_active", False)) and rt_fresh
+        self.heat = HeatGuard(
+            self._press_heater,
+            self._save_runtime_state,
+            rt.get("heat") or {"on": bool(rt.get("fireplace_heat_active", False)) and rt_fresh, "at": rt_updated},
+            press_level=self._press_heater_level,
+            has_levels=lambda: all((self.puck.codes.get(k) or {}).get("codeB64") for k in self.HEAT_LEVELS.values()),
+        )
+        self.ac_heat_off_at: Optional[float] = rt.get("ac_heat_off_at")
+        self.scheduled_light: Optional[Dict[str, Any]] = rt.get("scheduled_light")
+        self.light_by_hand: Optional[Dict[str, Any]] = rt.get("light_by_hand")
+        self.timers: Dict[str, float] = {k: float(v) for k, v in (rt.get("timers") or {}).items()}
+        self.scheduler._fired_keys = set(rt.get("fired") or [])
         self._night_auto_dark_date: str = str(rt.get("night_auto_dark_date", ""))
-        self._preheat_auto_off_task: Optional[asyncio.Task] = None
-        self._cold_rescue_task: Optional[asyncio.Task] = None
+
+    @property
+    def fireplace_heat_active(self) -> bool:
+        return self.heat.on
+
+    async def _press_heater(self) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.puck.press_toggle_sync, "fireplace_heat_on")
+
+    async def _press_heater_level(self, level: int) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.puck.press_toggle_sync, self.HEAT_LEVELS[level])
+
+    async def _wall_heat_off(self) -> Dict[str, Any]:
+        """The wall unit has a real off, so this can safely be repeated until it is answered."""
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
+        if res.get("ok"):
+            self.ac_heat_off_at = None
+            self.ac_led_silenced = False
+            self._save_runtime_state()
+        return res
+
+    async def heat_guard_loop(self):
+        while True:
+            try:
+                await self.heat.check()
+                if self.ac_heat_off_at and time.time() >= self.ac_heat_off_at:
+                    res = await self._wall_heat_off()
+                    if not res.get("ok"):
+                        self.ac_heat_off_at = time.time() + 30
+                await self.run_due_timers()
+                await self.night.stand_in()
+            except Exception as exc:
+                print(f"[Heat] Guard note: {exc}")
+            await asyncio.sleep(5.0)
 
     def _load_runtime_state(self) -> Dict[str, Any]:
         if RUNTIME_STATE_FILE.exists():
@@ -2666,30 +3392,33 @@ class SolaceBedroomHub:
         return {}
 
     def _save_runtime_state(self):
+        if not hasattr(self, "_night_auto_dark_date"):
+            return  # still starting up
         try:
-            RUNTIME_STATE_FILE.write_text(
-                json.dumps(
+            _write_json(
+                RUNTIME_STATE_FILE,
                     {
                         "ac_led_silenced": self.ac_led_silenced,
                         "windows_quiet_active": self.windows_quiet_active,
                         "sleep_session_active": self.sleep_session_active,
-                        "fireplace_heat_active": self.fireplace_heat_active,
+                        "heat": self.heat.to_save(),
+                        "ac_heat_off_at": self.ac_heat_off_at,
+                        "scheduled_light": self.scheduled_light,
+                        "light_by_hand": self.light_by_hand,
+                        "timers": self.timers,
+                        "fired": sorted(self.scheduler._fired_keys)[-60:],
                         "night_auto_dark_date": self._night_auto_dark_date,
                         "updated_at": time.time(),
                     },
-                    indent=2,
-                ),
-                "utf-8",
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[Hub] Could not save the state file: {exc}")
 
     def _load_cached_settings(self) -> Dict[str, Any]:
-        if SETTINGS_CACHE_FILE.exists():
-            try:
-                return json.loads(SETTINGS_CACHE_FILE.read_text("utf-8"))
-            except Exception:
-                pass
+        for path in (SETTINGS_CACHE_FILE, SETTINGS_CACHE_FILE.with_suffix(".last.json")):
+            data = _read_json(path)
+            if isinstance(data, dict) and data:
+                return data
         return {
             "autoDailySunAndHeat": False,
             "masterAllOffEnabled": False,
@@ -2702,11 +3431,15 @@ class SolaceBedroomHub:
         }
 
     def _save_cached_settings(self, settings: Dict[str, Any]):
+        if not isinstance(settings, dict) or not settings or settings == self.settings:
+            return
         self.settings = settings
         try:
-            SETTINGS_CACHE_FILE.write_text(json.dumps(settings, indent=2), "utf-8")
-        except Exception:
-            pass
+            if SETTINGS_CACHE_FILE.exists():
+                os.replace(SETTINGS_CACHE_FILE, SETTINGS_CACHE_FILE.with_suffix(".last.json"))
+            _write_json(SETTINGS_CACHE_FILE, settings)
+        except Exception as exc:
+            print(f"[Hub] Could not save the settings copy: {exc}")
 
     def _emit_pc_ui_event(self, action: str, payload: Dict[str, Any]):
         self._ui_event_seq += 1
@@ -2716,6 +3449,133 @@ class SolaceBedroomHub:
             "payload": payload,
             "ts": time.time(),
         }
+        self.ui_events.append(self.last_ui_event)
+        del self.ui_events[:-30]
+
+    # ---------- the schedule and his own hand ----------
+
+    LIGHT_COMMANDS = (
+        "sunset_start", "sunrise_start", "light_barely_visible_red", "light_off",
+        "light_set", "light_hsbk", "light_zero_blue",
+    )
+
+    async def execute_command(self, command_type: str, payload: Optional[Dict[str, Any]] = None, source: str = "page") -> Dict[str, Any]:
+        """
+        source: "page" (the page on this PC), "phone" (through the website), "schedule" (this program's own clock).
+        A command from the night's schedule carries auto: true. Everything else is a person's wish,
+        and pauses the schedule for that one thing only.
+        """
+        payload = dict(payload or {})
+        auto = bool(payload.pop("auto", False)) or source == "schedule"
+        if command_type in self.LIGHT_COMMANDS:
+            if auto:
+                self.scheduled_light = {"type": command_type, "payload": payload, "at": time.time()}
+                self.light_by_hand = None
+            else:
+                self._light_changed_by_hand(source)
+            self.lifx.changed_elsewhere = False
+        if command_type == "master_all_off" and not auto and payload.get("from") != "night" and self.night.running():
+            # Pressed in the evening or in bed: everything goes off now, but the night and its alarm stay.
+            payload["keepNight"] = True
+            self.light_by_hand = {"at": time.time(), "from": source}
+        res = await self._run_command(command_type, payload)
+        if command_type in self.LIGHT_COMMANDS:
+            if not auto:
+                self.lifx.clear_cycle_enforcement()  # his own setting is not fought over
+            self._save_runtime_state()
+        elif not auto and source == "phone":
+            what = self._what_changed(command_type)
+            if what:
+                self._emit_pc_ui_event("changed_by_hand", {"what": what[0], **what[1], "from": source, "command": command_type})
+        return res
+
+    @staticmethod
+    def _what_changed(command: str):
+        if command in ("preheat_start", "preheat_off"):
+            return ("heat", {"device": "fireplace", "on": command == "preheat_start"})
+        if command in ("ac_sleep_cool", "ac_winter_hold", "ac_heat_on", "ac_step_up", "ac_off"):
+            return ("heat", {"device": "ac"})
+        if command in ("roku_key", "tv_night_mode_on", "tv_power_off"):
+            return ("tv", {})
+        if command == "master_all_off":
+            return ("all", {})
+        return None
+
+    def _light_changed_by_hand(self, source: str):
+        self.light_by_hand = {"at": time.time(), "from": source}
+        if source != "page":
+            self._emit_pc_ui_event("changed_by_hand", {"what": "light", "from": source})
+
+    def _light_for_now(self) -> Optional[Dict[str, Any]]:
+        """The last thing the schedule asked for, moved on to this minute."""
+        rec = self.scheduled_light
+        if not rec or not self.night.running():
+            return None
+        kind, pl = rec["type"], dict(rec.get("payload") or {})
+        passed = max(0.0, (time.time() - float(rec["at"])) / 60.0)
+        if kind == "sunset_start":
+            whole = max(1.0, float(pl.get("durationMin", 90)))
+            at = float(pl.get("initialProgress", 0.0)) + passed / whole
+            if at >= 0.995:
+                return {"type": "light_barely_visible_red", "payload": {}}
+            return {"type": kind, "payload": {**pl, "initialProgress": at}}
+        if kind == "sunrise_start":
+            whole = max(1.0, float(pl.get("fullDurationMin", pl.get("durationMin", 30))))
+            first = float(pl.get("initialProgress", 0.0)) if "fullDurationMin" in pl else 0.0
+            at = first + passed / whole
+            if at >= 0.995:
+                return {"type": "light_set", "payload": {"brightnessPct": pl.get("maxPct", 100), "warmthPct": 82}}
+            return {"type": kind, "payload": {**pl, "fullDurationMin": whole, "curveStartPct": pl.get("curveStartPct", pl.get("startPct", 1)), "initialProgress": at}}
+        return {"type": kind, "payload": pl}
+
+    async def light_back_to_schedule(self) -> Dict[str, Any]:
+        now = self._light_for_now()
+        self.light_by_hand = None
+        self._save_runtime_state()
+        if not now:
+            return {"ok": True, "nothingScheduled": True}
+        return await self.execute_command(now["type"], now["payload"], source="schedule")
+
+    async def scheduled(self, command: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return await self.execute_command(command, payload, source="schedule")
+
+    def timers_out(self) -> Dict[str, int]:
+        return {k: int(v * 1000) for k, v in self.timers.items()}
+
+    def light_out(self) -> Dict[str, Any]:
+        t = self.lifx.compute_current_target()
+        out: Dict[str, Any] = {"byHand": bool(self.light_by_hand), "from": (self.light_by_hand or {}).get("from")}
+        if t:
+            out.update({
+                "on": bool(t["power"]) and t["bri"] > 0,
+                "bri": round(t["bri"], 1), "hue": round(t["hue"]), "sat": round(t["sat"]), "kel": int(t["kel"]),
+                "mode": self.lifx._target_mode,
+            })
+        return out
+
+    # ---------- "turn it off in 30 minutes" ----------
+
+    TIMER_OFF = {
+        "light": [("light_off", {})],
+        "heat": [("preheat_off", {"source": "fireplace_only"})],
+        "ac": [("ac_off", {})],
+        "tv": [("tv_power_off", {})],
+        "music": [("pandora_stop", {})],
+        "downstairs": [("downstairs_heat_off", {})],
+    }
+
+    async def run_due_timers(self):
+        now = time.time()
+        for what, due in list(self.timers.items()):
+            if now < due:
+                continue
+            self.timers.pop(what, None)
+            self._save_runtime_state()
+            if now - due > 3 * 3600:
+                continue  # the PC was off for hours: too late to surprise anyone
+            print(f"[Timer] {what} off")
+            for command, pl in self.TIMER_OFF.get(what, []):
+                await self.execute_command(command, dict(pl), source="timer")
 
     def _load_config(self) -> Dict[str, Any]:
         cfg = {
@@ -2778,18 +3638,91 @@ class SolaceBedroomHub:
             "settingsUpdatedAt": self.settings_updated_at,
             "lastUiEvent": self.last_ui_event,
             "acLedSilenced": self.ac_led_silenced,
-            "fireplaceHeatActive": self.fireplace_heat_active,
+            **self.heat.status(),
             "windowsQuietActive": self.windows_quiet_active,
             "hubBuild": HUB_BUILD,
+            "update": {"state": self.update_state, "note": self.update_note, "last": {k: v for k, v in (solace_update.result() if solace_update else {}).items() if k != "bad"}},
+            "timers": self.timers_out(),
+            "light": self.light_out(),
+            "night": self.night.out(),
+            "pcAlarm": self.wake_sound.playing,
+            "startWanted": self.start_wanted if self.start_wanted and time.time() * 1000 - self.start_wanted["at"] < 120000 else None,
+            "pageOpen": time.time() - self.page_seen_at < 12 or self.night.page_is_there(),
+            "armbandSendsBeats": self.armband.sends_beats,
         }
         if include_live_hr:
+            st["uiEvents"] = self.ui_events
+            st["samples"] = self.armband.recent()
             st["hr"] = self.armband.hr if armband_present else None
             st["rmssd"] = self.armband.rmssd if armband_present else None
         return st
 
-    async def execute_command(self, command_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def _run_command(self, command_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         loop = asyncio.get_running_loop()
-        print(f"[Hub] Executing: {command_type} {payload}")
+        if command_type != "night_state":
+            shown = {k: ("..." if k in ("password", "ssid", "codeB64") else v) for k, v in payload.items() if k not in ("night", "settings")}
+            print(f"[Hub] {command_type} {shown}")
+
+        if command_type == "night_state":
+            return self.night.from_page(payload)
+
+        if command_type == "wake_sound":
+            # The page may not play sound (the browser can refuse it): this program rings instead.
+            if payload.get("on"):
+                await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
+                await loop.run_in_executor(None, self.wake_sound.start)
+            else:
+                self.wake_sound.stop()
+            return {"ok": True, "playing": self.wake_sound.playing}
+
+        if command_type == "schedule_resume":
+            what = str(payload.get("what") or "light")
+            if what in ("light", "all") and not self.night.page_is_there():
+                return await self.light_back_to_schedule()
+            self._emit_pc_ui_event("pc_night", {"op": "back_to_schedule", "what": None if what == "all" else what})
+            return {"ok": True}
+
+        if command_type == "pc_night":
+            # From the phone to the night that runs on this PC: stop the alarm, back to schedule, volume, sound.
+            op = payload.get("op")
+            if op == "start":
+                if self.night.running() and self.night.page_is_there():
+                    return {"ok": True, "already": True}
+                self.start_wanted = {"at": int(time.time() * 1000), "early": bool(payload.get("early")), "acLedOff": bool(payload.get("acLedOff"))}
+                opened = False
+                if time.time() - self.page_seen_at > 12:
+                    opened = await loop.run_in_executor(None, open_app_window, self.config.get("cloud_url") or "https://solacesleep.us")
+                return {"ok": True, "opened": opened}
+            if op == "stop" and not self.night.page_is_there():
+                self.night.from_page({"ended": True})
+                self.lifx.clear_cycle_enforcement()
+                return await self._run_command("windows_quiet_off", {})
+            if op == "stop_alarm":
+                if not self.night.is_this_alarm(payload.get("id")):
+                    return {"ok": True, "old": True}
+                self.wake_sound.stop()
+                self.night.alarm_stopped(payload.get("id"))
+            elif payload.get("op") == "back_to_schedule" and not self.night.page_is_there():
+                return await self.light_back_to_schedule()
+            self._emit_pc_ui_event("pc_night", payload)
+            return {"ok": True, "forwarded": "pc_night"}
+
+        if command_type == "timer_set":
+            what = str(payload.get("what") or "")
+            minutes = max(1.0, min(600.0, float(payload.get("minutes") or 0)))
+            if what not in self.TIMER_OFF:
+                return {"ok": False, "message": "That can not be timed."}
+            self.timers[what] = time.time() + minutes * 60
+            self._save_runtime_state()
+            return {"ok": True, "timers": self.timers_out()}
+
+        if command_type == "timer_clear":
+            self.timers.pop(str(payload.get("what") or ""), None)
+            self._save_runtime_state()
+            return {"ok": True, "timers": self.timers_out()}
+
+        if command_type == "plug_set":
+            return await self.kasa.set_plug(str(payload.get("ip") or ""), bool(payload.get("on")))
 
         # --- LIFX & Alfolive Bluetooth Corner Lamp Lighting ---
         if command_type == "discover_lights":
@@ -2851,23 +3784,20 @@ class SolaceBedroomHub:
             return {"ok": True}
 
         if command_type == "sunrise_start":
-            self.lifx.start_sunrise(
-                duration_min=payload.get("durationMin", 30),
-                start_pct=payload.get("startPct", 1),
-                max_pct=payload.get("maxPct", 85),
-                end_warmth_k=payload.get("endWarmthK", 6000),
-            )
+            curve = {
+                "duration_min": payload.get("fullDurationMin", payload.get("durationMin", 30)),
+                "start_pct": payload.get("curveStartPct", payload.get("startPct", 1)),
+                "max_pct": payload.get("maxPct", 100),
+                "end_warmth_k": payload.get("endWarmthK", 5000),
+                "initial_progress": payload.get("initialProgress", 0.0) if "fullDurationMin" in payload else 0.0,
+            }
+            self.lifx.start_sunrise(**curve)
             if self.corner_lamp.address and self.corner_lamp.sync_with_lifx:
-                self.corner_lamp.start_sunrise(
-                    duration_min=payload.get("durationMin", 30),
-                    start_pct=payload.get("startPct", 1),
-                    max_pct=payload.get("maxPct", 85),
-                    end_warmth_k=payload.get("endWarmthK", 6000),
-                )
+                self.corner_lamp.start_sunrise(self.lifx, **curve)
             return {"ok": True}
 
         if command_type == "light_zero_blue":
-            # Ultra-dim 4% pure ~630nm zero-blue deep red (Pan 2023 PMC10484593: dim red spares melatonin & avoids alertness)
+            # Ultra-dim 4% pure ~630nm zero-blue deep red (better than white light before bed, not as good as dark: Pan 2023)
             self.lifx.cancel_ramp()
             self.lifx.set_cycle_target("hold", {"power": True, "hue": 0.0, "sat": 100.0, "bri": 4.0, "kel": 1500}, enforce=True)
             self.lifx.set_hsbk(0, 100, 4, 1500, duration_ms=900, also_broadcast=True)
@@ -3054,15 +3984,14 @@ class SolaceBedroomHub:
 
         if command_type == "send_ir":
             slot_key = payload.get("slotKey", "")
+            if slot_key in ("fireplace_heat_on", "fireplace_heat_off", *self.HEAT_LEVELS.values()):
+                return await (self.heat.stop() if self.heat.on else self.heat.start(85, "button"))
             res = await loop.run_in_executor(None, self.puck.send_slot_sync, slot_key)
             if res.get("ok") and slot_key == "ac_display_off":
                 self.ac_led_silenced = not self.ac_led_silenced
                 self._save_runtime_state()
             elif res.get("ok") and slot_key == "ac_off":
                 self.ac_led_silenced = False
-                self._save_runtime_state()
-            elif res.get("ok") and slot_key in ("fireplace_heat_on", "fireplace_heat_off"):
-                self.fireplace_heat_active = not self.fireplace_heat_active
                 self._save_runtime_state()
             return res
 
@@ -3090,6 +4019,12 @@ class SolaceBedroomHub:
                 return res
             return {"ok": True, "alreadySilenced": True}
 
+        if command_type == "heat_confirm":
+            return await self.heat.confirm(bool(payload.get("on")))
+
+        if command_type == "ac_sleep_cool" and self.heat.on:
+            await self.heat.stop()  # never heat and cool at the same time
+
         if command_type in ("ac_sleep_cool", "ac_winter_hold", "ac_heat_on"):
             if payload.get("displayOff", True) and not self.ac_led_silenced and "ac_display_off" in self.puck.codes:
                 r_led = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
@@ -3116,116 +4051,54 @@ class SolaceBedroomHub:
             return res
 
         if command_type == "preheat_start":
-            if self._cold_rescue_task and not self._cold_rescue_task.done():
-                self._cold_rescue_task.cancel()
             source = payload.get("source", "fireplace_only")
             auto_off_min = max(5, min(180, int(payload.get("autoOffMin", 85))))
             results = []
             if source in ("fireplace_only", "both_boost"):
-                if not self.fireplace_heat_active or payload.get("force"):
-                    r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
-                    if r_fp.get("ok"):
-                        self.fireplace_heat_active = True
-                        self._save_runtime_state()
-                    results.append(r_fp)
-                    await asyncio.sleep(0.8)
-                else:
-                    results.append({"ok": True, "alreadyActive": True})
+                self.heat.level = 1 if int(self.settings.get("heatStrength") or 2) == 1 else 2
+                results.append(await self.heat.start(auto_off_min, "heat"))
             if source in ("ac_heat_only", "both_boost"):
+                self.ac_heat_off_at = time.time() + auto_off_min * 60
+                self._save_runtime_state()
                 results.append(
-                    await self.execute_command(
+                    await self._run_command(
                         "ac_heat_on",
                         {"displayOff": bool(self.settings.get("acDisplayLightOff", True))},
                     )
                 )
-
-            prev_task = getattr(self, "_preheat_auto_off_task", None)
-            if prev_task and not prev_task.done():
-                prev_task.cancel()
-
-            async def _hardware_safety_preheat_off():
-                try:
-                    await asyncio.sleep(auto_off_min * 60)
-                    if self.fireplace_heat_active or source in ("ac_heat_only", "both_boost"):
-                        print(f"[SafetyShutoff] Auto-shutting off morning pre-heat after {auto_off_min} min.")
-                        await self.execute_command("preheat_off", {"source": source})
-                except asyncio.CancelledError:
-                    pass
-
-            self._preheat_auto_off_task = asyncio.create_task(_hardware_safety_preheat_off())
-            return {"ok": any(r.get("ok") for r in results), "results": results, "autoOffMin": auto_off_min}
+            note = next((r.get("message") for r in results if not r.get("ok") and r.get("message")), "")
+            return {
+                "ok": any(r.get("ok") for r in results),
+                "results": results,
+                "autoOffMin": auto_off_min,
+                **({"message": note} if note else {}),
+            }
 
         if command_type == "ac_heat_boost_off":
-            res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
-            if res.get("ok"):
-                self.ac_led_silenced = False
-                self._save_runtime_state()
-            return res
+            return await self._wall_heat_off()
 
         if command_type == "preheat_off":
-            prev_task = getattr(self, "_preheat_auto_off_task", None)
-            if prev_task and not prev_task.done():
-                prev_task.cancel()
-            if self._cold_rescue_task and not self._cold_rescue_task.done():
-                self._cold_rescue_task.cancel()
             source = payload.get("source", "fireplace_only")
             results = []
             if source in ("fireplace_only", "both_boost"):
-                if self.fireplace_heat_active or payload.get("force"):
-                    r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
-                    if r_fp.get("ok"):
-                        self.fireplace_heat_active = False
-                        self._save_runtime_state()
-                    results.append(r_fp)
-                    await asyncio.sleep(0.8)
-                else:
-                    results.append({"ok": True, "alreadyOff": True})
+                results.append(await self.heat.stop(make_sure=bool(payload.get("makeSure"))))
             if source in ("ac_heat_only", "both_boost"):
-                r_ac = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
-                if r_ac.get("ok"):
-                    self.ac_led_silenced = False
-                    self._save_runtime_state()
-                results.append(r_ac)
-            return {"ok": any(r.get("ok") for r in results), "results": results}
+                results.append(await self._wall_heat_off())
+            note = next((r.get("message") for r in results if not r.get("ok") and r.get("message")), "")
+            return {
+                "ok": all(r.get("ok") for r in results),
+                "results": results,
+                **({"message": note} if note else {}),
+            }
 
         if command_type == "cold_rescue_heat":
-            # Automatic armband-triggered micro-pulse capped strictly below max sleep temp (NEVER blasts 68°F morning AC heat!)
+            # A short pulse in the night. If the heater is already on for another reason, that reason keeps its own off time.
             pulse_min = max(2, min(10, int(payload.get("pulseMin", 4))))
-            if self._cold_rescue_task and not self._cold_rescue_task.done():
-                self._cold_rescue_task.cancel()
-            if not self.fireplace_heat_active:
-                res = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_on")
-                if res.get("ok"):
-                    self.fireplace_heat_active = True
-                    self._save_runtime_state()
-            else:
-                res = {"ok": True, "alreadyActive": True}
-
-            async def _auto_off_rescue():
-                try:
-                    await asyncio.sleep(pulse_min * 60)
-                    if self.fireplace_heat_active:
-                        r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
-                        if r_off.get("ok"):
-                            self.fireplace_heat_active = False
-                            self._save_runtime_state()
-                except asyncio.CancelledError:
-                    pass
-
-            if res.get("ok"):
-                self._cold_rescue_task = asyncio.create_task(_auto_off_rescue())
-            return {"ok": res.get("ok", False), "pulseMin": pulse_min}
+            res = await self.heat.start(pulse_min, "pulse", extend=False)
+            return {**res, "pulseMin": pulse_min}
 
         if command_type == "cold_rescue_heat_off":
-            if self._cold_rescue_task and not self._cold_rescue_task.done():
-                self._cold_rescue_task.cancel()
-            if self.fireplace_heat_active:
-                r_off = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
-                if r_off.get("ok"):
-                    self.fireplace_heat_active = False
-                    self._save_runtime_state()
-                return r_off
-            return {"ok": True, "alreadyOff": True}
+            return await self.heat.stop(only_why="pulse")
 
         if command_type == "bed_pad_precool":
             return await loop.run_in_executor(None, self.puck.send_slot_sync, "bed_pad_high")
@@ -3384,34 +4257,19 @@ class SolaceBedroomHub:
             asyncio.create_task(_delayed_off())
             return {"ok": True, "scheduledScreenOffSec": delay_sec}
 
+        if command_type == "leave":
+            # From the helper of an update. A night always goes first.
+            if self.night.running():
+                return {"ok": False, "message": "A night is running."}
+            asyncio.get_running_loop().call_later(0.5, self._leave.set)
+            return {"ok": True}
+
         if command_type == "self_update":
-            if not sys.platform.startswith("win"):
-                return {"ok": False, "message": "Automatic Windows background update only runs on Windows PC."}
-            default_upd_url = "https://github.com/DickTurkey/solace-sleep/releases/latest/download/SolaceSleepSetup.exe"
-            upd_url = str(payload.get("url") or default_upd_url).strip()
-            allowed_prefixes = ("https://github.com/DickTurkey/solace-sleep/", "https://solacesleep.us/")
-            if any(ch in upd_url for ch in ("'", '"', " ", "\t", "\n", "\r", ";", "`")) or not upd_url.startswith(allowed_prefixes):
-                return {"ok": False, "message": "Invalid update download URL."}
-            ps_upd = (
-                "$ProgressPreference = 'SilentlyContinue'; "
-                "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
-                "$tmp = Join-Path $env:TEMP 'SolaceSleepSetup_AutoUpdate.exe'; "
-                f"Invoke-WebRequest -Uri '{upd_url}' -OutFile $tmp -UseBasicParsing; "
-                "if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 1000000)) { "
-                "Unblock-File -Path $tmp -ErrorAction SilentlyContinue; "
-                "Start-Sleep -Milliseconds 600; "
-                "Start-Process -FilePath $tmp -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' "
-                "}"
-            )
-            try:
-                subprocess.Popen(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_upd],
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    close_fds=True,
-                )
-                return {"ok": True, "updating": True, "hubBuild": HUB_BUILD}
-            except Exception as exc:
-                return {"ok": False, "message": str(exc)}
+            why_not = self.why_no_update()
+            if why_not:
+                return {"ok": False, "message": why_not}
+            self._keep(self._update("asked"))
+            return {"ok": True, "updating": True, "hubBuild": HUB_BUILD}
 
         # --- Remote PC Sleep Session & Sleep Audio Forwarding (Mobile -> Bedside PC Browser!) ---
         if command_type in ("pc_start_sleep", "pc_stop_sleep", "pc_stop_audio", "pc_preview_audio"):
@@ -3420,11 +4278,6 @@ class SolaceBedroomHub:
 
         # --- Master Daily All-Off Shutoff (7:20 AM or Manual 1-Tap Turn Everything Off!) ---
         if command_type == "master_all_off":
-            if self._cold_rescue_task and not self._cold_rescue_task.done():
-                self._cold_rescue_task.cancel()
-            prev_preheat = getattr(self, "_preheat_auto_off_task", None)
-            if prev_preheat and not prev_preheat.done():
-                prev_preheat.cancel()
             raw_targets = payload.get("targets") or self.settings.get("masterAllOffTargets") or {}
             t = {
                 "heat": raw_targets.get("heat", True),
@@ -3437,13 +4290,11 @@ class SolaceBedroomHub:
                 "music": raw_targets.get("music", True),
             }
             done = []
-            if t["heat"] and self.fireplace_heat_active:
-                r_fp = await loop.run_in_executor(None, self.puck.send_slot_sync, "fireplace_heat_off")
+            if t["heat"]:
+                r_fp = await self.heat.stop(make_sure=True)
                 if r_fp.get("ok"):
-                    self.fireplace_heat_active = False
-                    self._save_runtime_state()
+                    done.append("heat")
                 await asyncio.sleep(0.4)
-                done.append("heat")
             if t["ac"]:
                 r_ac = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_off")
                 if r_ac.get("ok"):
@@ -3477,11 +4328,15 @@ class SolaceBedroomHub:
                     used_night_mode=False,
                 )
                 done.append("tv")
-            self.sleep_session_active = False
-            self.windows_quiet_active = False
-            self._emit_pc_ui_event("pc_stop_sleep", {"reason": "Master All-Off"})
+            self.timers.clear()
+            if self.wake_sound.playing:
+                self.wake_sound.stop()
+                self.night.alarm_stopped()
+            if not payload.get("keepNight"):
+                self.sleep_session_active = False
+                self.windows_quiet_active = False
+                await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
             self._save_runtime_state()
-            await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
             if t["music"]:
                 self.pandora.active = False
                 await loop.run_in_executor(None, self.audio_ctrl.media_command_sync, "stop")
@@ -3511,11 +4366,21 @@ class SolaceBedroomHub:
         except Exception as exc:
             print(f"[Cloud] IR sync skipped: {exc}")
 
+    def _own_sites(self) -> set:
+        """Hosts that may use this program: the app's own website, and this PC itself."""
+        hosts = {"solacesleep.us", "www.solacesleep.us", "localhost", "127.0.0.1", "::1"}
+        env = urlparse(os.environ.get("SOLACE_CLOUD_URL", "")).hostname
+        if env:
+            hosts.add(env.lower())
+        return hosts
+
     def pair_cloud(self, cloud_url: str, hub_token: str) -> Dict[str, Any]:
         clean_url = str(cloud_url or "").strip().rstrip("/")
         clean_tok = str(hub_token or "").strip()
         if not clean_url.startswith(("http://", "https://")) or not clean_tok.startswith("solace_hub_"):
             return {"ok": False, "message": "Invalid Cloud URL or Pairing Key."}
+        if (urlparse(clean_url).hostname or "").lower() not in self._own_sites():
+            return {"ok": False, "message": "This program only connects to its own website."}
         self.config["cloud_url"] = clean_url
         self.config["hub_token"] = clean_tok
         try:
@@ -3529,6 +4394,87 @@ class SolaceBedroomHub:
             self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
         print(f"[Cloud] Auto-paired to {clean_url}!")
         return {"ok": True, "cloudPaired": True, "cloudUrl": clean_url}
+
+    # ---------- new versions of this program ----------
+
+    def why_no_update(self) -> Optional[str]:
+        if solace_update is None or not getattr(sys, "frozen", False) or not sys.platform.startswith("win"):
+            return "Updating by itself only works with the Windows app."
+        if self.update_state:
+            return "The update is already on its way."
+        if self.night.running() or self.sleep_session_active:
+            return "A night is running. Update after it is over."
+        if self.wake_sound.playing:
+            return "The wake sound is playing."
+        if self.heat.on:
+            return "The heater is on. Turn it off first, then update."
+        if self.timers:
+            return "An off timer is running. Update after that."
+        return None
+
+    def _good_time_for_update(self, now: Optional[datetime] = None) -> bool:
+        """Only in the first hours after the morning, far from any night, also for somebody who sleeps by day."""
+        now = now or datetime.now()
+        wake = self.scheduler.wake_minutes(self.settings, now)
+        since_wake = (now.hour * 60 + now.minute - wake) % 1440
+        return 150 <= since_wake < 150 + 7 * 60
+
+    async def _update(self, why: str):
+        self.update_state = "fetching"
+        loop = asyncio.get_running_loop()
+        try:
+            build = await loop.run_in_executor(None, solace_update.prepare, HUB_BUILD, Path(sys.executable).resolve().parent)
+            self.update_note = "" if build else "This is the newest version."
+            if build:
+                self.update_state = "swapping"
+                await asyncio.sleep(180)  # the helper ends this program long before
+                self.update_note = "The update did not go through. Everything runs as before."
+        except Exception as exc:
+            self.update_note = str(exc)[:200]
+            print(f"[Update] {why}: {exc}")
+        finally:
+            self.update_state = ""
+            self.update_tried_at = time.time()
+
+    async def update_loop(self):
+        while True:
+            await asyncio.sleep(600)
+            if self.settings.get("autoUpdate", True) is False or self.latest_build <= HUB_BUILD:
+                continue
+            if time.time() - self.update_tried_at < 20 * 3600 or not self._good_time_for_update() or self.why_no_update():
+                continue
+            if self.latest_build in ((solace_update.result().get("bad") if solace_update else None) or []):
+                continue
+            await self._update("by itself")
+
+    def _keep(self, coro) -> asyncio.Task:
+        """A task without anybody holding it can vanish, and its fault with it."""
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+
+        def done(t: asyncio.Task):
+            self._tasks.discard(t)
+            if not t.cancelled() and t.exception():
+                print(f"[Hub] A task ended with an error: {t.exception()!r}")
+
+        task.add_done_callback(done)
+        return task
+
+    def _keep_going(self, name: str, make) -> asyncio.Task:
+        """The loops that carry the night start again when they fail."""
+
+        async def run():
+            while True:
+                try:
+                    await make()
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print(f"[Hub] {name} stopped ({exc!r}) and starts again")
+                    await asyncio.sleep(5)
+
+        return self._keep(run())
 
     async def cloud_sync_loop(self):
         cloud_url = self.config.get("cloud_url")
@@ -3564,6 +4510,7 @@ class SolaceBedroomHub:
                 await asyncio.sleep(3.0)
                 continue
             headers = {"Authorization": f"Bearer {token}"}
+            beat = 5.0
             try:
                 async with ClientSession() as sess:
                     async with sess.post(
@@ -3574,6 +4521,8 @@ class SolaceBedroomHub:
                     ) as resp:
                         if resp.status == 200:
                             data = await resp.json()
+                            self.latest_build = int(data.get("latestHubBuild") or 0)
+                            beat = max(1.0, min(30.0, float(data.get("nextBeatSec") or 2.0)))
                             if data.get("settings"):
                                 self._save_cached_settings(data["settings"])
                             if data.get("settingsUpdatedAt"):
@@ -3581,7 +4530,7 @@ class SolaceBedroomHub:
                             pending_cmds = data.get("commands", [])
                             for cmd in pending_cmds:
                                 try:
-                                    result = await self.execute_command(cmd["commandType"], cmd.get("payload") or {})
+                                    result = await self.execute_command(cmd["commandType"], cmd.get("payload") or {}, source="phone")
                                 except Exception as cmd_exc:
                                     print(f"[Cloud] Command error ({cmd.get('commandType')}): {cmd_exc}")
                                     result = {"ok": False, "message": str(cmd_exc)}
@@ -3600,16 +4549,28 @@ class SolaceBedroomHub:
                                 )
             except Exception as exc:
                 print(f"[Cloud] Heartbeat retry ({exc})")
-            await asyncio.sleep(2.0)
+            ringing = bool((self.night.out() or {}).get("ringing"))
+            await asyncio.sleep(1.0 if ringing else beat)
 
     def build_http_app(self) -> web.Application:
         @web.middleware
         async def cors_middleware(request: web.Request, handler):
+            # Any website open on this PC can send requests to this address. Only the app's own site may.
+            origin = request.headers.get("Origin", "")
+            host = (urlparse(f"//{request.headers.get('Host', '')}").hostname or "").lower()
+            if host not in ("localhost", "127.0.0.1", "::1"):
+                return web.Response(status=403)
+            if origin and (urlparse(origin).hostname or "").lower() not in self._own_sites():
+                return web.Response(status=403)
+            if not origin and request.method == "POST" and request.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
+                return web.Response(status=403)
             if request.method == "OPTIONS":
                 resp = web.Response(status=204)
             else:
                 resp = await handler(request)
-            resp.headers["Access-Control-Allow-Origin"] = "*"
+            if origin:
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
             resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
             resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, Access-Control-Request-Private-Network"
             resp.headers["Access-Control-Allow-Private-Network"] = "true"
@@ -3617,7 +4578,9 @@ class SolaceBedroomHub:
 
         app = web.Application(middlewares=[cors_middleware])
 
-        async def handle_status(_req):
+        async def handle_status(req):
+            if req.headers.get("Origin"):
+                self.page_seen_at = time.time()
             return web.json_response(self.get_status_dict())
 
         async def handle_pair(req):
@@ -3642,6 +4605,10 @@ class SolaceBedroomHub:
         app.router.add_post("/pair", handle_pair)
         app.router.add_post("/settings", handle_settings)
         app.router.add_post("/command", handle_command)
+        async def handle_night_rows(_req):
+            return web.json_response({"epochs": self.armband.epochs})
+
+        app.router.add_get("/night-rows", handle_night_rows)
         app.router.add_get("/ir-codes", handle_ir_codes)
         return app
 
@@ -3686,6 +4653,10 @@ class SolaceBedroomHub:
             try:
                 if self.lifx._enforce_cycle:
                     await loop.run_in_executor(None, self.lifx.enforce_cycle_sync)
+                    if self.lifx.changed_elsewhere:
+                        self.lifx.changed_elsewhere = False
+                        self._light_changed_by_hand("lamp")
+                        self._save_runtime_state()
                 if tick % 2 == 0 and self.corner_lamp.address and self.lifx._enforce_cycle and self.corner_lamp.sync_with_lifx:
                     if not self.corner_lamp.connected:
                         reconnected = await self.corner_lamp.ensure_connected()
@@ -3736,8 +4707,8 @@ class SolaceBedroomHub:
                     recent_hrs.clear()
                     continue
                 night_key = (now - timedelta(hours=12)).strftime("%Y-%m-%d")
-                if self._night_auto_dark_date == night_key:
-                    continue
+                if self._night_auto_dark_date == night_key or self.light_by_hand or self.night.page_is_there():
+                    continue  # the page decides when it is there, this is the stand-in
                 hr_age = (time.time() - self.armband.last_packet_ts) if self.armband.last_packet_ts > 0 else 999.0
                 if hr_age > 8.0 or not (self.armband.connected and self.armband.present and self.armband.hr and self.armband.hr > 35):
                     continue
@@ -3833,9 +4804,9 @@ class SolaceBedroomHub:
                     s = self.settings or {}
                     print("[SleepGuardian] Consolidated Stage N2 sleep verified by armband - turning off bedside light & Roku TV.")
                     if s.get("lightEnabled", True) and s.get("sunsetAutoOffOnSleep", True) and self.lifx._target_mode != "sunrise":
-                        await self.execute_command("light_off", {})
+                        await self.scheduled("light_off", {})
                     if s.get("rokuTvEnabled", True) and s.get("rokuTvAutoOffOnSleep", True):
-                        await self.execute_command("tv_power_off", {"ip": s.get("rokuTvIp", "")})
+                        await self.scheduled("tv_power_off", {"ip": s.get("rokuTvIp", "")})
             except Exception as exc:
                 print(f"[SleepGuardian] Note: {exc}")
 
@@ -3845,7 +4816,33 @@ class SolaceBedroomHub:
         print("==================================================")
         print("  SOLACE BEDROOM HUB — Running Locally on Port", self.config["port"])
         print("==================================================")
-        # Initial quick LAN discovery
+        # Answer first, then look for devices: the page and the installer wait for this.
+        runner = web.AppRunner(self.build_http_app())
+        await runner.setup()
+        port = int(self.config["port"])
+        await web.TCPSite(runner, "127.0.0.1", port).start()  # taken already: this program is running, so this one ends
+        try:
+            await web.TCPSite(runner, "::1", port).start()
+        except OSError:
+            pass
+        print(f"[Ready] Local Hub active at http://localhost:{port}")
+        self._keep_going("Heat and night", self.heat_guard_loop)
+        self._keep_going("Schedule", self.scheduler.run_forever)
+        self._keep_going("Armband", self.armband.run_forever)
+        self._cloud_sync_task = self._keep_going("Website", self.cloud_sync_loop)
+        self._keep(self._find_devices())
+        self._keep_going("Windows quiet", self.windows_quiet_watchdog_loop)
+        self._keep_going("Devices", self.hardware_watchdog_loop)
+        self._keep_going("Lamp", self.light_cycle_watchdog_loop)
+        self._keep_going("Overnight", self.overnight_sleep_guardian_loop)
+        self._keep_going("Updates", self.update_loop)
+        await self._leave.wait()
+        print("[Hub] Leaving for an update")
+        self._save_runtime_state()
+        await runner.cleanup()
+
+    async def _find_devices(self):
+        loop = asyncio.get_running_loop()
         lights = await loop.run_in_executor(None, self.lifx.discover_sync, 1.8)
         puck = await loop.run_in_executor(None, self.puck.discover_sync, 2)
         plugs = await self.kasa.discover()
@@ -3855,37 +4852,43 @@ class SolaceBedroomHub:
         elif self.roku.ip:
             await self.roku.get_device_info(self.roku.ip)
         if self.corner_lamp.address:
-            asyncio.create_task(self.corner_lamp.ensure_connected())
+            self._keep(self.corner_lamp.ensure_connected())
         puck_str = f"Ready ({len(self.puck.pucks)} found: {puck['ip']}{', downstairs ' + puck['downstairsIp'] if puck.get('downstairsIp') else ''})" if puck else "Standby"
         roku_str = f"{self.roku.name} ({self.roku.ip})" if self.roku.ip else "Standby"
         await loop.run_in_executor(None, self.audio_ctrl.get_volume_sync)
         print(f"[Startup] LIFX bulbs: {len(lights)} | BestCon Pucks: {puck_str} | Kasa Plugs: {len(plugs)} | Roku TV: {roku_str} | PC Vol: {self.audio_ctrl.volume_pct}% | {self.scheduler.get_next_summary(self.settings)}")
 
-        asyncio.create_task(self.armband.run_forever())
-        self._cloud_sync_task = asyncio.create_task(self.cloud_sync_loop())
-        asyncio.create_task(self.scheduler.run_forever())
-        asyncio.create_task(self.windows_quiet_watchdog_loop())
-        asyncio.create_task(self.hardware_watchdog_loop())
-        asyncio.create_task(self.light_cycle_watchdog_loop())
-        asyncio.create_task(self.overnight_sleep_guardian_loop())
 
-        runner = web.AppRunner(self.build_http_app())
-        await runner.setup()
-        port = int(self.config["port"])
-        site_v4 = web.TCPSite(runner, "127.0.0.1", port)
-        await site_v4.start()
-        try:
-            site_v6 = web.TCPSite(runner, "::1", port)
-            await site_v6.start()
-        except Exception:
-            pass
-        print(f"[Ready] Open Solace in your browser — Local Hub active at http://localhost:{port}")
-        while True:
-            await asyncio.sleep(3600)
+def self_test(out: str):
+    """Started by the program it will replace: are all parts here, and does it get as far as answering?"""
+    got: Dict[str, Any] = {"build": HUB_BUILD, "ok": False}
+    try:
+        missing = [n for n, m in (("Bluetooth", BleakScanner), ("puck", broadlink), ("plugs", KasaDiscover), ("updates", solace_update)) if m is None]
+        if missing:
+            raise RuntimeError(f"missing: {', '.join(missing)}")
+
+        async def run():
+            hub = SolaceBedroomHub()
+            hub.build_http_app()
+            json.dumps(hub.get_status_dict())
+
+        asyncio.run(run())
+        got["ok"] = True
+    except Exception as exc:
+        got["why"] = repr(exc)[:200]
+    Path(out).write_text(json.dumps(got), "utf-8")
 
 
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        self_test(sys.argv[sys.argv.index("--selftest") + 1])
+        sys.exit(0)
     try:
         asyncio.run(SolaceBedroomHub().start())
     except KeyboardInterrupt:
         print("\nSolace Bedroom Hub stopped cleanly.")
+    except OSError as exc:
+        print(f"[Hub] Not started: {exc}")
+    # Bluetooth and search threads may still be busy. Everything worth keeping is written by now.
+    sys.stdout and sys.stdout.flush()
+    os._exit(0)

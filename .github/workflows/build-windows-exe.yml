@@ -1,107 +1,127 @@
-name: Build Windows SolaceSleepSetup.exe
+# Builds the Windows app, tries real updates with it on a real Windows machine, and only then releases it.
+# A release is never taken away: the one before stays where it is, so there is no moment without a download.
+#
+# update-test      builds and tries, releases nothing
+# windows-release  builds, tries and releases. Push this first, and main (the website) once the release is out:
+#                  the website is what tells a PC that there is something newer.
+name: Windows app
 
 on:
   push:
-    branches: [ main ]
-    paths:
-      - 'hub/solace_hub.py'
-      - 'hub/solace_launcher.py'
-      - 'hub/solace_installer.iss'
-      - 'hub/requirements.txt'
-      - '.github/workflows/build-windows-exe.yml'
+    branches: [ update-test, windows-release ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
-jobs:
-  build-windows-installer:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install Hub & PyInstaller dependencies
+      - name: Get the parts
         run: |
           python -m pip install --upgrade pip
           pip install -r hub/requirements.txt pyinstaller pillow
-
-      - name: Build multi-size Windows Solace brand icon from icon-512.png
-        run: |
           python -c "from PIL import Image; im = Image.open('public/icons/icon-512.png').convert('RGBA'); im.save('hub/solace.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
 
-      - name: Compile silent background SolaceHub.exe
+      - name: Own tests
         run: |
-          pyinstaller --noconfirm --clean --onefile --noconsole `
-            --name SolaceHub `
-            --icon hub/solace.ico `
-            --distpath dist `
-            --collect-all bleak `
-            --collect-all winrt `
-            --collect-all broadlink `
-            --collect-all kasa `
-            --collect-all aiohttp `
-            --collect-all cryptography `
-            hub/solace_hub.py
+          python tests/test_update.py
+          python tests/test_schedule.py
+          python tests/test_heat.py
 
-      - name: Compile silent SolaceSleep.exe launcher
-        run: |
-          pyinstaller --noconfirm --clean --onefile --noconsole `
-            --name SolaceSleep `
-            --icon hub/solace.ico `
-            --distpath dist `
-            hub/solace_launcher.py
-
-      - name: Smoke-test SolaceHub.exe on live Windows
+      # Three programs: the real one, the same one with the next number, and one that passes its test but then never answers.
+      - name: Build the programs
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath ".\dist\SolaceHub.exe" -PassThru
-          $ok = $false
-          for ($i = 0; $i -lt 30; $i++) {
-            Start-Sleep -Milliseconds 500
-            try {
-              $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8765/status" -TimeoutSec 2
-              if ($resp.ok -eq $true) {
-                Write-Host "SolaceHub.exe LIVE TEST PASSED:" ($resp | ConvertTo-Json -Compress)
-                $ok = $true
-                break
-              }
-            } catch {}
+          $build = [int64](Select-String -Path hub/solace_hub.py -Pattern '^HUB_BUILD = (\d+)').Matches[0].Groups[1].Value
+          "BUILD=$build" | Out-File $env:GITHUB_ENV -Append
+          $all = @('--noconfirm', '--clean', '--onefile', '--noconsole', '--icon', "$PWD\hub\solace.ico", '--paths', "$PWD\hub")
+          $parts = @('--collect-all', 'bleak', '--collect-all', 'winrt', '--collect-all', 'broadlink', '--collect-all', 'kasa', '--collect-all', 'aiohttp', '--collect-all', 'cryptography')
+          pyinstaller @all --name SolaceSleep --distpath dist hub/solace_launcher.py
+          pyinstaller @all @parts --name SolaceHub --distpath dist hub/solace_hub.py
+          foreach ($v in @(@('next', 1), @('broken', 2))) {
+            New-Item -ItemType Directory -Force "try/$($v[0])-src" | Out-Null
+            Copy-Item hub/*.py "try/$($v[0])-src"
+            $f = "try/$($v[0])-src/solace_hub.py"
+            $code = (Get-Content $f -Raw) -replace '(?m)^HUB_BUILD = \d+', "HUB_BUILD = $($build + $v[1])"
+            if ($v[0] -eq 'broken') { $code = $code -replace 'asyncio\.run\(SolaceBedroomHub\(\)\.start\(\)\)', 'time.sleep(600)' }
+            [IO.File]::WriteAllText("$PWD\$($f -replace '/', '\')", $code)
+            pyinstaller @all @parts --name SolaceHub --distpath "try/$($v[0])" --workpath "try/$($v[0])-work" --specpath "try/$($v[0])-src" $f
+            Copy-Item dist/SolaceSleep.exe "try/$($v[0])/"
           }
-          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          if (-not $ok) {
-            $logPath = Join-Path $env:LOCALAPPDATA "SolaceSleep\hub.log"
-            if (Test-Path $logPath) { Get-Content $logPath }
-            throw "SolaceHub.exe failed smoke test on port 8765"
-          }
+          foreach ($f in 'dist/SolaceSleep.exe', 'dist/SolaceHub.exe', 'try/next/SolaceHub.exe', 'try/broken/SolaceHub.exe') { if (-not (Test-Path $f)) { throw "$f was not built" } }
 
-      - name: Build SolaceSleepSetup.exe installer with Inno Setup
+      - name: Build the installers
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-          }
-          & $iscc "/Odist_installer" "hub\solace_installer.iss"
-          if (-not (Test-Path "dist_installer\SolaceSleepSetup.exe")) {
-            throw "SolaceSleepSetup.exe was not generated"
-          }
-          Get-Item "dist_installer\SolaceSleepSetup.exe" | Format-List Name, Length
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DBuild=$env:BUILD" /DHubDir=dist "/O$PWD\release" hub\solace_installer.iss
+          if ($LASTEXITCODE) { throw 'The installer was not built' }
+          & $iscc "/DBuild=$([int64]$env:BUILD + 2)" "/DHubDir=try\broken" "/O$PWD\try\broken" hub\solace_installer.iss
+          if ($LASTEXITCODE) { throw 'The broken installer was not built' }
+          Copy-Item dist/SolaceHub.exe, dist/SolaceSleep.exe release/
+          python -c "import hashlib, json, os, pathlib; d = pathlib.Path('release'); f = {n: {'sha256': hashlib.sha256((d / n).read_bytes()).hexdigest(), 'size': (d / n).stat().st_size} for n in ('SolaceHub.exe', 'SolaceSleep.exe', 'SolaceSleepSetup.exe')}; (d / 'hub.json').write_text(json.dumps({'build': int(os.environ['BUILD']), 'files': f}, indent=1))"
 
-      - name: Publish SolaceSleepSetup.exe to GitHub Release
+      # The bedroom PC still has this older one, and its installer is gone. So it is built again from its own source.
+      - name: Build the version the bedroom PC has
+        shell: pwsh
+        env:
+          HIS: 6fe00ffb58e7119aa14d8b65ff87d9dfbacc2d44
+        run: |
+          git fetch --depth 1 origin $env:HIS
+          New-Item -ItemType Directory -Force try/his | Out-Null
+          git archive --format=zip -o try/his.zip $env:HIS
+          Expand-Archive try/his.zip try/his -Force
+          Copy-Item hub/solace.ico try/his/hub/
+          Push-Location try/his
+          $all = @('--noconfirm', '--clean', '--onefile', '--noconsole', '--icon', 'hub/solace.ico', '--distpath', 'dist')
+          pyinstaller @all --name SolaceSleep hub/solace_launcher.py
+          pyinstaller @all --collect-all bleak --collect-all winrt --collect-all broadlink --collect-all kasa --collect-all aiohttp --collect-all cryptography --name SolaceHub hub/solace_hub.py
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/O$PWD\out" hub\solace_installer.iss
+          if ($LASTEXITCODE) { throw 'The older installer was not built' }
+          Pop-Location
+
+      # The program that is out today only fetches from this repository, so for the test it finds the new installer here.
+      - name: Put the installer where today's program can fetch it
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "try-$GITHUB_RUN_ID" release/SolaceSleepSetup.exe --target "$GITHUB_SHA" --prerelease --latest=false --title "Test, gone in a few minutes" --notes "Not for use."
+
+      - name: Try the updates for real
+        run: python tests/windows_update.py
+        env:
+          SOLACE_TEST_RELEASES: http://127.0.0.1:8766
+          TRY_URL: https://github.com/${{ github.repository }}/releases/download/try-${{ github.run_id }}/SolaceSleepSetup.exe
+
+      - name: Take the test copy away again
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete "try-$GITHUB_RUN_ID" --cleanup-tag --yes || true
+
+      - name: Release
+        if: github.ref == 'refs/heads/windows-release'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v2-windows-exe"
-          gh release delete $tag --yes 2>$null
-          git push origin ":refs/tags/$tag" 2>$null
-          gh release create $tag "dist_installer\SolaceSleepSetup.exe" `
-            --title "Solace Sleep Windows Installer (Silent Background EXE)" `
-            --notes "Standalone Windows PC installer (SolaceSleepSetup.exe). Automatically uninstalls older versions, runs silently in the background with zero black window, and requires zero Python setup." `
-            --latest
+          $tag = "hub-$env:BUILD"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "$tag is out already. Raise HUB_BUILD for a new one."; exit 0 }
+          # Stays hidden until every file is up, then becomes the newest in one step.
+          gh release create $tag release/SolaceSleepSetup.exe release/SolaceHub.exe release/SolaceSleep.exe release/hub.json --target $env:GITHUB_SHA --title "Solace Sleep for Windows $env:BUILD" --notes "Windows app. Tried on a real Windows machine: installing, updating, and going back when a new version does not start." --latest
+          if ($LASTEXITCODE) { throw 'The release did not go out' }
