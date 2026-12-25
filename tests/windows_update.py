@@ -99,7 +99,8 @@ def main():
         marks = {"hub_config.json": {"port": 8765, "cloud_url": "", "hub_token": "", "note": "keep me"}, "ir_codes_local.json": {"tv_power": {"slotKey": "tv_power", "label": "TV", "deviceGroup": "tv", "codeB64": "JgAA"}}}
         for file, data in marks.items():
             (DATA / file).write_text(json.dumps(data), "utf-8")
-        # Exactly what happens when he presses Update: the old program fetches the installer and starts it.
+        # Exactly what happens when Update is pressed. The oldest program fetches the installer and starts it, newer ones fetch the programs.
+        serve("release", BUILD)
         said = command("self_update", {"url": os.environ["TRY_URL"]})
         say("it takes the update", said.get("updating") is True, json.dumps(said))
         say(f"from {before} to this one", until(lambda: build() == BUILD, 400), str(build()))

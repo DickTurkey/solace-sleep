@@ -6,9 +6,11 @@ its own clock that can run fast or jump, no sound, no network except this comput
     nice node tests/pretend/site.mjs              (port 8799, then open http://localhost:8799/enter)
 
 GET  /pretend            clock, what the devices were told, and what they are doing
+EMPTY=1 starts with nothing set up: two lamps in the house, a puck, a TV and a plug wait to be found.
+
 POST /pretend            {"to": "2026-12-26T21:05", "speed": 20, "sleep": "...", "wake": "...", "band": true, "heater": 0|1|2, "puck": true}
 """
-import asyncio, base64, json, math, random, struct, sys, time, urllib.request
+import asyncio, base64, json, math, os, random, struct, sys, time, urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -108,6 +110,8 @@ class Room:
             self.heater = 0 if self.heater == 2 else 2
         elif slot in ("fireplace_heat_on", "fireplace_heat_off"):
             self.heater = 0 if self.heater else 2
+        elif slot in ("heater_on", "heater_off"):
+            self.heater = 2 if slot == "heater_on" else 0
         self.note(f"remote {slot}")
         return {"ok": True, "slotKey": slot}
 
@@ -131,6 +135,34 @@ class Puck:
 
 def code(slot):
     return {"slotKey": slot, "label": slot, "deviceGroup": "", "codeB64": base64.b64encode(slot.encode()).decode()}
+
+
+EMPTY = bool(os.environ.get("EMPTY"))
+HOUSE = {"b1": {"mac": "b1", "label": "Bedside", "ip": "0.0.0.0", "target": b""}, "k1": {"mac": "k1", "label": "Kitchen", "ip": "0.0.0.0", "target": b""}}
+
+
+def empty(app):
+    app.settings.clear()
+    app.lifx.lights, app.puck.device, app.puck.ip, app.kasa.plugs, app.kasa.cat_plug_ip, app.roku.ip = {}, None, None, {}, None, None
+    app.puck.codes.clear()
+    app.lifx.discover_sync = lambda *a: [app.lifx.lights.update({m: dict(v)}) for m, v in HOUSE.items() if m not in app.lifx.elsewhere]
+    app.lifx.show_red_sync = lambda mac: (room.note("lamp shows red", lamp=HOUSE[mac]["label"]), True)[1]
+    app.config.pop("hub_token", None)
+
+
+async def looks_for(app, command, payload):
+    if command == "discover_puck":
+        app.puck.device, app.puck.ip = Puck(), "10.0.0.5"
+        return {"ok": True, "puck": {"ip": app.puck.ip}}
+    if command == "discover_plugs":
+        app.kasa.plugs = {"10.0.0.7": {"ip": "10.0.0.7", "alias": "Fan", "isOn": False}}
+        return {"ok": True, "plugs": list(app.kasa.plugs.values())}
+    if command == "plug_set":
+        app.kasa.plugs[payload["ip"]]["isOn"] = payload["on"]
+        return {"ok": True}
+    if command == "discover_roku":
+        app.roku.ip, app.roku.name, app.roku.last_power_mode = "10.0.0.8", "Bedroom TV", "PowerOn"
+        return {"ok": True, "roku": {"ip": app.roku.ip}}
 
 
 def make():
@@ -157,7 +189,13 @@ def make():
     app.kasa.set_cat_pad = plug
     app.roku.ip, app.roku.name, app.roku.last_power_mode = "10.0.0.8", "Bedroom TV", "PowerOn"
 
+    if EMPTY:
+        empty(app)
+
     async def run(command, payload, real=app._run_command):
+        if EMPTY and (found := await looks_for(app, command, payload)):
+            room.note(command)
+            return found
         if command in ("roku_key", "tv_power_off", "tv_night_mode_on", "tv_morning_restore"):
             key = payload.get("key") or ("PowerOff" if command == "tv_power_off" else command)
             if key.startswith("Power"):
@@ -176,6 +214,19 @@ def make():
         if command == "volume_mute_toggle":
             app.audio_ctrl.muted = not app.audio_ctrl.muted
             return {"ok": True}
+        if command == "self_update" and room.updates:
+            room.note(command)
+
+            async def go(how):
+                app.update_state = "fetching"
+                await asyncio.sleep(4)
+                app.update_state = ""
+                if how == "ok":
+                    hub.HUB_BUILD, app.update_note = 2099010101, ""
+                else:
+                    app.update_note = how
+            asyncio.create_task(go(room.updates.pop(0)))
+            return {"ok": True}
         if command.startswith(("media_", "discover_", "windows_quiet", "self_update", "turn_screen")):
             room.note(command)
             return {"ok": True}
@@ -184,6 +235,7 @@ def make():
         room.note(f"> {command}", **({"by": "schedule"} if False else {}))
         return await real(command, payload)
     app._run_command = run
+    room.updates = []
     app.audio_ctrl.set_windows_quiet_mode_sync = lambda q: {"ok": True}
     app.audio_ctrl.volume_pct, app.audio_ctrl.muted = 35, False
     app.wake_sound.start = lambda *a: (setattr(app.wake_sound, "playing", True), room.note("PC rings"))[1]
@@ -274,6 +326,7 @@ async def answer(method, path, data):
             if "band" in data: who.on = data["band"]
             if "heater" in data: room.heater = data["heater"]
             if "puck" in data: room.puck = data["puck"]
+            if "updates" in data: hub.HUB_BUILD, room.updates, app.update_note = 1 + 2026122500, data["updates"], ""  # an older program, and how each update goes: "ok" or the error
             if data.get("clear"): room.log.clear()
             to = stamp(data["to"]) if data.get("to") else None
             if to: feed(to)

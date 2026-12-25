@@ -305,3 +305,37 @@ test('the second day works the same as the first', () => {
   for (const c of ['sunset_start', 'light_barely_visible_red', 'light_off', 'tv_power_off', 'preheat_start', 'sunrise_start', 'light_set']) assert.ok(n.first(c), c);
   assert.equal(n.alarms.filter((a) => a.ring).length, 1);
 });
+
+test('an AC that starts at bedtime: once, by hand wins, back to schedule, and off in the morning', () => {
+  const mine = { ...SETTINGS, acCoolAtBed: true, acSeasonMode: 'summer_cool', heatEnabled: false, masterAllOffEnabled: false, acColdGuardEnabled: false };
+  const n = new Night('2026-12-28T21:00:00', mine).begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  const count = (c) => n.room.filter((x) => x.c === c).length;
+  n.until('2026-12-28T22:29:00');
+  assert.equal(count('ac_sleep_cool'), 0);
+  n.until('2026-12-28T23:40:00');
+  assert.equal(count('ac_sleep_cool'), 1);
+  near(n.last('ac_sleep_cool').t, at('2026-12-28T22:30:00'));
+  n.engine.hold('heat', { device: 'ac', on: false });
+  n.until('2026-12-29T01:00:00');
+  assert.equal(count('ac_sleep_cool'), 1, 'by hand stays by hand');
+  n.engine.backToSchedule();
+  assert.equal(count('ac_sleep_cool'), 2);
+  n.until('2026-12-29T06:19:00');
+  assert.equal(count('ac_off'), 0);
+  n.until('2026-12-29T06:30:00');
+  assert.equal(count('ac_off'), 1);
+});
+
+test('with heat before waking the AC goes off for it, and accounts that start the AC by hand stay that way', () => {
+  const n = new Night('2026-12-28T22:00:00', { ...SETTINGS, acCoolAtBed: true, masterAllOffEnabled: false }).begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  n.until('2026-12-29T06:45:00');
+  assert.equal(n.room.filter((x) => x.c === 'ac_winter_hold').length, 1);
+  assert.equal(n.room.filter((x) => x.c === 'ac_off').length, 1);
+  near(n.last('ac_off').t, at('2026-12-29T06:00:00'));
+  const byHand = new Night('2026-12-28T22:00:00').begin();
+  byHand.sleepFrom = at('2026-12-28T22:50:00');
+  byHand.until('2026-12-29T05:50:00');
+  assert.equal(byHand.room.filter((x) => /^ac_(sleep_cool|winter_hold|off)$/.test(x.c)).length, 0);
+});
