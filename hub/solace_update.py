@@ -220,27 +220,96 @@ def answers(build: int, within: float = 90.0) -> bool:
     return False
 
 
-def _replace(src: Path, dst: Path) -> None:
-    for i in range(40):  # Windows lets go of a file a moment after the program has ended
+def _replace(src: Path, dst: Path, tries: int = 40) -> None:
+    for i in range(tries):  # Windows lets go of a file a moment after the program has ended
         try:
             os.replace(src, dst)
             return
         except PermissionError:
-            if i == 39:
+            if i == tries - 1:
                 raise
             time.sleep(0.5)
 
 
+def _copy(src: Path, dst: Path, tries: int = 40) -> None:
+    """The whole file or nothing, also when the power goes in the middle of it. src stays as the spare one."""
+    part = dst.with_name(f"{dst.name}.part")
+    with open(src, "rb") as a, open(part, "wb") as b:
+        shutil.copyfileobj(a, b, 1 << 20)
+        b.flush()
+        os.fsync(b.fileno())
+    _replace(part, dst, tries)
+
+
 def mend(install_dir: Path) -> bool:
-    """A power cut in the middle of a swap: put a program back where one is missing."""
+    """A power cut in the middle of a swap, or a program that was taken away: put one back where it is missing."""
     exe = install_dir / "SolaceHub.exe"
     if exe.exists():
         return False
     for name in ("SolaceHub.before.exe", "SolaceHub.next.exe"):
         if (install_dir / name).exists():
-            shutil.copy2(install_dir / name, exe)
+            _copy(install_dir / name, exe)
             return True
     return False
+
+
+def _swapping() -> Path:
+    return data_dir() / "update" / "swapping.json"
+
+
+def _helper_runs() -> bool:
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq SolaceSleepHelper.exe", "/NH"], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return b"solacesleephelper" in out.lower()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def start_safe(install_dir: Path) -> bool:
+    """Every normal start. An update that was cut off by a power cut is checked here, and undone when it does not work."""
+    end = time.time() + 300
+    while _swapping().exists() and _helper_runs() and time.time() < end:
+        time.sleep(1.0)  # the swap is going on right now, so hands off
+    if alive():
+        return True
+    mend(install_dir)
+    cut = read_json(_swapping())
+    start_hub(install_dir)
+    if not cut:
+        for _ in range(60):
+            time.sleep(0.25)
+            if alive():
+                return True
+        return False
+    build, was = int(cut.get("build") or 0), int(cut.get("from") or 0)
+    works = answers(0)
+    if works and int((status() or {}).get("hubBuild") or 0) == build:
+        remember(was, build, True)
+    elif not works:
+        works = _back(install_dir)
+        remember(was, build, False, "The new version did not answer after the PC went off, so the one before is back.")
+    _done()
+    return works
+
+
+def _done() -> None:
+    try:
+        _swapping().unlink()
+    except OSError:
+        pass
+
+
+def _back(install_dir: Path) -> bool:
+    """The version before again. Its copy stays, so there is always a spare one."""
+    before = install_dir / "SolaceHub.before.exe"
+    stop_hub(4.0)
+    if before.exists():
+        _copy(before, install_dir / "SolaceHub.exe")
+    mend(install_dir)
+    start_hub(install_dir)
+    return answers(0, 60)
 
 
 def swap(folder: Path) -> bool:
@@ -248,7 +317,7 @@ def swap(folder: Path) -> bool:
     plan = read_json(folder / "plan.json")
     build, was, target = int(plan["build"]), int(plan["from"]), Path(plan["dir"])
     exe, before, coming = target / "SolaceHub.exe", target / "SolaceHub.before.exe", target / "SolaceHub.next.exe"
-    shutil.copy2(folder / "SolaceHub.exe", coming)
+    _copy(folder / "SolaceHub.exe", coming)
     (folder / "helper-ready").write_text("1", "utf-8")
     time.sleep(1.0)
     why = ""
@@ -256,30 +325,28 @@ def swap(folder: Path) -> bool:
         if not stop_hub(polite=True):
             coming.unlink()
             return False  # a night has begun in the meantime. Nothing was touched, tomorrow is another day.
+        write_json(folder / "swapping.json", {"build": build, "from": was})
         if exe.exists():
             _replace(exe, before)
         _replace(coming, exe)
         start_hub(target)
         if answers(build):
             try:
-                shutil.copy2(folder / "SolaceSleep.exe", target / "SolaceSleep.exe")
+                _copy(folder / "SolaceSleep.exe", target / "SolaceSleep.exe", 6)
             except OSError:
                 pass  # its window starter is open right now, the old one works just as well
             remember(was, build, True)
+            _done()
             return True
         why = "The new version did not answer, so the one before is back."
     except Exception as exc:
         why = f"The swap failed ({exc}), so the one before is back."
-    stop_hub(4.0)
     try:
-        if before.exists():
-            _replace(before, exe)
+        _back(target)
     except OSError as exc:
         why += f" Putting it back was hard: {exc}"
-    mend(target)
     remember(was, build, False, why)
-    start_hub(target)
-    answers(0, 60)
+    _done()
     return False
 
 
@@ -289,11 +356,8 @@ def start_checked(install_dir: Path) -> bool:
     start_hub(install_dir)
     if answers(0):
         return True
-    before = install_dir / "SolaceHub.before.exe"
-    if not before.exists():
+    if not (install_dir / "SolaceHub.before.exe").exists():
         return False
-    stop_hub(3.0)
-    _replace(before, install_dir / "SolaceHub.exe")
+    works = _back(install_dir)
     write_json(data_dir() / "update.json", {**result(), "ok": False, "why": "The installed version did not start, so the one before is back.", "at": int(time.time() * 1000)})
-    start_hub(install_dir)
-    return answers(0, 60)
+    return works

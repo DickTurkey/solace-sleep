@@ -44,14 +44,7 @@ def _app_url() -> str:
 
 
 def _start_hub_silent() -> None:
-    if update.alive():
-        return
-    update.mend(_install_dir())
-    update.start_hub(_install_dir())
-    for _ in range(60):
-        time.sleep(0.25)
-        if update.alive():
-            break
+    update.start_safe(_install_dir())
 
 
 def _open_app_window(url: str) -> None:

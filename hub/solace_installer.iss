@@ -66,6 +66,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Open Solace now"; Flags: nowait
 [UninstallDelete]
 Type: files; Name: "{app}\SolaceHub.before.exe"
 Type: files; Name: "{app}\SolaceHub.next.exe"
+Type: files; Name: "{app}\*.part"
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopSolaceHub"

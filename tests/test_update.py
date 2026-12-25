@@ -46,12 +46,16 @@ class Update(unittest.TestCase):
         u.stop_hub = self.stop
         u.start_hub = lambda d: setattr(self, "running", (d / "SolaceHub.exe").read_text())
         u.answers = lambda build, within=0: self.running in self.works
+        self.asked = (u.status, u.alive)
+        u.status = lambda timeout=2.0: {"hubBuild": {"old": 1, "new": 2}[self.running]} if self.running in self.works else None
+        u.alive = lambda: u.status() is not None
         self.night = False
 
     def tearDown(self):
         for k, v in self.real.items():
             setattr(u, k, v)
         u.time.sleep = self.sleep
+        u.status, u.alive = self.asked
         self.server.shutdown()
         self.server.server_close()
 
@@ -126,6 +130,10 @@ class Update(unittest.TestCase):
         self.assertFalse(u.swap(self.folder()))
         self.assertEqual((self.running, (self.install / "SolaceHub.exe").read_text()), ("old", "old"))
         self.assertEqual((u.result()["ok"], u.result()["bad"]), (False, [2]))
+        self.assertEqual((self.install / "SolaceHub.before.exe").read_text(), "old", "there is still a spare one")
+        self.running = None
+        (self.install / "SolaceHub.exe").unlink()
+        self.assertTrue(u.start_safe(self.install), "a program that was taken away comes back")
 
     def test_a_night_that_began_meanwhile_goes_first(self):
         self.night = True
@@ -137,6 +145,36 @@ class Update(unittest.TestCase):
         (self.install / "SolaceHub.exe").rename(self.install / "SolaceHub.before.exe")
         self.assertTrue(u.mend(self.install))
         self.assertEqual((self.install / "SolaceHub.exe").read_text(), "old")
+
+    def cut_off(self, exe):
+        """The power goes during the swap: the old one is already aside, exe is what stands in its place."""
+        f = self.folder()
+        (self.install / "SolaceHub.exe").rename(self.install / "SolaceHub.before.exe")
+        (self.install / "SolaceHub.next.exe").write_text("new")
+        if exe:
+            (self.install / "SolaceHub.next.exe").rename(self.install / "SolaceHub.exe")
+        u.write_json(f / "swapping.json", {"build": 2, "from": 1})
+        self.running = None
+
+    def test_power_cut_before_the_new_one_was_in_place(self):
+        self.cut_off(exe=False)
+        self.assertTrue(u.start_safe(self.install))
+        self.assertEqual((self.running, u.result().get("bad"), u._swapping().exists()), ("old", None, False))
+
+    def test_power_cut_before_the_new_one_proved_itself(self):
+        self.cut_off(exe=True)
+        self.assertTrue(u.start_safe(self.install))
+        self.assertEqual((self.running, u.result()["ok"], u._swapping().exists()), ("new", True, False))
+
+    def test_power_cut_and_the_new_one_does_not_work(self):
+        self.cut_off(exe=True)
+        self.works = {"old"}
+        self.assertTrue(u.start_safe(self.install))
+        self.assertEqual((self.running, u.result()["bad"], u._swapping().exists()), ("old", [2], False))
+
+    def test_a_running_program_is_left_alone(self):
+        u.start_hub = lambda d: self.fail("started twice")
+        self.assertTrue(u.start_safe(self.install))
 
     def test_after_the_installer(self):
         (self.install / "SolaceHub.exe").rename(self.install / "SolaceHub.before.exe")
