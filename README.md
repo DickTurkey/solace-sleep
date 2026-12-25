@@ -9,3 +9,5 @@ A tranquil, science-backed sleep environment controller across **iPhone, Android
 4. **Stage 4 — Pre-Wake Room Heating:** Adjustable lead-time slider (`0–60 min` before wake-up) so your slow-warming **Fireplace** (and/or **Wall AC Heat Boost**) warms the room ahead of sunrise.
 5. **Stage 5 — Light-Sleep Sunrise:** Natural exponential dawn starting at 1% deep red the moment light sleep arrives inside your wake window.
 6. **Water-Cooled Mattress Pad Ready:** Built-in pre-chill, night cooling level, early pre-wake shutoff, and 1-tap remote learning.
+
+edited from my server PC
