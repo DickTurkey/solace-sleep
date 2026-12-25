@@ -1,0 +1,307 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Night, SETTINGS, at } from './helpers.mjs';
+import { NightEngine } from '../public/js/night-engine.js';
+import { buildPlan, planForNow } from '../public/js/night-plan.js';
+
+const near = (a, b, sec = 10) => assert.ok(Math.abs(a - b) <= sec * 1000, `${new Date(a)} is not close to ${new Date(b)}`);
+const LIGHT = ['sunset_start', 'light_barely_visible_red', 'light_off', 'sunrise_start', 'light_set'];
+
+test('a normal weeknight runs every step at the right time', () => {
+  const n = new Night('2026-12-28T17:30:00').begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  n.until('2026-12-28T20:59:00');
+  assert.deepEqual(n.room, [], 'nothing in the room may change before the wind-down');
+  assert.equal(n.sound.length, 0);
+  n.wakeFrom = at('2026-12-29T06:26:00');
+  n.until('2026-12-29T08:00:00');
+  near(n.first('sunset_start').t, at('2026-12-28T21:00:00'));
+  near(n.first('light_barely_visible_red').t, at('2026-12-28T22:30:00'));
+  const off = n.first('light_off').t;
+  assert.ok(off > at('2026-12-28T23:00:00') && off < at('2026-12-28T23:40:00'), `asleep at ${new Date(off)}`);
+  near(n.first('tv_power_off').t, off);
+  near(n.first('preheat_start').t, at('2026-12-29T06:00:00'));
+  near(n.first('sunrise_start').t, at('2026-12-29T06:05:00'));
+  near(n.alarms[0].t, at('2026-12-29T06:18:00'));
+  near(n.first('light_set').t, at('2026-12-29T06:20:00'));
+  near(n.first('master_all_off').t, at('2026-12-29T07:20:00'));
+  assert.equal(n.alarms.filter((a) => a.ring).length, 1);
+  assert.ok(n.finished, 'the night closes by itself');
+  assert.equal(n.engine.running, false);
+});
+
+test('changing the lamp by hand leaves sound, heat, sunrise and alarm alone', () => {
+  const n = new Night('2026-12-28T20:00:00').begin();
+  n.sleepFrom = at('2026-12-28T23:00:00');
+  n.until('2026-12-28T21:40:00');
+  n.engine.hold('light', {});
+  const from = n.t;
+  n.until('2026-12-28T22:55:00');
+  assert.equal(n.cmds(from).filter((c) => LIGHT.includes(c)).length, 0, 'his lamp stays his');
+  assert.ok(n.sound.some((s) => s.t > from), 'sound still follows');
+  n.until('2026-12-29T06:25:00');
+  assert.ok(n.first('light_off', from), 'dark once asleep');
+  assert.ok(n.first('sunrise_start', from));
+  assert.ok(n.first('preheat_start', from));
+  assert.ok(n.alarms.some((a) => a.ring));
+});
+
+test('back to schedule puts the lamp where it belongs at that minute', () => {
+  const n = new Night('2026-12-28T20:00:00').begin();
+  n.until('2026-12-28T21:30:00');
+  n.engine.hold('light', {});
+  n.until('2026-12-28T21:45:00');
+  n.engine.backToSchedule();
+  const back = n.last('sunset_start');
+  near(back.t, n.t);
+  assert.ok(Math.abs(back.p.initialProgress - 0.5) < 0.02, `progress ${back.p.initialProgress}`);
+  assert.deepEqual(n.engine.view().holds, {});
+  // after bedtime it is the red lamp, in the sunrise the sunrise, after waking full light
+  n.until('2026-12-28T22:40:00'); n.engine.hold('light', {}); n.engine.backToSchedule('light');
+  near(n.last('light_barely_visible_red').t, n.t);
+});
+
+test('back to schedule during the sunrise joins it part way', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T06:10:00');
+  n.engine.hold('light', {});
+  n.until('2026-12-29T06:15:00');
+  n.engine.backToSchedule('light');
+  const s = n.last('sunrise_start');
+  near(s.t, n.t);
+  assert.ok(s.p.durationMin > 4.8 && s.p.durationMin < 5.2);
+  assert.ok(s.p.startPct > 30 && s.p.startPct < 50, `level ${s.p.startPct}`);
+});
+
+test('volume and sound changed by hand come back to the original ones', () => {
+  const n = new Night('2026-12-28T20:00:00').begin();
+  n.until('2026-12-28T22:00:00');
+  const planned = n.sound.at(-1).levelPct;
+  n.engine.hold('volume', { pct: 60 });
+  n.engine.hold('sound', { mode: 'steady_rain' });
+  assert.equal(n.sound.at(-1).levelPct, 60);
+  assert.equal(n.sound.at(-1).mode, 'steady_rain');
+  n.until('2026-12-28T22:10:00');
+  assert.equal(n.sound.at(-1).levelPct, 60);
+  n.engine.backToSchedule();
+  assert.equal(n.sound.at(-1).mode, 'pink_masking');
+  assert.ok(n.sound.at(-1).levelPct >= planned && n.sound.at(-1).levelPct <= 24);
+  assert.equal(n.engine.settings.onsetVolumePct, 24, 'his usual level is not overwritten');
+});
+
+test('light on in the middle of the night goes off again once he sleeps, without a press', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T03:00:00');
+  n.awakeSpells.push([n.t, n.t + 12 * 60000]);
+  n.until(n.t + 2 * 60000);
+  n.engine.hold('light', {});
+  const from = n.t;
+  n.until('2026-12-29T03:12:00');
+  assert.equal(n.cmds(from).filter((c) => LIGHT.includes(c)).length, 0);
+  n.until('2026-12-29T04:00:00');
+  assert.ok(n.first('light_off', from), 'dark again');
+  assert.equal(n.engine.view().holds.light, undefined);
+});
+
+test('quiet once asleep: the pulse never brings sound back, his own press does, and then it goes quiet again', () => {
+  const n = new Night('2026-12-28T22:00:00', { ...SETTINGS, allNightAudioEnabled: false }).begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T03:00:00');
+  assert.equal(n.sound.at(-1).on, false, 'silent once asleep');
+  let count = n.sound.length;
+  n.awakeSpells.push([n.t, n.t + 15 * 60000]);
+  n.until('2026-12-29T03:40:00');
+  assert.equal(n.sound.slice(count).filter((x) => x.on).length, 0, 'a dream looks just like this');
+  n.awakeSpells.push([n.t, n.t + 15 * 60000]);
+  n.until('2026-12-29T03:42:00');
+  n.engine.hold('sound', { mode: 'steady_rain' });
+  assert.equal(n.sound.at(-1).on, true, 'he picked a sound, so he hears it');
+  assert.equal(n.sound.at(-1).mode, 'steady_rain');
+  assert.equal(n.engine.view().state, 'awake');
+  n.until('2026-12-29T03:54:00');
+  assert.equal(n.sound.at(-1).on, true, 'still awake');
+  n.until('2026-12-29T04:40:00');
+  assert.equal(n.sound.at(-1).on, false, 'silent again');
+  assert.deepEqual(n.engine.view().holds, {});
+  assert.equal(n.engine.view().state, 'asleep');
+});
+
+test('back to schedule in the night after picking a sound: dark and quiet at once', () => {
+  const n = new Night('2026-12-28T22:00:00', { ...SETTINGS, allNightAudioEnabled: false }).begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T03:00:00');
+  n.engine.hold('volume', { pct: 30 });
+  n.engine.hold('light', {});
+  assert.equal(n.sound.at(-1).levelPct, 30);
+  n.engine.backToSchedule();
+  assert.equal(n.sound.at(-1).on, false);
+  near(n.last('light_off').t, n.t);
+});
+
+test('no armband signal after a press in the night: the lamp goes off after an hour, the TV is left alone', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T02:00:00');
+  n.engine.hold('light', {}); n.engine.hold('tv', {});
+  n.band = null;
+  const from = n.t;
+  n.until('2026-12-29T02:58:00');
+  assert.equal(n.first('light_off', from), undefined);
+  n.until('2026-12-29T03:02:00');
+  assert.ok(n.first('light_off', from));
+  assert.equal(n.first('tv_power_off', from), undefined);
+});
+
+test('stirring in the night does not touch heat or AC unless he asked for that', () => {
+  for (const [on, want] of [[false, 0], [true, 1]]) {
+    const n = new Night('2026-12-28T22:00:00', { ...SETTINGS, acColdGuardOnRestless: on, acSeasonMode: 'winter_heat_hold' }).begin();
+    n.sleepFrom = at('2026-12-28T22:40:00');
+    n.until('2026-12-29T03:00:00');
+    for (const m of [0, 4, 8]) n.awakeSpells.push([n.t + m * 60000, n.t + m * 60000 + 25000]);
+    n.until('2026-12-29T04:00:00');
+    assert.equal(n.cmds(at('2026-12-29T01:30:00')).filter((c) => c === 'cold_rescue_heat').length > 0 ? 1 : 0, want);
+  }
+});
+
+test('stopping the alarm stops only the sound, and tomorrow still rings', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T06:19:00');
+  const id = n.engine.view().alarmId;
+  assert.ok(id);
+  assert.equal(n.engine.stopAlarm({ id: 'night_old' }), false, 'an old popup does nothing');
+  assert.equal(n.engine.stopAlarm({ id }), true);
+  assert.equal(n.alarms.at(-1).ring, false);
+  const from = n.t;
+  n.until('2026-12-29T07:40:00');
+  assert.ok(n.first('light_set', from), 'full light still comes');
+  assert.ok(n.first('master_all_off', from), 'everything off still comes');
+  assert.equal(n.alarms.filter((a) => a.ring).length, 1, 'does not start again');
+  const next = new Night('2026-12-29T21:30:00').begin();
+  next.until('2026-12-30T06:19:00');
+  assert.equal(next.alarms.filter((a) => a.ring).length, 1);
+});
+
+test('ring again in ten minutes', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.until('2026-12-29T06:19:00');
+  n.engine.stopAlarm({ againInMin: 10 });
+  n.until('2026-12-29T06:30:00');
+  assert.equal(n.alarms.filter((a) => a.ring).length, 2);
+});
+
+test('a lost armband signal before waking does not cost him the alarm', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T06:08:00');
+  n.band = false;
+  n.until('2026-12-29T06:19:00');
+  assert.ok(n.engine.view().ringing);
+});
+
+test('a later wake time for one night moves everything, also "everything off"', () => {
+  const s = { ...SETTINGS, tonightWakeOverride: { wakeTime: '08:45', forDate: '2026-12-29' } };
+  const p = buildPlan(s, '2026-12-29');
+  near(p.allOffAt, at('2026-12-29T09:45:00'), 0);
+  const n = new Night('2026-12-28T22:00:00', s).begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T08:30:00');
+  assert.equal(n.first('master_all_off'), undefined);
+  assert.equal(n.alarms.length, 0);
+  n.until('2026-12-29T08:44:00');
+  assert.equal(n.alarms.filter((a) => a.ring).length, 1);
+});
+
+test('wake time moved during the night', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T06:06:00');
+  assert.ok(n.first('sunrise_start') && n.first('preheat_start'));
+  n.engine.updateSettings({ ...SETTINGS, tonightWakeOverride: { wakeTime: '08:00', forDate: '2026-12-29' } });
+  assert.equal(n.room.at(-1).c === 'light_off' || n.cmds(n.t - 1000).includes('light_off'), true, 'dark again');
+  assert.ok(n.cmds(n.t - 1000).includes('preheat_off'));
+  n.until('2026-12-29T07:59:00');
+  assert.equal(n.alarms.filter((a) => a.ring).length, 1);
+  near(n.alarms[0].t, at('2026-12-29T07:58:00'));
+});
+
+test('a reload in the night carries on, and never rings or heats twice', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T02:00:00');
+  n.engine.hold('volume', { pct: 40 });
+  const saved = n.saved; const blocks = n.engine.detector.epochs.length;
+  n.t += 6 * 60000;
+  n.engine = n.make();
+  assert.equal(n.engine.resume(saved, SETTINGS), true);
+  assert.equal(n.engine.view().state, 'awake', 'he had just changed something');
+  assert.equal(n.engine.view().holds.volume.pct, 40);
+  assert.ok(n.engine.detector.epochs.length >= blocks - 3);
+  assert.equal(n.last('light_off').t, n.t, 'says the room state again');
+  n.until('2026-12-29T06:19:00');
+  const again = n.saved; n.engine = n.make(); n.engine.resume(again, SETTINGS);
+  n.until('2026-12-29T07:45:00');
+  assert.equal(n.cmds().filter((c) => c === 'preheat_start').length, 1);
+  assert.equal(new Set(n.alarms.filter((a) => a.ring).map((a) => a.id)).size, 1);
+});
+
+test('page asleep across the alarm time: it rings as soon as it is back', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.until('2026-12-29T05:00:00');
+  n.t = at('2026-12-29T06:24:00');
+  n.engine.tick();
+  assert.ok(n.engine.view().ringing);
+  assert.equal(n.last('light_set').t, n.t);
+});
+
+test('an old saved night is not picked up the next evening', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.until('2026-12-29T01:00:00');
+  assert.equal(NightEngine.canResume(n.saved, at('2026-12-29T19:00:00')), false);
+});
+
+test('begin after bedtime jumps to the right place; early start begins right away', () => {
+  const late = new Night('2026-12-29T01:50:00').begin();
+  assert.deepEqual(late.cmds().filter((c) => LIGHT.includes(c)), ['light_barely_visible_red']);
+  assert.equal(late.sound[0].on, true);
+  const early = new Night('2026-12-28T19:00:00').begin({ early: true });
+  assert.equal(early.first('sunset_start').t, early.t);
+  early.until('2026-12-28T20:31:00');
+  assert.ok(early.first('light_barely_visible_red'));
+});
+
+test('no armband: the red lamp gives up after 90 minutes and TV is left alone', () => {
+  const n = new Night('2026-12-28T22:00:00').begin(); n.band = null;
+  n.until('2026-12-29T00:05:00');
+  assert.ok(n.first('light_off'));
+  assert.equal(n.first('tv_power_off'), undefined);
+});
+
+test('watching TV awake never counts as asleep', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const n = new Night('2026-12-28T21:00:00', SETTINGS, seed).begin();
+    n.until('2026-12-29T01:00:00');
+    assert.equal(n.first('tv_power_off'), undefined, `seed ${seed}`);
+  }
+});
+
+test('weekend wake time and the clock change', () => {
+  near(planForNow(SETTINGS, at('2027-01-01T20:00:00')).wakeAt, at('2027-01-02T09:30:00'), 0);
+  near(buildPlan(SETTINGS, '2027-03-15').wakeAt, at('2027-03-15T06:20:00'), 0);
+  const dst = buildPlan({ ...SETTINGS, weeklySchedule: { sun: { bedtime: '22:30', wakeTime: '06:20' } } }, '2027-03-14');
+  assert.equal(new Date(dst.wakeAt).getHours(), 6);
+  assert.equal((dst.wakeAt - dst.bedAt) / 3600000 < 7, true, 'the short night is an hour shorter');
+});
+
+test('the second day works the same as the first', () => {
+  const n = new Night('2026-12-28T21:30:00').begin();
+  n.sleepFrom = at('2026-12-28T22:50:00'); n.wakeFrom = at('2026-12-29T06:25:00');
+  n.until('2026-12-29T21:30:00');
+  assert.equal(n.engine.running, false);
+  n.room = []; n.alarms = []; n.wakeFrom = null; n.sleepFrom = at('2026-12-29T22:50:00');
+  n.begin(); n.until('2026-12-30T06:21:00');
+  for (const c of ['sunset_start', 'light_barely_visible_red', 'light_off', 'tv_power_off', 'preheat_start', 'sunrise_start', 'light_set']) assert.ok(n.first(c), c);
+  assert.equal(n.alarms.filter((a) => a.ring).length, 1);
+});

@@ -1,9 +1,16 @@
-; Solace Sleep - Native Windows PC Installer (Inno Setup 6)
-; Automatically stops & removes any previous Solace Hub batch/zip/exe installation,
-; installs a 100% silent background hub (zero black box), and launches Solace cleanly.
+; Solace Sleep - Windows installer (Inno Setup 6)
+; Replaces any older version. Keeps the program that was there until the new one has answered:
+; when it does not, SolaceSleep.exe --start-checked puts the one before back.
+; Built with:  ISCC /DBuild=2026122503 /DHubDir=dist hub\solace_installer.iss
 
 #define MyAppName "Solace Sleep"
-#define MyAppVersion "2.1.0"
+#ifndef Build
+  #define Build "0"
+#endif
+#ifndef HubDir
+  #define HubDir "dist"
+#endif
+#define MyAppVersion Build
 #define MyAppPublisher "Solace Sleep"
 #define MyAppURL "https://solacesleep.us"
 #define MyAppExeName "SolaceSleep.exe"
@@ -36,10 +43,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a Desktop icon for Solace Sleep"; GroupDescription: "Shortcuts:"
-Name: "startup"; Description: "Start Solace Hub silently in the background when Windows starts (zero black box)"; GroupDescription: "Background Hub:"
+Name: "startup"; Description: "Start by itself with Windows, so your nights always run"; GroupDescription: "In the background:"
 
 [Files]
-Source: "dist\SolaceHub.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#HubDir}\SolaceHub.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\SolaceSleep.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "hub\solace.ico"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -50,11 +57,16 @@ Name: "{group}\Uninstall Solace Sleep"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\Solace Sleep"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\solace.ico"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SolaceSleepHub"; ValueData: """{app}\{#MyHubExeName}"""; Flags: uninsdeletevalue; Tasks: startup
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SolaceSleepHub"; ValueData: """{app}\{#MyAppExeName}"" --hub-only"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch Solace Sleep right now"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#MyHubExeName}"; Flags: nowait runhidden postinstall; Check: WizardSilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--start-checked"; StatusMsg: "Starting Solace and checking that it answers..."; Flags: runhidden
+Filename: "{app}\{#MyAppExeName}"; Description: "Open Solace now"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\SolaceHub.before.exe"
+Type: files; Name: "{app}\SolaceHub.next.exe"
+Type: files; Name: "{app}\*.part"
 
 [UninstallRun]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopSolaceHub"
@@ -89,6 +101,8 @@ begin
   if CurStep = ssInstall then
   begin
     CleanupPreviousVersions();
+    if FileExists(ExpandConstant('{app}\SolaceHub.exe')) then
+      CopyFile(ExpandConstant('{app}\SolaceHub.exe'), ExpandConstant('{app}\SolaceHub.before.exe'), False);
   end;
   if CurStep = ssPostInstall then
   begin

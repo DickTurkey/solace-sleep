@@ -3,7 +3,10 @@
 SolaceSleep.exe - Silent Windowless Windows Launcher for Solace Sleep.
 - Ensures SolaceHub.exe is running silently in the background (zero black console window).
 - Opens https://solacesleep.us as a clean standalone app window.
-- Pass --stop to cleanly shut down SolaceHub.exe.
+- --hub-only: only the background program, no window. Used when Windows starts.
+- --stop: stops the background program.
+- --start-checked: after the installer. Puts the version before back when the new one does not start.
+- --swap <folder>: the helper of an update, see solace_update.py.
 """
 
 import json
@@ -12,12 +15,12 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 import webbrowser
 from pathlib import Path
 
+import solace_update as update
+
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 
 
 def _install_dir() -> Path:
@@ -40,50 +43,8 @@ def _app_url() -> str:
     return "https://solacesleep.us"
 
 
-def _hub_is_alive() -> bool:
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8765/status", timeout=0.8) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
-
-
-def _stop_hub() -> None:
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/IM", "SolaceHub.exe"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-        )
-        subprocess.run(
-            [
-                "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-                "Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-        )
-
-
 def _start_hub_silent() -> None:
-    if _hub_is_alive():
-        return
-    hub_exe = _install_dir() / "SolaceHub.exe"
-    if hub_exe.exists():
-        subprocess.Popen(
-            [str(hub_exe)],
-            cwd=str(hub_exe.parent),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
-        )
-        for _ in range(25):
-            time.sleep(0.2)
-            if _hub_is_alive():
-                break
+    update.start_safe(_install_dir())
 
 
 def _open_app_window(url: str) -> None:
@@ -100,7 +61,11 @@ def _open_app_window(url: str) -> None:
         if browser and os.path.exists(browser):
             try:
                 subprocess.Popen(
-                    [browser, f"--app={fresh_url}"],
+                    [
+                        browser, f"--app={fresh_url}", "--autoplay-policy=no-user-gesture-required",
+                        "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                        "--disable-backgrounding-occluded-windows",
+                    ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=CREATE_NO_WINDOW,
@@ -113,7 +78,13 @@ def _open_app_window(url: str) -> None:
 
 def main() -> None:
     if "--stop" in sys.argv:
-        _stop_hub()
+        update.stop_hub()
+        return
+    if "--swap" in sys.argv:
+        update.swap(Path(sys.argv[sys.argv.index("--swap") + 1]))
+        return
+    if "--start-checked" in sys.argv:
+        update.start_checked(_install_dir())
         return
     _start_hub_silent()
     if "--hub-only" not in sys.argv:
