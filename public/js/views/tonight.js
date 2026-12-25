@@ -1,0 +1,176 @@
+/** Tonight: start the night, see what it is doing, change something, go back to the schedule, stop the wake sound. */
+import { h, button, slider, sheet, ask, clock, clockOf, say, chips } from '../ui.js';
+import { planForNow, timesForDate } from '../night-plan.js';
+import { HOLD_LABELS, holdName } from '../night-engine.js';
+import { SOUNDS, soundName } from '../night-sound.js';
+import { remPlan } from '../science.js';
+
+const STATE = {
+  waiting: 'Ready for tonight',
+  winddown: 'Winding down',
+  settling: 'Lights low, drift off',
+  asleep: 'Asleep',
+  awake: 'You are up',
+  sunrise: 'Sunrise',
+  morning: 'Good morning',
+};
+
+const inWords = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`);
+
+export function tonight(app) {
+  return app.night ? running(app, app.night) : idle(app);
+}
+
+// ---------- before ----------
+
+function missing(app) {
+  const st = app.link.status;
+  const out = [];
+  if (!app.link.online) {
+    out.push(['The bedroom PC is not connected.', app.phone ? 'Turn it on and open Solace on it. Lights, heat and the armband need it.' : 'Open this page on the bedroom PC to start a night with lights, heat and armband.']);
+    return out;
+  }
+  if (app.oldPc) out.push(['The bedroom PC program needs its update.', 'One tap, takes about two minutes. Starting from the phone works after that.', button('Update now', () => app.updatePc())]);
+  if (!st.armbandConnected) out.push(['The armband is not connected.', 'Put it on and press its button. Without it I can not see when you fall asleep.']);
+  else if (!st.armbandPresent) out.push(['The armband is not on your arm yet.', null]);
+  if (!st.lifxCount && !st.cornerLampConnected) out.push(['No lamp answers.', 'Is the wall switch on?', button('Look again', () => app.link.command('discover_lights'), { done: 'Looked again.' })]);
+  if (app.link.here && !app.sound.allowed) out.push(['This browser waits for a tap before it plays sound.', null, button('Turn sound on', () => app.sound.unlock())]);
+  return out;
+}
+
+function idle(app) {
+  const s = app.link.settings;
+  const now = Date.now();
+  const plan = planForNow(s, now);
+  const late = now >= plan.winddownAt;
+  return h('main', { id: 'page', key: 'idle' },
+    h('div', { class: 'now' },
+      h('h1', null, late ? 'Time to wind down' : 'Tonight'),
+      h('p', null, late ? 'Start picks up where the evening should be by now.' : `Nothing in the room changes before ${clock(plan.winddownAt)}, and only after you press Begin sleep.`)),
+    h('dl', { class: 'plan' },
+      h('div', null, h('dt', null, 'Lights dim'), h('dd', null, clock(plan.winddownAt))),
+      h('div', null, h('dt', null, 'Bed'), h('dd', null, clock(plan.bedAt))),
+      h('div', null, h('dt', null, 'Wake'), h('dd', null, clock(plan.wakeAt)))),
+    missing(app).map(([what, how, act]) => h('div', { class: 'note', key: what }, h('div', null, what, how && h('small', null, how)), act)),
+    button('Begin sleep', () => begin(app, plan), { kind: 'main', big: true }),
+    wakeTime(app, plan),
+    mostRem(app),
+    app.morning && h('div', { class: 'note', key: 'morning' }, h('div', null, 'Last night is ready.', h('small', null, 'How long you slept, how fast you fell asleep, tossing and turning.')), button('Show my night', () => app.go('nights'))));
+}
+
+/** Shown until he answers it once. Everything in it is also in Settings. */
+function mostRem(app) {
+  const s = app.link.settings;
+  const { todo, change } = remPlan(s);
+  if (s.remPlanSeen || !todo.length) return null;
+  return h('section', { class: 'card', key: 'rem' },
+    h('header', null, h('h2', null, 'The night for most REM')),
+    h('p', null, 'Going by the studies, these work better for you than what is set now:'),
+    h('ul', { class: 'list' }, todo.map(([what, why]) => h('li', { key: what }, h('div', null, what, h('small', null, why))))),
+    h('div', { class: 'two' },
+      button('Use these', async () => { await app.link.change({ ...change, remPlanSeen: true }); say('Set. You can change each one in Settings.'); }, { kind: 'main' }),
+      button('Keep mine', () => app.link.change({ remPlanSeen: true }))));
+}
+
+async function begin(app, plan) {
+  const s = app.link.settings;
+  const st = app.link.status;
+  const waitFor = Date.now() < plan.winddownAt - 5 * 60000;
+  let ledOff = false;
+  const start = await sheet('Before you lie down', (close, again) => [
+    h('div', null,
+      s.acEnabled && s.acDisplayLightOff && !st.acLedSilenced &&
+        h('label', { class: 'row' }, h('span', null, 'The AC display is already dark', h('small', null, 'Tick this if so. Otherwise I press its button, and that would turn it on.')),
+          h('input', { type: 'checkbox', class: 'switch', checked: ledOff, onchange: (e) => (ledOff = e.currentTarget.checked) })),
+      s.heatEnabled !== false && s.heatSource !== 'ac_heat_only' &&
+        h('div', { class: 'row' }, h('span', null, 'Fireplace heat off, flames on',
+          h('small', null, st.heatCertain ? 'I can make sure of it.' : 'The heat comes on by itself in the morning. That only works when it is off now.')),
+        st.heatCertain && button('Make sure', () => app.act('preheat_off', { source: 'fireplace_only', makeSure: true }), { done: 'The heat is off.' })),
+      !st.armbandPresent && h('div', { class: 'row' }, h('span', null, 'Armband on', h('small', null, 'It is not sending yet.')))),
+    waitFor
+      ? [h('button', { type: 'button', class: 'btn main big', onclick: () => close('wait') }, `Start, wait until ${clock(plan.winddownAt)}`), h('button', { type: 'button', class: 'btn', onclick: () => close('early') }, 'Start dimming now')]
+      : h('button', { type: 'button', class: 'btn main big', onclick: () => close('wait') }, 'Start'),
+    h('button', { type: 'button', class: 'btn plain', onclick: () => close() }, 'Not yet'),
+  ]);
+  if (!start) return;
+  return app.beginNight({ early: start === 'early', acLedOff: ledOff });
+}
+
+/** Tonight's wake time only. The week in Settings stays as it is. */
+function wakeTime(app, plan) {
+  const s = app.link.settings;
+  const key = plan.key;
+  const t = timesForDate(s, key);
+  const hhmm = (m) => `${String(Math.floor(((m + 1440) % 1440) / 60)).padStart(2, '0')}:${String((m + 1440) % 60).padStart(2, '0')}`;
+  const set = (v) => app.link.change({ tonightWakeOverride: v === hhmm(t.plannedWakeMin) ? null : { wakeTime: v, forDate: key } });
+  return h('section', { class: 'card', key: 'wake' },
+    h('header', null, h('h2', null, 'Wake me at'), h('p', { class: 'state' }, t.isOverride ? 'this night only' : 'as usual')),
+    h('div', { class: 'wake' },
+      h('button', { type: 'button', class: 'btn', 'aria-label': '15 minutes earlier', onclick: () => set(hhmm(t.wakeMin - 15)) }, '−15'),
+      h('input', { type: 'time', value: hhmm(t.wakeMin), 'aria-label': 'Wake time for this night', onchange: (e) => e.currentTarget.value && set(e.currentTarget.value) }),
+      h('button', { type: 'button', class: 'btn', 'aria-label': '15 minutes later', onclick: () => set(hhmm(t.wakeMin + 15)) }, '+15')),
+    t.isOverride && button(`Back to ${clockOf(hhmm(t.plannedWakeMin))}`, () => void app.link.change({ tonightWakeOverride: null }), { kind: 'plain' }));
+}
+
+// ---------- while it runs ----------
+
+function running(app, n) {
+  const held = Object.keys(n.holds || {}).filter((k) => HOLD_LABELS[k]);
+  const s = app.link.settings;
+  const light = app.link.status.light || {};
+  const evening = ['winddown', 'settling', 'awake', 'asleep'].includes(n.state);
+  const level = n.holds?.volume?.pct ?? n.levelPct ?? s.onsetVolumePct;
+  const sub =
+    n.state === 'awake' ? 'Dark and quiet again by itself once you are calm for ten minutes.'
+    : n.state === 'asleep' ? `Since ${clock(n.asleepAt)}. Waking you at ${clock(n.wakeAt)}.`
+    : n.next ? `Next: ${n.next.title}, ${clock(n.next.at)}.`
+    : `Finishes at ${clock(n.finishAt || n.wakeAt)}.`;
+  return h('main', { id: 'page', key: 'running' },
+    n.ringing && h('section', { class: 'held', key: 'ring' },
+      h('h1', null, 'Good morning'),
+      button('Stop the sound', () => app.steer({ op: 'stop_alarm', id: n.alarmId }), { kind: 'main', big: true }),
+      button('Again in 10 minutes', () => app.steer({ op: 'stop_alarm', id: n.alarmId, againInMin: 10 })),
+      h('p', { class: 'ontrack' }, 'Only the sound stops. Lights and heat keep going.')),
+    h('div', { class: 'now', key: 'now' },
+      h('div', { class: 'clock' }, clock(Date.now())),
+      h('h1', null, STATE[n.state] || 'Night'),
+      h('p', null, sub),
+      n.ringsAgainAt && h('p', null, `Rings again at ${clock(n.ringsAgainAt)}.`)),
+    n.pageAway && h('div', { class: 'note', key: 'away' }, h('div', null, 'The window on the bedroom PC is closed.', h('small', null, 'Heat, sunrise and wake sound still happen. The sleep sound does not play.'))),
+    app.link.here && !app.sound.allowed && h('div', { class: 'note', key: 'mute' }, h('div', null, 'This browser waits for a tap before it plays sound.'), button('Turn sound on', () => app.soundOn())),
+    held.length
+      ? h('section', { class: 'held', key: 'held' },
+          h('p', null, `You changed the ${inWords(held.map(holdName))}. Everything else follows the schedule.`),
+          button('Back to schedule', () => app.steer({ op: 'back_to_schedule' }), { kind: 'main', big: true }),
+          held.length > 1 && h('div', { class: 'chips' }, held.map((k) => h('button', { type: 'button', class: 'chip', key: k, onclick: () => app.steer({ op: 'back_to_schedule', what: k }) }, `Only ${holdName(k)}`))))
+      : h('p', { class: 'ontrack', key: 'ok' }, 'Everything is on schedule.'),
+    evening && h('section', { class: 'card', key: 'sound' },
+      h('header', null, h('h2', null, 'Sleep sound'), h('p', { class: 'state' }, n.sound === 'off' ? 'off' : soundName(n.sound))),
+      n.sound !== 'off' && slider({ label: 'Volume', value: level, min: 1, move: (v) => app.steer({ op: 'volume', pct: v }, true) }),
+      h('div', { class: 'two' },
+        button('Other sound', () => pickSound(app, n)),
+        n.sound === 'off' ? button('Sound on', () => app.steer({ op: 'back_to_schedule', what: 'sound' })) : button('Sound off', () => app.steer({ op: 'sound', mode: 'off' }))),
+      button(n.calm ? 'Stop the calming sound' : 'Help me calm down', () => app.steer({ op: 'calm', on: !n.calm }), { kind: n.calm ? 'on' : '' })),
+    h('section', { class: 'card', key: 'light' },
+      h('header', null, h('h2', null, 'Light'), h('p', { class: 'state' }, light.on ? `${Math.round(light.bri)}%` : light.on === false ? 'off' : '')),
+      h('div', { class: 'three' },
+        button('Off', () => app.act('light_off', {}, 'light')),
+        button('1% red', () => app.act('light_barely_visible_red', {}, 'light')),
+        evening ? button('Bathroom', () => app.steer({ op: 'path' }), { title: 'Soft red light for ten minutes' }) : button('Bright', () => app.act('light_hsbk', { hue: 38, saturation: 0, brightnessPct: 100, kelvin: 5000 }, 'light'))),
+      slider({ label: 'Brightness', value: light.on ? Math.round(light.bri) : 0, move: (v) => app.setLight({ bri: v }) })),
+    wakeTime(app, { key: n.key }),
+    evening && button('Black screen', () => app.steer({ op: 'dark', on: true })),
+    button('End the night', async () => {
+      const left = Date.now() < n.wakeAt;
+      if (await ask('End the night?', left ? `Then there is no wake sound at ${clock(n.wakeAt)}, and no heat or sunrise.` : 'Heat and lights that are on stay on until you turn them off.', 'End the night', 'Keep it going')) return app.steer({ op: 'stop' });
+    }, { kind: 'plain' }));
+}
+
+async function pickSound(app, n) {
+  const pick = await sheet('Sleep sound for tonight', (close) => [
+    chips('Sleep sound', n.sound, SOUNDS.filter((x) => x.id !== 'off').map((x) => [x.id, x.name]), close),
+    h('p', { class: 'ontrack' }, 'Only for tonight. Your usual sound is in Settings.'),
+  ]);
+  if (pick) return app.steer({ op: 'sound', mode: pick });
+  say('Nothing changed.');
+}

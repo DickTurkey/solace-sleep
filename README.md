@@ -1,15 +1,42 @@
-# Solace — Personal Sleep Sanctuary
+# Solace Sleep
 
-A tranquil, science-backed sleep environment controller across **iPhone, Android, Mac, and Windows PC (Surface Pro)** — hosted on Cloudflare with synced cloud accounts and a zero-app local Bedroom Hub.
+A bedroom that follows the night: light, temperature and sound for the most sleep, and with it the most REM.
+Website: https://solacesleep.us
 
-## What Solace Orchestrates Overnight
-1. **Stage 1 — Falling Asleep:** Zero-blue sunset lighting + hypnotic breath-slowing audio (24-min studio masters & live synth for **Bluetooth Bose Speaker** or **Headphones**, plus **Logic Pro** stems) — automatically fades off once your armband confirms sleep.
-2. **Stage 2 — Deep Restorative Sleep:** Ultra-soft 50 ms paired pink-noise pulses (Ngo et al. 2015 rhythm) strictly during early deep sleep, with instant safety pause if you toss, turn, or wake.
-3. **Stage 3 — Wall AC Cooling / Winter Cracked-Window Hold:** Holds a cozy ~65°F in winter with a cracked fresh-air window, or cools in summer with 4 AM Cold Guard.
-4. **Stage 4 — Pre-Wake Room Heating:** Adjustable lead-time slider (`0–60 min` before wake-up) so your slow-warming **Fireplace** (and/or **Wall AC Heat Boost**) warms the room ahead of sunrise.
-5. **Stage 5 — Light-Sleep Sunrise:** Natural exponential dawn starting at 1% deep red the moment light sleep arrives inside your wake window.
-6. **Water-Cooled Mattress Pad Ready:** Built-in pre-chill, night cooling level, early pre-wake shutoff, and 1-tap remote learning.
+## Parts
 
-edited from my server PC
+| Where | What |
+| --- | --- |
+| `public/` | The app. Plain JavaScript modules, no build step. |
+| `public/js/night-engine.js` | The night. Changes by hand sit on top of the schedule and never replace it. |
+| `public/js/results.js`, `learning.js` | The morning report and the two-choice tests. Plain arithmetic, no AI. |
+| `public/js/science.js` | What is proven and how well, with sources. |
+| `src/` | The website's server (Cloudflare Worker with D1): sign-in, settings, saved nights, phone popup. |
+| `hub/` | The bedroom program for Windows. Talks to the lamps, TV, remote puck, plugs and armband. |
+| `tests/` | Tests, and a pretend bedroom to try whole nights in minutes. |
 
-made from the server PC
+The heart rate stays on the bedroom computer. Only the summary of a night is saved to the account.
+
+## What the armband can tell
+
+When someone falls asleep, and big turns. Not REM, deep sleep or short wake-ups. The app says so instead of guessing.
+
+## Tests
+
+```
+node --test tests/
+for t in schedule heat armband update; do python3 tests/test_$t.py; done
+```
+
+A pretend bedroom: `python3 tests/pretend/room.py` and `node tests/pretend/site.mjs`, then open http://localhost:8799/enter
+
+## Releasing
+
+Always during the day, and in this order, because the website tells the bedroom program that there is something newer:
+
+1. Bedroom program changed: raise `HUB_BUILD` in `hub/solace_hub.py` and `LATEST_HUB_BUILD` in `public/js/settings.js`.
+2. `node scripts/release.mjs 2026122501` with a new, higher number. Again after every change in `public/`.
+3. Push to `windows-release`. GitHub builds it, tries real updates on Windows, and only then releases it.
+4. When that release is out, push to `main`. Cloudflare puts the website live.
+
+Branch `update-test` does the same as step 3 without releasing anything.

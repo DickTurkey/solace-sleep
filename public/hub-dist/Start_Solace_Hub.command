@@ -28,13 +28,13 @@ if [ ! -f "hub_config.json" ]; then
   cat > hub_config.json <<EOF
 {
   "port": 8765,
-  "cloud_url": "https://solace-sleep.bacchus1.workers.dev",
+  "cloud_url": "https://solacesleep.us",
   "hub_token": ""
 }
 EOF
 fi
 
-APP_URL="https://solace-sleep.bacchus1.workers.dev"
+APP_URL="https://solacesleep.us"
 CFG_URL=$(python3 -c 'import json; print(json.load(open("hub_config.json")).get("cloud_url",""))' 2>/dev/null)
 if [ -n "$CFG_URL" ]; then
   APP_URL="$CFG_URL"

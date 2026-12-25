@@ -2,441 +2,57 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#060913" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Solace" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1114" />
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
-  <title>Download Solace | PC, Mac, iOS &amp; Android</title>
-  <link rel="manifest" href="/manifest.json" />
+  <title>Get Solace</title>
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=20261215b" />
-  <script>
-    (function () {
-      var VER = '20261215b';
-      try {
-        if (localStorage.getItem('solace_dl_ver') !== VER) {
-          localStorage.setItem('solace_dl_ver', VER);
-          var tasks = [];
-          if ('caches' in window) {
-            tasks.push(caches.keys().then(function (ks) {
-              return Promise.all(ks.map(function (k) { return caches.delete(k); }));
-            }).catch(function () {}));
-          }
-          if ('serviceWorker' in navigator) {
-            tasks.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
-              return Promise.all(rs.map(function (r) { return r.unregister(); }));
-            }).catch(function () {}));
-          }
-          var guard = new Promise(function (r) { setTimeout(r, 1500); });
-          Promise.race([Promise.all(tasks), guard]).then(function () {
-            if (location.search.indexOf('v=' + VER) === -1) {
-              location.replace(location.pathname + '?v=' + VER);
-            }
-          });
-        }
-      } catch (e) {}
-    })();
-  </script>
-  <style>
-    .dl-wrap {
-      position: relative;
-      z-index: 2;
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 34px 20px 64px;
-      display: flex;
-      flex-direction: column;
-      gap: 22px;
-    }
-    .dl-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-    }
-    .dl-hero {
-      text-align: center;
-      padding: 32px 26px;
-      background: radial-gradient(circle at 50% 0%, rgba(157, 141, 241, 0.18), rgba(10, 15, 30, 0.78) 70%);
-    }
-    .dl-hero h1 {
-      font-family: 'Outfit', sans-serif;
-      font-size: clamp(1.7rem, 3.4vw, 2.35rem);
-      font-weight: 600;
-      margin: 10px 0 8px;
-      letter-spacing: -0.02em;
-    }
-    .dl-hero p {
-      color: var(--text-soft);
-      max-width: 680px;
-      margin: 0 auto;
-      line-height: 1.55;
-      font-size: 0.96rem;
-    }
-    .qr-box {
-      width: 148px;
-      height: 148px;
-      padding: 8px;
-      border-radius: 16px;
-      background: #ffffff;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
-      flex-shrink: 0;
-    }
-    .qr-box svg {
-      width: 100%;
-      height: 100%;
-      display: block;
-    }
-    .mobile-qr-layout {
-      display: flex;
-      gap: 18px;
-      align-items: center;
-    }
-    @media (max-width: 640px) {
-      .mobile-qr-layout {
-        flex-direction: column;
-        align-items: flex-start;
-      }
-    }
-  </style>
+  <link rel="stylesheet" href="/css/app.css" />
 </head>
 <body>
-  <div class="dl-wrap">
-    <header class="dl-top">
-      <a href="/" class="brand-lockup" style="text-decoration:none;color:inherit;margin:0;">
-        <img src="/icons/icon.svg" alt="Solace emblem" class="brand-mark" />
-        <div>
-          <div class="brand-title">Solace</div>
-          <div class="brand-sub">Personal Sleep Sanctuary</div>
-        </div>
-      </a>
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span class="badge teal" id="dlAuthBadge">Checking Account...</span>
-        <a href="/" class="btn btn-primary btn-sm" style="text-decoration:none;">Open Solace App</a>
-      </div>
-    </header>
+  <main id="page">
+    <h1>Get Solace</h1>
 
-    <!-- Hero -->
-    <section class="card dl-hero">
-      <span class="badge gold">Standalone Sanctuary Download Page</span>
-      <h1>Get Solace on PC, Mac, iOS &amp; Android</h1>
-      <p>Your bedside Windows PC (or Mac) runs silently in the background with zero black window to control your armband, lights, wireless pucks, smart plugs, Roku TV, Bose speaker, and 7:20 AM Master All-Off, while your phone controls everything live from anywhere.</p>
-
-      <div style="margin-top:20px;display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-        <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" class="btn btn-primary btn-lg" style="text-decoration:none;font-size:1.05rem;padding:14px 26px;" id="btnHeroWinZip">
-          Download Windows PC Installer (SolaceSleepSetup.exe)
-        </a>
-        <button class="btn btn-lg" id="btnInstallPwaHero" style="display:none;">
-          Install Solace App Icon on This Device
-        </button>
-        <a href="/" class="btn btn-lg" style="text-decoration:none;">
-          Open Solace Web App
-        </a>
-      </div>
-      <div id="dlHubLiveBanner" style="display:none;margin:16px auto 0;max-width:680px;padding:12px 16px;border-radius:12px;background:rgba(103,168,140,0.14);border:1px solid rgba(103,168,140,0.38);color:#d7f3e6;font-size:0.9rem;line-height:1.45;"></div>
-      <div class="muted-note" id="dlPrePairNote" style="margin-top:12px;">
-        Click the button above to download the Windows PC installer in one click. Web app fixes update automatically without reinstalling.
-      </div>
-    </section>
-
-    <!-- Optional Quick Account Sign-In so ZIP is pre-paired before downloading -->
-    <section class="card" id="dlQuickAuthCard" style="display:none;">
-      <div class="card-header" style="margin-bottom:12px;">
-        <div>
-          <h2 class="card-title">Optional: Sign In First to Auto-Pair Your Download</h2>
-          <p class="card-desc">If you sign in (or create your account) right here before clicking Download, your personal pairing key is baked straight into your ZIP file automatically.</p>
-        </div>
-        <div class="tab-pills">
-          <button class="tab-pill active" type="button" id="dlTabLogin">Sign In</button>
-          <button class="tab-pill" type="button" id="dlTabSignup">Create Account</button>
-        </div>
-      </div>
-      <form id="dlAuthForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
-        <div class="field-stack" id="dlNameWrap" style="display:none;min-width:150px;flex:1;">
-          <label for="dlName">Your Name</label>
-          <input type="text" id="dlName" placeholder="Your name" />
-        </div>
-        <div class="field-stack" style="min-width:210px;flex:1.4;">
-          <label for="dlEmail">Username</label>
-          <input type="text" id="dlEmail" placeholder="Username" autocapitalize="none" required />
-        </div>
-        <div class="field-stack" style="min-width:170px;flex:1;">
-          <label for="dlPass">PIN</label>
-          <input type="password" id="dlPass" placeholder="PIN" required />
-        </div>
-        <button type="submit" class="btn btn-primary" id="dlBtnSubmit">Sign In &amp; Auto-Pair</button>
-      </form>
-      <div id="dlAuthMsg" style="margin-top:8px;font-size:0.83rem;color:#ffb8b8;display:none;"></div>
-    </section>
-
-    <!-- 4 Platform Download Cards -->
-    <div class="grid-2">
-      <!-- 1. Windows PC -->
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">1. Windows PC (Single-File .EXE Installer)</h2>
-            <p class="card-desc">Real standalone Windows installer. Automatically stops and uninstalls any previous version, requires zero Python setup, and runs 100% silently in the background with zero black window.</p>
-          </div>
-          <span class="badge teal">PC (.EXE)</span>
-        </div>
-        <ul class="step-list" style="margin-bottom:16px;">
-          <li><span class="step-num">1</span><span>Click <strong>Download SolaceSleepSetup.exe</strong> below.</span></li>
-          <li><span class="step-num">2</span><span>Double-click <strong>SolaceSleepSetup.exe</strong> (if Windows shows a blue Defender prompt for a brand-new app, click <strong>More info -&gt; Run anyway</strong>).</span></li>
-          <li><span class="step-num">3</span><span>Click <strong>Next -&gt; Install -&gt; Finish</strong>. It automatically cleans out any old version, installs the silent background hub (zero black box), adds a Desktop icon, and opens Solace ready to pair automatically.</span></li>
-        </ul>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/api/download/windows-exe" download="SolaceSleepSetup.exe" class="btn btn-primary" style="text-decoration:none;">Download SolaceSleepSetup.exe</a>
-          <button class="btn" type="button" data-install-pwa>Install PC App Icon</button>
-        </div>
-      </section>
-
-      <!-- 2. iOS (iPhone & iPad) -->
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">2. iOS (iPhone &amp; iPad)</h2>
-            <p class="card-desc">Adjust your PC / Bose speaker volume, start or stop Pandora, change your 7:20 AM Master All-Off or any schedule, and trigger lights or heat from bed or downstairs.</p>
-          </div>
-          <span class="badge">iOS</span>
-        </div>
-        <div class="mobile-qr-layout">
-          <div class="qr-box" title="Point your iPhone camera here to open Solace">
-            <img src="/api/qr.svg" alt="Scan with iPhone camera to open Solace" style="width:100%;height:100%;display:block;" />
-          </div>
-          <div style="flex:1;">
-            <ul class="step-list">
-              <li><span class="step-num">1</span><span>Point your <strong>iPhone Camera</strong> at this QR code to open <strong id="dlLiveDomainLabel">your private Solace URL</strong> in Safari.</span></li>
-              <li><span class="step-num">2</span><span>Unlock with your owner login, tap Safari's <strong>Share</strong> button (square with up arrow), and tap <strong>Add to Home Screen</strong>.</span></li>
-              <li><span class="step-num">3</span><span>Open the new <strong>Solace</strong> app icon on your iPhone to control everything live.</span></li>
-            </ul>
-            <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm" type="button" id="btnCopyLiveUrl">Copy Private App Link</button>
-              <a href="/audio/solace-bedtime-calm.m4a" download="Solace-Bedtime-Calm-Studio-Master.m4a" class="btn btn-sm" style="text-decoration:none;">Download Studio Bedtime Audio (.m4a)</a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 3. Mac -->
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">3. Mac (Desktop App &amp; Optional Mac Hub)</h2>
-            <p class="card-desc">Use Solace as a sleek Mac app, or run the Bedroom Hub directly on a Mac instead of Windows.</p>
-          </div>
-          <span class="badge">macOS</span>
-        </div>
-        <ul class="step-list" style="margin-bottom:16px;">
-          <li><span class="step-num">1</span><span>To control your bedroom from your Mac, just click <strong>Install Mac App Icon</strong> (or open Solace in Safari / Chrome and sign in).</span></li>
-          <li><span class="step-num">2</span><span>If you ever want your Mac to act as the bedside hub instead of a Windows PC, download the ZIP below, double-click to unzip, and open <strong>Start_Solace_Hub.command</strong>.</span></li>
-        </ul>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/api/download/hub.zip?os=mac" class="btn btn-primary" style="text-decoration:none;">Download for Mac (.zip)</a>
-          <button class="btn" type="button" data-install-pwa>Install Mac App Icon</button>
-        </div>
-      </section>
-
-      <!-- 4. Android -->
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">4. Android Phone &amp; Tablet</h2>
-            <p class="card-desc">Full-screen Android install with live PC speaker volume remote, schedules, and direct Bluetooth armband support.</p>
-          </div>
-          <span class="badge">Android</span>
-        </div>
-        <ul class="step-list" style="margin-bottom:16px;">
-          <li><span class="step-num">1</span><span>Scan the QR code above with your Android camera to open Solace in Chrome.</span></li>
-          <li><span class="step-num">2</span><span>Tap <strong>Install Android App</strong> below (or tap Chrome's 3-dot menu and select <strong>Install app / Add to Home screen</strong>).</span></li>
-        </ul>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="btn btn-primary" type="button" data-install-pwa>Install Android App</button>
-          <a href="/" class="btn" style="text-decoration:none;">Open Web App</a>
-        </div>
-      </section>
-    </div>
-
-    <!-- Tonight's 5-Minute Unboxing & Hardware Setup Checklist -->
     <section class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Tonight's 5-Minute Hardware Setup Checklist</h2>
-          <p class="card-desc">Follow these 5 quick steps in order as you unbox your gear tonight. Zero third-party phone apps or accounts needed.</p>
-        </div>
-        <span class="badge teal">Ready Tonight</span>
-      </div>
+      <header><h2>Bedroom PC, Windows</h2></header>
+      <p>This is the program that talks to your lamps, heater, TV and armband. It replaces an older one by itself.</p>
+      <ol>
+        <li>Download it and double-click it.</li>
+        <li>If Windows shows a blue warning, click More info, then Run anyway.</li>
+        <li>Click through to Finish. Solace opens. Sign in once.</li>
+      </ol>
+      <a class="btn main" href="/api/download/windows-exe" download="SolaceSleepSetup.exe">Download for Windows</a>
+      <p class="ontrack">Do this during the day, not while a night is running.</p>
+    </section>
 
-      <ul class="step-list">
-        <li>
-          <span class="step-num">1</span>
-          <span><strong>Windows PC (1 min):</strong> Pair your Bluetooth Bose speaker to Windows, click <strong>Download SolaceSleepSetup.exe</strong> above, and double-click it to install. It automatically removes any previous version, starts silently in the background (zero black box), and opens Solace cleanly.</span>
-        </li>
-        <li>
-          <span class="step-num">2</span>
-          <span><strong>LIFX Color Bulb (1 min):</strong> Screw the LIFX bulb into your bedside lamp and turn it on. On your iPhone, open Apple's built-in <strong>Home</strong> app, tap <strong>+</strong> -&gt; <strong>Add Accessory</strong>, and scan the code printed on the bulb to hand it your 2.4 GHz Wi-Fi password (no LIFX app needed). Then tap <strong>Find Bulbs</strong> inside Solace's <strong>Bedroom Hub</strong> tab on your PC.</span>
-        </li>
-        <li>
-          <span class="step-num">3</span>
-          <span><strong>BestCon Wireless Remote Puck (1.5 min):</strong> Plug the puck into USB power where it can see your Fireplace and Wall AC. Do <em>not</em> use the BroadLink phone app. Make sure its blue LED blinks in bursts of 4 flashes with a pause (if it blinks super fast nonstop, hold the reset pin for 5 seconds until it switches to 4-blink bursts). Connect your PC Wi-Fi to <strong>BroadLinkProv</strong>, type your home 2.4 GHz Wi-Fi name and password in Solace's <strong>Bedroom Hub</strong> tab, and click <strong>Connect Puck to Wi-Fi</strong>. Then reconnect to your home Wi-Fi and tap <strong>Pair Button</strong> for your 4 Fireplace &amp; Wall AC buttons.</span>
-        </li>
-        <li>
-          <span class="step-num">4</span>
-          <span><strong>Coospo HW807 Soft Sleep-Switch Armband (15 sec):</strong> Strap it onto your upper forearm and press the center button once to turn it on. Your PC Hub finds it automatically (no Windows Bluetooth menu needed). Zero heart-rate readings are ever stored or flagged.</span>
-        </li>
-        <li>
-          <span class="step-num">5</span>
-          <span><strong>Roku TV, 5-Min Post-Wake Pandora &amp; 7:20 AM Master All-Off (1 min):</strong> On your Roku TV, enable <strong>Settings -&gt; System -&gt; Advanced system settings -&gt; Control by mobile apps -&gt; Enabled</strong> and <strong>Power -&gt; Fast TV Start</strong>, then click <strong>Find Roku TV</strong> in Solace. Sign into <strong>pandora.com</strong> in Edge/Chrome on your PC (allow sound autoplay once for pandora.com), paste your station link into Solace, and check <strong>Schedules &amp; All-Off</strong> to confirm your <strong>7:20 AM Master All-Off</strong> is armed.</span>
-        </li>
+    <section class="card">
+      <header><h2>iPhone</h2></header>
+      <p>Point the camera at this code, sign in, tap Share, then Add to Home Screen. The popup that stops the wake sound only works from that icon.</p>
+      <img src="/api/qr.svg" alt="Code that opens Solace on your phone" width="160" height="160" style="background:#fff;border-radius:12px;padding:8px" />
+    </section>
+
+    <section class="card">
+      <header><h2>Mac, or a PC you only use to look</h2></header>
+      <p>Nothing to install. Open Solace in the browser and sign in.</p>
+      <a class="btn" href="/">Open Solace</a>
+      <details>
+        <summary>A Mac as the bedroom computer</summary>
+        <div class="inside">
+          <p>Download, unzip, and open Start_Solace_Hub.command.</p>
+          <a class="btn" href="/api/download/hub.zip?os=mac">Download for Mac</a>
+        </div>
+      </details>
+    </section>
+
+    <section class="card">
+      <header><h2>Devices</h2></header>
+      <p>Everything is found and paired in Solace, under Settings. Three things have to be done on the device first:</p>
+      <ul class="list">
+        <li><div>LIFX bulb<small>Add it to your Wi-Fi with the iPhone's Home app. The LIFX app is not needed.</small></div></li>
+        <li><div>Roku TV<small>Settings, System, Advanced system settings, Control by mobile apps: Enabled. And Power, Fast TV start: on.</small></div></li>
+        <li><div>Armband<small>Strap it on and press its button once. Do not add it in the Windows Bluetooth menu.</small></div></li>
       </ul>
     </section>
-  </div>
-
-  <div class="toast" id="dlToast" role="status" aria-live="polite"></div>
-
-  <script>
-    (function () {
-      let deferredPrompt = null;
-      let mode = 'login';
-      const $ = (id) => document.getElementById(id);
-
-      function toast(msg) {
-        const el = $('dlToast');
-        el.textContent = msg;
-        el.classList.add('show');
-        clearTimeout(window._dlToastT);
-        window._dlToastT = setTimeout(() => el.classList.remove('show'), 3400);
-      }
-
-      window.addEventListener('beforeinstallprompt', (e) => {
-        e.preventDefault();
-        deferredPrompt = e;
-        $('btnInstallPwaHero').style.display = 'inline-flex';
-      });
-
-      async function triggerInstall() {
-        if (deferredPrompt) {
-          deferredPrompt.prompt();
-          await deferredPrompt.userChoice;
-          deferredPrompt = null;
-          $('btnInstallPwaHero').style.display = 'none';
-          return;
-        }
-        const ua = navigator.userAgent || '';
-        if (/iPhone|iPad|iPod/i.test(ua)) {
-          toast('On iPhone/iPad: tap Safari Share (square with up arrow) -> Add to Home Screen!');
-        } else {
-          toast('Tip: click the Install App icon on the right side of your browser address bar (or menu -> Install Solace)!');
-        }
-      }
-
-      $('btnInstallPwaHero').addEventListener('click', triggerInstall);
-      document.querySelectorAll('[data-install-pwa]').forEach((b) => b.addEventListener('click', triggerInstall));
-
-      if ($('dlLiveDomainLabel')) {
-        $('dlLiveDomainLabel').textContent = window.location.host;
-      }
-      if ($('btnCopyLiveUrl')) {
-        $('btnCopyLiveUrl').addEventListener('click', async () => {
-          try {
-            await navigator.clipboard.writeText(window.location.origin);
-            toast('Copied private app link: ' + window.location.origin);
-          } catch {
-            toast(window.location.origin);
-          }
-        });
-      }
-
-      function applyUser(user) {
-        if (user) {
-          $('dlAuthBadge').textContent = 'Auto-Paired: ' + (user.displayName || user.email);
-          $('dlAuthBadge').className = 'badge teal';
-          $('dlQuickAuthCard').style.display = 'none';
-          $('dlPrePairNote').innerHTML =
-            'Signed in as <strong>' +
-            (user.displayName || user.email) +
-            '</strong>: your Windows &amp; Mac Bedroom Hub (.zip) download now includes your personal Cloud Sync key pre-configured automatically!';
-        } else {
-          $('dlAuthBadge').textContent = 'Not Signed In Yet';
-          $('dlAuthBadge').className = 'badge';
-          $('dlQuickAuthCard').style.display = 'block';
-        }
-      }
-
-      fetch('/api/auth/me', { credentials: 'same-origin' })
-        .then((r) => r.json())
-        .then((d) => applyUser(d.user || null))
-        .catch(() => applyUser(null));
-
-      fetch('http://localhost:8765/health')
-        .then((r) => r.json())
-        .then((st) => {
-          const b = $('dlHubLiveBanner');
-          if (!b || !st) return;
-          const build = Number(st.hubBuild || 0);
-          if (build >= 2026121306) {
-            b.style.display = 'block';
-            b.innerHTML = '<strong>Your Windows PC Helper is already up to date.</strong> All web app fixes load automatically with no reinstall needed, or you can re-download the installer above anytime.';
-          } else if (build > 0) {
-            b.style.display = 'block';
-            b.style.background = 'rgba(217,107,67,0.16)';
-            b.style.borderColor = 'rgba(217,107,67,0.45)';
-            b.style.color = '#f7d6c6';
-            b.innerHTML = '<strong>Update Recommended:</strong> Click <strong>Download Windows PC Installer</strong> above and run it once to update your background PC Helper.';
-          }
-        })
-        .catch(() => {});
-
-      $('dlTabLogin').addEventListener('click', () => {
-        mode = 'login';
-        $('dlTabLogin').classList.add('active');
-        $('dlTabSignup').classList.remove('active');
-        $('dlNameWrap').style.display = 'none';
-        $('dlBtnSubmit').textContent = 'Sign In & Auto-Pair';
-      });
-      $('dlTabSignup').addEventListener('click', () => {
-        mode = 'signup';
-        $('dlTabSignup').classList.add('active');
-        $('dlTabLogin').classList.remove('active');
-        $('dlNameWrap').style.display = 'flex';
-        $('dlBtnSubmit').textContent = 'Create Account & Auto-Pair';
-      });
-
-      $('dlAuthForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const msg = $('dlAuthMsg');
-        msg.style.display = 'none';
-        try {
-          $('dlBtnSubmit').disabled = true;
-          const res = await fetch(mode === 'signup' ? '/api/auth/signup' : '/api/auth/login', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              email: $('dlEmail').value.trim(),
-              password: $('dlPass').value,
-              displayName: $('dlName').value.trim(),
-            }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || 'Could not sign in');
-          applyUser(data.user);
-          toast('Signed in! Your Windows & Mac Hub download is now pre-paired to your account.');
-        } catch (err) {
-          msg.textContent = err.message || 'Sign-in failed.';
-          msg.style.display = 'block';
-        } finally {
-          $('dlBtnSubmit').disabled = false;
-        }
-      });
-    })();
-  </script>
+  </main>
 </body>
 </html>

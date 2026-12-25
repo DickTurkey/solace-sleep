@@ -1,25 +1,17 @@
-============================================================
-  SOLACE SLEEP - TONIGHT'S QUICK SETUP GUIDE (5 MINUTES)
-============================================================
+SOLACE SLEEP, BEDROOM PROGRAM
 
-Your Personal Web App:  https://solace-sleep.bacchus1.workers.dev
-Download & Setup Page:  https://solace-sleep.bacchus1.workers.dev/download
+Your app:       https://solacesleep.us
+Download page:  https://solacesleep.us/download
 
-1. WINDOWS PC / SURFACE PRO (BEDSIDE CENTRAL HUB)
-   - First, right-click "Solace-Bedroom-Hub.zip" and click "Extract All..."
-   - Open the extracted folder and double-click "Install_Windows.bat" ONCE.
-   - It creates a "Solace Sleep" shortcut right on your Desktop and launches Solace!
-   - Sign into your Solace account in the browser window — your PC Hub pairs to
-     your phone and Cloud Sync automatically (zero keys to copy or paste).
-   - Keep the Bedroom Hub window minimized overnight so your 7:20 AM Master All-Off,
-     armband monitoring, and iPhone speaker remote run 24/7.
+WINDOWS
+  The easy way is SolaceSleepSetup.exe from the download page.
+  From this folder: extract everything, then double-click Install_Windows.bat once.
+  It puts Solace Sleep on the desktop and opens it. Sign in once.
+  It keeps running in the background. Do not update it during a night.
 
-2. MAC
-   - Double-click "Start_Solace_Hub.command" (if macOS asks on first run,
-     right-click "Start_Solace_Hub.command" -> click Open -> click Open).
+MAC
+  Double-click Start_Solace_Hub.command.
+  If macOS asks the first time: right-click it, Open, Open.
 
-3. IPHONE & ANDROID
-   - Open https://solace-sleep.bacchus1.workers.dev in Safari (iPhone) or Chrome (Android).
-   - Tap Share -> "Add to Home Screen" for a full-screen Solace app icon.
-   - Sign into the same Solace account to control your PC speaker volume, Pandora,
-     schedules, lights, AC, fireplace, and 7:20 AM Master All-Off from anywhere!
+PHONE
+  Open the app in Safari or Chrome, sign in, Share, Add to Home Screen.
