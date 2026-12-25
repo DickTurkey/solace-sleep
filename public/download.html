@@ -12,23 +12,31 @@
 <body>
   <main id="page">
     <h1>Get Solace</h1>
+    <p>One program on the PC in the bedroom, and the app on your phone. The PC runs the night, the phone is the remote.</p>
 
     <section class="card">
-      <header><h2>Bedroom PC, Windows</h2></header>
-      <p>This is the program that talks to your lamps, heater, TV and armband. It replaces an older one by itself.</p>
-      <ol>
-        <li>Download it and double-click it.</li>
-        <li>If Windows shows a blue warning, click More info, then Run anyway.</li>
-        <li>Click through to Finish. Solace opens. Sign in once.</li>
+      <header><h2>1. The bedroom PC, Windows</h2></header>
+      <p>It talks to your lamps, remotes, TV and armband, plays the sleep sound and wakes you. It replaces an older version by itself and keeps your settings and remote buttons.</p>
+      <ol class="steps">
+        <li>Open this page on the PC in the bedroom and download it.</li>
+        <li>Double-click it. If Windows shows a blue warning, click More info, then Run anyway. The program is not signed, so Windows does not know it.</li>
+        <li>Click through. It checks for Bluetooth and says what the PC needs.</li>
+        <li>Solace opens. Sign in once. If you are new, it then goes through your devices with you, one by one, and tries each of them.</li>
       </ol>
       <a class="btn main" href="/api/download/windows-exe" download="SolaceSleepSetup.exe">Download for Windows</a>
-      <p class="ontrack">Do this during the day, not while a night is running.</p>
+      <p class="ontrack">Do this during the day, not while a night is running. Later updates are one tap in Solace.</p>
     </section>
 
     <section class="card">
-      <header><h2>iPhone</h2></header>
-      <p>Point the camera at this code, sign in, tap Share, then Add to Home Screen. The popup that stops the wake sound only works from that icon.</p>
-      <img src="/api/qr.svg" alt="Code that opens Solace on your phone" width="160" height="160" style="background:#fff;border-radius:12px;padding:8px" />
+      <header><h2>2. Your phone</h2></header>
+      <p>Point the camera at this code and sign in. On an iPhone tap Share, then Add to Home Screen, and open it from there. The popup that stops the wake sound only works from that icon.</p>
+      <img class="qr" src="/api/qr.svg" alt="Code that opens Solace on your phone" width="160" height="160" />
+    </section>
+
+    <section class="card">
+      <header><h2>What you need</h2></header>
+      <p>Solace works with sound alone. For everything else there are two lists, one with the armband and one with the radar, with prices. They also say what you may already have.</p>
+      <a class="btn" href="/?list=1">Show the lists</a>
     </section>
 
     <section class="card">
@@ -38,20 +46,10 @@
       <details>
         <summary>A Mac as the bedroom computer</summary>
         <div class="inside">
-          <p>Download, unzip, and open Start_Solace_Hub.command.</p>
+          <p>Download, unzip, and open Start_Solace_Hub.command. It has no update button: a new version is a new download.</p>
           <a class="btn" href="/api/download/hub.zip?os=mac">Download for Mac</a>
         </div>
       </details>
-    </section>
-
-    <section class="card">
-      <header><h2>Devices</h2></header>
-      <p>Everything is found and paired in Solace, under Settings. Three things have to be done on the device first:</p>
-      <ul class="list">
-        <li><div>LIFX bulb<small>Add it to your Wi-Fi with the iPhone's Home app. The LIFX app is not needed.</small></div></li>
-        <li><div>Roku TV<small>Settings, System, Advanced system settings, Control by mobile apps: Enabled. And Power, Fast TV start: on.</small></div></li>
-        <li><div>Armband<small>Strap it on and press its button once. Do not add it in the Windows Bluetooth menu.</small></div></li>
-      </ul>
     </section>
   </main>
 </body>

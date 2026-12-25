@@ -25,6 +25,7 @@ import {
   planSteps,
 } from './night-plan.js';
 import { SleepDetector } from './sleep-detector.js';
+import { room } from './room.js';
 
 const MIN = 60000;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -117,7 +118,7 @@ export class NightEngine {
     const part = partOfNight(plan, now);
     if (part === 'before') this._say(`Ready. Nothing changes until ${formatTime(plan.winddownAt)}.`);
     else if (part === 'winddown') this._say(`Wind-down started. Bedtime is ${formatTime(plan.bedAt)}.`);
-    else if (part === 'night') this._say(`Past bedtime, so straight to 1% red and your sleep sound. Waking you at ${formatTime(plan.wakeAt)}.`);
+    else if (part === 'night') this._say(`Past bedtime, so straight to ${this.settings.lightEnabled !== false ? '1% red and ' : ''}your sleep sound. Waking you at ${formatTime(plan.wakeAt)}.`);
     else this._say(`Picked up during the sunrise. Waking you at ${formatTime(plan.wakeAt)}.`);
     this.tick();
     this._save(true);
@@ -216,11 +217,12 @@ export class NightEngine {
     if (now >= plan.bedAt && part === 'night') {
       this._once('bedtime', true, () => {
         this._room('bedtime_quiet_lock', {});
-        if (!n.asleepAt) this._say('Bedtime. Lamp at 1% red until you are asleep.');
+        if (!n.asleepAt) this._say(s.lightEnabled !== false ? 'Bedtime. Lamp at 1% red until you are asleep.' : 'Bedtime.');
       });
       this._once('catPadOn', s.catPadEnabled && s.catPadAutoOnAtBedtime, () =>
         this._room('cat_pad_on', { plugIp: s.catPadPlugIp || '' })
       );
+      this._once('acNight', s.acEnabled && s.acCoolAtBed && !n.holds.heat && now < plan.heatOnAt - 30 * MIN, () => this._nightAc());
       this._once('bedPadCool', s.bedPadEnabled && s.bedPadPreCoolEnabled && !n.asleepAt, () =>
         this._room('bed_pad_precool', { level: 'high' })
       );
@@ -230,7 +232,7 @@ export class NightEngine {
       // Band never worn tonight: the lamp should not burn all night waiting for a pulse.
       if (!n.asleepAt && !n.lampGivenUp && this.detector.firstPulseT === null && now - Math.max(plan.bedAt, n.startedAt) >= 90 * MIN) {
         n.lampGivenUp = true;
-        this._say('No armband tonight, so the red lamp went off by itself.');
+        this._say(`No ${room(s).sensorName} tonight, so the red lamp went off by itself.`);
       }
     }
 
@@ -274,17 +276,14 @@ export class NightEngine {
 
     if (d.asleep && !n.asleepAt && part === 'night') {
       n.asleepAt = now;
-      this._say('Asleep. Lamp and TV off, sound down to its night level.');
+      const out = [s.lightEnabled !== false && 'Lamp', s.rokuTvEnabled && s.rokuTvAutoOffOnSleep && 'TV'].filter(Boolean).join(' and ');
+      this._say(`Asleep. ${out ? `${out} off, sound` : 'Sound'} down to its night level.`);
       this._drop('light');
       this._drop('tv');
       if (s.rokuTvEnabled && s.rokuTvAutoOffOnSleep) {
         this._room('tv_power_off', { ip: s.rokuTvIp || '', usedNightMode: !!n.done.tvNight });
       }
-      if (!n.holds.heat && s.acEnabled && s.acCoolOnSleep) {
-        this._room(s.acSeasonMode === 'winter_heat_hold' ? 'ac_winter_hold' : 'ac_sleep_cool', {
-          displayOff: s.acDisplayLightOff !== false,
-        });
-      }
+      this._once('acNight', !n.holds.heat && s.acEnabled && s.acCoolOnSleep, () => this._nightAc());
       this._once('bedPadNight', s.bedPadEnabled, () => this._room('bed_pad_night_level', { level: s.bedPadDeepLevel }));
     }
     if (!n.asleepAt || part !== 'night') return;
@@ -357,6 +356,11 @@ export class NightEngine {
     }
   }
 
+  _nightAc() {
+    const s = this.settings;
+    this._room(s.acSeasonMode === 'winter_heat_hold' ? 'ac_winter_hold' : 'ac_sleep_cool', { displayOff: s.acDisplayLightOff !== false });
+  }
+
   // ---------- morning ----------
 
   _morning(part, now) {
@@ -403,6 +407,8 @@ export class NightEngine {
     }
     if (n.alarm && !n.alarm.stoppedAt && now - n.alarm.startedAt >= 22 * MIN) this._endAlarm('time');
 
+    // With heat before waking the AC went off for that. Without it, whatever started the AC also ends it.
+    this._once('acOff', n.done.acNight && !n.done.heatOn && !n.holds.heat && within(p.wakeAt, p.finishAt), () => this._room('ac_off', {}));
     this._once('catPadOff', n.done.catPadOn && s.catPadAutoOffAtWake !== false && now >= p.catPadOffAt, () =>
       this._room('cat_pad_off', { plugIp: s.catPadPlugIp || '' })
     );
@@ -423,11 +429,13 @@ export class NightEngine {
     const upPulse = d.contact && d.lowHr !== null && d.mean60 - d.lowHr >= 12;
     if (upPulse) n.upSince ??= now;
     else n.upSince = null;
-    const bandOff = n.bandOffSince !== null && now - n.bandOffSince >= 20000;
+    // A radar can lose a sleeping person for a while. So it waits longer, and never stops the wake sound.
+    const radar = s.has?.sensor === 'radar';
+    const bandOff = n.bandOffSince !== null && now - n.bandOffSince >= (radar ? 180000 : 20000);
     if (!n.upAt && (bandOff || (n.upSince && now - n.upSince >= 60000))) {
       n.upAt = now;
-      this._say(bandOff ? 'Band off, good morning.' : 'You are up, good morning.');
-      if (bandOff && n.alarm && !n.alarm.stoppedAt && now - n.alarm.startedAt >= 60000) this._endAlarm('band');
+      this._say(bandOff ? (radar ? 'You are out of bed, good morning.' : 'Band off, good morning.') : 'You are up, good morning.');
+      if (bandOff && !radar && n.alarm && !n.alarm.stoppedAt && now - n.alarm.startedAt >= 60000) this._endAlarm('band');
       if (s.rokuTvEnabled && s.rokuTvMorningRestore && (!s.rokuTvOnlyRestoreIfUsed || n.done.tvNight)) {
         this._room('tv_morning_restore', {
           ip: s.rokuTvIp || '',
@@ -611,6 +619,7 @@ export class NightEngine {
         if (heatTime) this._room('preheat_start', { source, autoOffMin: clamp(Math.round((n.plan.heatOffAt - now) / MIN) + 5, 10, 150) });
         else this._room('preheat_off', { source: 'fireplace_only' });
       }
+      if (heat.device === 'ac' && this.settings.acEnabled && n.done.acNight && part === 'night' && now < n.plan.heatOnAt) this._nightAc();
     }
     if (released.length) {
       this._say(`Back on schedule: ${released.map(holdName).join(', ')}.`);

@@ -33,12 +33,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r hub/requirements.txt pyinstaller pillow
           python -c "from PIL import Image; im = Image.open('public/icons/icon-512.png').convert('RGBA'); im.save('hub/solace.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
+          python hub/wizard_pictures.py
 
       - name: Own tests
         run: |
           python tests/test_update.py
           python tests/test_schedule.py
           python tests/test_heat.py
+          python tests/test_lamps.py
+          python tests/test_radar.py
 
       # Three programs: the real one, the same one with the next number, and one that passes its test but then never answers.
       - name: Build the programs
@@ -47,7 +50,7 @@ jobs:
           $build = [int64](Select-String -Path hub/solace_hub.py -Pattern '^HUB_BUILD = (\d+)').Matches[0].Groups[1].Value
           "BUILD=$build" | Out-File $env:GITHUB_ENV -Append
           $all = @('--noconfirm', '--clean', '--onefile', '--noconsole', '--icon', "$PWD\hub\solace.ico", '--paths', "$PWD\hub")
-          $parts = @('--collect-all', 'bleak', '--collect-all', 'winrt', '--collect-all', 'broadlink', '--collect-all', 'kasa', '--collect-all', 'aiohttp', '--collect-all', 'cryptography')
+          $parts = @('--collect-all', 'bleak', '--collect-all', 'winrt', '--collect-all', 'broadlink', '--collect-all', 'kasa', '--collect-all', 'aiohttp', '--collect-all', 'cryptography', '--collect-all', 'aioesphomeapi', '--collect-all', 'zeroconf')
           pyinstaller @all --name SolaceSleep --distpath dist hub/solace_launcher.py
           pyinstaller @all @parts --name SolaceHub --distpath dist hub/solace_hub.py
           foreach ($v in @(@('next', 1), @('broken', 2))) {
@@ -74,7 +77,22 @@ jobs:
           Copy-Item dist/SolaceHub.exe, dist/SolaceSleep.exe release/
           python -c "import hashlib, json, os, pathlib; d = pathlib.Path('release'); f = {n: {'sha256': hashlib.sha256((d / n).read_bytes()).hexdigest(), 'size': (d / n).stat().st_size} for n in ('SolaceHub.exe', 'SolaceSleep.exe', 'SolaceSleepSetup.exe')}; (d / 'hub.json').write_text(json.dumps({'build': int(os.environ['BUILD']), 'files': f}, indent=1))"
 
-      # The bedroom PC still has this older one, and its installer is gone. So it is built again from its own source.
+      - name: Pictures of the installer
+        if: github.ref == 'refs/heads/update-test'
+        continue-on-error: true
+        shell: pwsh
+        run: ./tests/windows_pictures.ps1
+
+      - name: Keep the pictures for a day
+        if: github.ref == 'refs/heads/update-test'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-pictures
+          path: pictures
+          retention-days: 1
+
+      # A PC that was off for long can still have this older one, and its installer is gone. So it is built again from its own source.
       - name: Build the version the bedroom PC has
         shell: pwsh
         env:

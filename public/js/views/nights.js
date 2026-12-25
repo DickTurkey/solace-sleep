@@ -3,6 +3,7 @@ import { h, button, chips, clock, dayOf, ask, say, sheet } from '../ui.js';
 import { sleepSuccess, usualNight, usualStages, hm } from '../results.js';
 import { SILENCE_TEST, LIGHT_TEST, HEAT_TEST, soundsTest, startTest, judge, verdictText, decidedOn, bySound } from '../learning.js';
 import { SOUNDS, soundName } from '../night-sound.js';
+import { room } from '../room.js';
 
 const has = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -23,10 +24,13 @@ export function nights(app) {
       h('ul', { class: 'list' }, list.slice(0, app.allNights ? 400 : 14).map((n) => h('li', { key: n.id },
         h('button', { type: 'button', class: 'line', 'aria-current': String(n.id === shown.id), onclick: () => { app.showNight(n.id); scrollTo({ top: 0 }); } },
           h('span', null, dayOf(n.summary.key, { weekday: 'short', month: 'short', day: 'numeric' })),
-          h('span', null, has(n.summary.sleepMin) ? hm(n.summary.sleepMin) : 'no armband'))))),
+          h('span', null, has(n.summary.sleepMin) ? hm(n.summary.sleepMin) : room(app.link.settings).sensor ? `no ${sees(n.summary)}` : 'not measured'))))),
       list.length > 14 && !app.allNights && button('Show all', () => { app.allNights = true; app.redraw(); }, { kind: 'plain' }),
       old > 0 && h('p', { class: 'ontrack' }, `${old} older nights are kept but not shown, because their sleep stages were made up, not measured.`)));
 }
+
+/** What watched that night. */
+const sees = (s) => (s.sensor === 'radar' ? 'radar' : 'armband');
 
 function oneNight(app, n, list) {
   const s = n.summary;
@@ -41,24 +45,26 @@ function oneNight(app, n, list) {
     h('header', null, h('h1', null, dayOf(s.key)), button('Delete', async () => {
       if (await ask('Delete this night?', `${dayOf(s.key)} is removed for good. This can not be undone.`, 'Delete')) { await app.link.deleteNight(n.id); say('Deleted.'); }
     }, { kind: 'plain' })),
-    !has(s.sleepMin) && h('p', null, 'No armband reading, so I can not say how you slept.'),
+    !has(s.sleepMin) && h('p', null, `No ${sees(s)} reading, so I can not say how you slept.`),
     score && h('div', { class: 'score' }, h('b', null, score.total),
       h('div', null, h('h2', null, 'Sleep success'), h('p', { class: 'state', style: 'text-align:left' }, 'out of 100. ',
         h('a', { href: '#', onclick: (e) => { e.preventDefault(); sheet('How the number is made', (close) => [
           h('table', null, h('tr', null, h('th', null, ''), h('th', null, 'Points'), h('th', null, '')), score.parts.map((p) => h('tr', null, h('td', null, p.name), h('td', null, `${p.got} of ${p.of}`), h('td', null, p.say)))),
-          h('p', null, 'My own sum of things the armband measures, not a medical score. REM is not in it, because the armband can not measure REM.'),
+          h('p', null, `My own sum of things the ${sees(s)} measures, not a medical score. REM is not in it, because the ${sees(s)} can not measure REM.`),
           h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Close')]); } }, 'How?')))),
     has(s.sleepMin) && h('dl', { class: 'facts' },
       fact('Asleep', hm(s.sleepMin), versus(s.sleepMin, usual.sleepMin)),
       fact('Fell asleep in', hm(s.toSleepMin), `at ${clock(s.asleepAt)}`),
-      fact('Tossing and turning', has(s.turns) ? `about ${s.turns} times` : 'can not tell', has(s.turnsPerHour) ? versus(s.turnsPerHour, usual.turnsPerHour, (v) => `${v.toFixed(1)} an hour`) || `${s.turnsPerHour} an hour` : 'too little from the armband'),
+      fact('Tossing and turning', has(s.turns) ? `about ${s.turns} times` : 'can not tell', has(s.turnsPerHour) ? versus(s.turnsPerHour, usual.turnsPerHour, (v) => `${v.toFixed(1)} an hour`) || `${s.turnsPerHour} an hour` : sees(s) === 'radar' ? 'a radar averages the pulse, so turns do not show' : 'too little from the armband'),
       fact('REM', 'not measured', stage ? `most people get ${hm(stage.rem[0])} to ${hm(stage.rem[1])} in this much sleep` : 'short nights lose REM first')),
     has(s.sleepMin) && detail?.timeline?.length > 0 && picture(app, detail.timeline, s),
     has(s.sleepMin) && h('details', { key: 'how' }, h('summary', null, 'How sure is this?'), h('div', { class: 'inside' },
-      h('p', null, 'I ran this app on nights that were also scored in a sleep lab. Falling asleep was found every time, half of them within 5 minutes.'),
-      h('p', null, 'A turn is a big jump in your pulse. About 2 in 3 of those were a real move, so look at the trend, not at one night.'),
-      h('p', null, 'REM, deep sleep and short wake-ups can not be told from the plain pulse the armband sends: a dream looks just like being awake. So you get no number for them instead of a made-up one, and short wake-ups count as asleep.'),
-      s.seenPct < 95 && h('p', null, `The armband saw ${s.seenPct}% of this night.`))),
+      sees(s) === 'radar'
+        ? h('p', null, 'I ran this app on 31 nights that were also scored in a sleep lab, with the pulse averaged the way a radar does it. Falling asleep was found in 30, half of them within 12 minutes. That is with a pulse that is right. How often this radar gets the pulse itself right in a bed, I could not find a test of.')
+        : h('p', null, 'I ran this app on nights that were also scored in a sleep lab. Falling asleep was found every time, half of them within 5 minutes.'),
+      has(s.turns) && h('p', null, 'A turn is a big jump in your pulse. About 2 in 3 of those were a real move, so look at the trend, not at one night.'),
+      h('p', null, `REM, deep sleep and short wake-ups can not be told from the plain pulse the ${sees(s)} sends: a dream looks just like being awake. So you get no number for them instead of a made-up one, and short wake-ups count as asleep.`),
+      s.seenPct < 95 && h('p', null, `The ${sees(s)} saw ${s.seenPct}% of this night.`))),
     questions(app, n),
     s.diary?.length > 0 && h('details', { key: 'diary' }, h('summary', null, 'What the room did'), h('dl', { class: 'diary inside' }, s.diary.map((d) => [h('dt', null, clock(d.t)), h('dd', null, d.text)]))));
 }
@@ -90,7 +96,7 @@ function picture(app, timeline, s) {
         turns.map((b) => h('rect', { key: `t${b.t}`, x: (x(b.t) - 1.5).toFixed(1), y: 34, width: 3, height: 16, rx: 1.5, fill: 'var(--awake)' }))],
       hours.map((t) => h('text', { key: `h${t}`, x: x(t), y: H - 6, 'text-anchor': 'middle' }, new Date(t).toLocaleTimeString([], { hour: 'numeric' }))),
       at && h('line', { key: 'cursor', x1: x(at), x2: x(at), y1: 0, y2: 52, stroke: 'var(--ink)' })),
-    h('figcaption', null, at ? `Around ${clock(at)}: ${off ? 'armband off' : has(s.turns) ? `${hour} ${hour === 1 ? 'turn' : 'turns'} in that hour` : 'asleep'}` : `${clock(from)} to ${clock(to)}. Touch the picture for details.`));
+    h('figcaption', null, at ? `Around ${clock(at)}: ${off ? `${sees(s)} saw nothing` : has(s.turns) ? `${hour} ${hour === 1 ? 'turn' : 'turns'} in that hour` : 'asleep'}` : `${clock(from)} to ${clock(to)}. Touch the picture for details.`));
 }
 
 function questions(app, n) {
@@ -153,7 +159,7 @@ function works(app, summaries) {
     const pick = await sheet('What should I find out?', (close) => [
       h('p', null, 'I switch between two choices in random order and compare. It takes at least 28 nights, because one night says nothing.'),
       h('button', { type: 'button', class: 'btn main', onclick: () => close('silence') }, SILENCE_TEST.title),
-      h('p', { class: 'ontrack' }, 'Studies found that sound all night can cost REM. Your armband can not see REM, so quiet is the safe choice, and this test looks at how much you toss and turn.'),
+      h('p', { class: 'ontrack' }, `Studies found that sound all night can cost REM. Your ${room(app.link.settings).sensorName} can not see REM, so quiet is the safe choice, and this test looks at how much you toss and turn.`),
       h('button', { type: 'button', class: 'btn', onclick: () => close('light') }, LIGHT_TEST.title),
       h('button', { type: 'button', class: 'btn', onclick: () => close('heat') }, HEAT_TEST.title),
       h('h3', null, `Or ${soundName(s.onsetSoundMode)} against`),
@@ -166,11 +172,13 @@ function works(app, summaries) {
   return h('section', { class: 'card', key: 'works' },
     h('header', null, h('h2', null, 'What works for you')),
     t ? [h('h3', null, t.title), h('p', null, verdictText(t, v)), h('p', { class: 'ontrack' }, `Decided on ${decidedOn(t.kind)}.`),
-      v.leftOut > 0 && h('p', { class: 'ontrack' }, `${v.leftOut} left out: alcohol, a short night or no armband.`),
+      v.leftOut > 0 && h('p', { class: 'ontrack' }, `${v.leftOut} left out: alcohol, a short night or no ${room(s).sensorName}.`),
       h('div', { class: 'two' },
         v.winner && button(`Keep "${t[v.winner].name}"`, async () => { await app.link.change({ ...t[v.winner].change, soundTest: null }); say('Set for every night.'); }, { kind: 'main' }),
         button('Stop the test', async () => { if (await ask('Stop the test?', 'Your usual settings come back. The nights stay.', 'Stop')) await app.link.change({ soundTest: null }); }))]
-      : [h('p', null, 'I can test two choices on you, night by night, and then use what works best more often. One thing at a time: sound, light or heat. For REM I follow the studies, because your armband can not measure it.'), button('Start a test', begin)],
+      : room(s).sensor !== 'armband'
+        ? h('p', null, 'To find out which sound or light works for you I compare how much you turn, and only the armband shows me that. Until then I follow the studies.')
+        : [h('p', null, 'I can test two choices on you, night by night, and then use what works best more often. One thing at a time: sound, light or heat. For REM I follow the studies, because your armband can not measure it.'), button('Start a test', begin)],
     rows.length > 0 && h('details', null, h('summary', null, 'Nights per sound'), h('div', { class: 'inside' },
       h('table', null, h('tr', null, ['Sound', 'Nights', 'Asleep', 'To sleep', 'Turns'].map((x) => h('th', null, x))),
         rows.map((r) => h('tr', { key: r.sound }, h('td', null, soundName(r.sound)), h('td', null, r.nights), h('td', null, r.sleepMin === null ? '' : hm(r.sleepMin)), h('td', null, r.toSleepMin === null ? '' : hm(r.toSleepMin)), h('td', null, r.turns ?? '')))),

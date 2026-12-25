@@ -3,9 +3,10 @@
  * and the bedroom PC, directly when the page runs on that PC, through the website from anywhere else.
  */
 
-import { complete, withChange } from './settings.js';
+import { complete, withChange, NESTED } from './settings.js';
 
 const KEEP = { settings: 'solace_settings', nights: 'solace_nights_v2', unsent: 'solace_unsent', changes: 'solace_changes' };
+const WHO = 'solace_user';
 const PC = ['http://127.0.0.1:8765', 'http://localhost:8765'];
 const read = (k, d) => {
   try {
@@ -19,6 +20,9 @@ const write = (k, v) => {
     localStorage.setItem(k, JSON.stringify(v));
   } catch {}
 };
+function forgetAll() {
+  for (const k of Object.keys(localStorage)) if (k.startsWith('solace_')) localStorage.removeItem(k);
+}
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const isPhone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -46,6 +50,7 @@ export class Link {
     this.settingsAt = null;
     this.nights = read(KEEP.nights, []);
     this.room = { way: 'none', online: false, status: null, at: 0 };
+    this.otherPc = false; // the program on this computer belongs to another account
     this.pc = null; // address of the bedroom program, when this page runs on that PC
     this.pcTriedAt = 0;
     this.signedOut = false;
@@ -56,6 +61,9 @@ export class Link {
   }
   get here() {
     return this.room.way === 'here';
+  }
+  get name() {
+    return this.user?.displayName || this.user?.email || '';
   }
   get status() {
     return this.room.status || {};
@@ -68,6 +76,7 @@ export class Link {
       const me = await getJson('/api/auth/me');
       this.user = me.user;
       this.signedOut = !me.user;
+      this._sameBrowser(me.user);
       if (me.settings) this._takeSettings(me.settings, me.settingsUpdatedAt);
     } catch {
       // No internet. The bedroom PC still works from its own copy.
@@ -75,9 +84,21 @@ export class Link {
     await this.sendWaiting();
   }
 
+  /** Somebody else signed in on this browser: nothing of the person before may stay, or be sent to the new account. */
+  _sameBrowser(user) {
+    if (!user) return;
+    const before = read(WHO, null);
+    if (before && before !== user.id) {
+      forgetAll();
+      this.settings = complete({});
+      this.nights = [];
+    }
+    write(WHO, user.id);
+  }
+
   async signOut() {
     await post('/api/auth/logout', {}).catch(() => {});
-    for (const k of Object.values(KEEP)) localStorage.removeItem(k);
+    forgetAll();
     location.replace('/signin');
   }
 
@@ -132,6 +153,11 @@ export class Link {
       for (const base of this.pc ? [this.pc] : PC) {
         try {
           const status = await getJson(`${base}/status`, { timeout: this.pc ? 2500 : 1200, credentials: 'omit' });
+          if (await this._notMine(status)) {
+            this.otherPc = true;
+            break;
+          }
+          this.otherPc = false;
           const first = this.pc !== base;
           this.pc = base;
           this.missed = 0;
@@ -157,6 +183,26 @@ export class Link {
     }
     this.onChange('room');
     return this.room;
+  }
+
+  /** Settings of one person must never end up in the bedroom of another. Older programs do not say whose they are. */
+  async _notMine(status) {
+    if (!status.pairedWith || !this.user?.hubToken) return false;
+    this._myMark ??= await markOf(this.user.hubToken);
+    return status.pairedWith !== this._myMark;
+  }
+
+  /** Only after a clear yes: this computer now runs the nights of the person who is signed in. */
+  async takeThisPc() {
+    for (const base of PC) {
+      try {
+        const r = await post(`${base}/pair`, { cloudUrl: location.origin, hubToken: this.user.hubToken, switch: true }, { credentials: 'omit' });
+        this.pcTriedAt = 0;
+        await this.look();
+        return r;
+      } catch {}
+    }
+    return { ok: false, message: 'The program on this computer did not answer.' };
   }
 
   _firstMeeting(status) {
@@ -265,6 +311,23 @@ export class Link {
     this.onChange('nights');
   }
 
+  // ---------- people ----------
+
+  invites(method = 'GET') {
+    return getJson('/api/invites', { method });
+  }
+
+  async deleteAccount(pin) {
+    try {
+      await getJson('/api/account', { method: 'DELETE', body: JSON.stringify({ pin }) });
+    } catch (e) {
+      return { ok: false, message: e.message };
+    }
+    forgetAll();
+    location.replace('/signin');
+    return { ok: true };
+  }
+
   // ---------- popups on this phone ----------
 
   /** 'on' | 'off' | 'blocked' | 'homescreen' (iPhone: only from the home screen) | 'no' */
@@ -306,16 +369,19 @@ export class Link {
   }
 }
 
+async function markOf(token) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 12);
+}
 function sameKey(a, b) {
   if (!a) return false;
   const x = new Uint8Array(a);
   return x.length === b.length && x.every((v, i) => v === b[i]);
 }
-function merge(a, b) {
+/** Puts a new change on top of the ones that still wait to be sent. `deep`: the bedtime and the wake time of one day are two changes. */
+function merge(a, b, deep = false) {
   const out = { ...a };
-  for (const [k, v] of Object.entries(b)) {
-    const both = v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && ['weeklySchedule', 'deviceSchedules', 'masterAllOffTargets'].includes(k);
-    out[k] = both ? merge(out[k], v) : v;
-  }
+  const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  for (const [k, v] of Object.entries(b)) out[k] = isObject(v) && isObject(out[k]) && (deep || NESTED.includes(k)) ? merge(out[k], v, true) : v;
   return out;
 }

@@ -9,6 +9,8 @@
  * daylight saving change still wake at the right time.
  */
 
+import { room } from './room.js';
+
 export const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MIN = 60000;
 
@@ -240,8 +242,9 @@ export function planSteps(settings, plan) {
     add(plan.winddownAt, 'winddown', 'Sleep sound starts', 'Quiet at first');
   }
   add(plan.bedAt, 'bed', 'Bedtime', s.lightEnabled !== false ? '1% red until you are asleep' : 'Sleep sound at your level');
-  if (s.heatEnabled !== false) add(plan.heatOnAt, 'heat', 'Fireplace on', 'So the room is warm when you get up');
-  if (s.downstairsHeatEnabled !== false) add(plan.downstairsOnAt, 'downstairs', 'Downstairs heat on', '');
+  if (s.acEnabled && s.acCoolAtBed) add(plan.bedAt, 'ac', 'AC on', s.acSeasonMode === 'winter_heat_hold' ? 'Keeps the room just warm enough' : 'Cools the room for the night');
+  if (s.heatEnabled !== false) add(plan.heatOnAt, 'heat', room(s).heaterOn, 'So the room is warm when you get up');
+  if (s.downstairsHeatEnabled !== false) add(plan.downstairsOnAt, 'downstairs', `${room(s).downstairsName} on`, '');
   if (s.lightEnabled !== false && s.sunriseEnabled !== false) add(plan.sunriseAt, 'sunrise', 'Sunrise starts', 'Slowly up to full light');
   if (s.wakeChimeEnabled !== false || s.dawnChorusEnabled !== false) add(plan.wakeSoundAt, 'sound', 'Wake sound', '');
   add(plan.wakeAt, 'wake', 'Wake up', plan.isOverride ? 'Changed for this night only' : '');

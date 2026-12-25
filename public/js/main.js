@@ -12,8 +12,10 @@ import { tonight } from './views/tonight.js';
 import { home } from './views/home.js';
 import { nights } from './views/nights.js';
 import { settings } from './views/settings.js';
+import { setup, needsSetup, startSetup } from './views/setup.js';
+import { openShopping } from './shopping.js';
 
-const TABS = { tonight: ['Tonight', tonight], home: ['Home', home], nights: ['Nights', nights], settings: ['Settings', settings] };
+const TABS = { tonight: ['Tonight', (app) => (needsSetup(app) ? setup(app) : tonight(app))], home: ['Home', home], nights: ['Nights', nights], settings: ['Settings', settings] };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class App {
@@ -43,13 +45,15 @@ class App {
   async open() {
     this.redraw();
     this._darkScreen();
-    const alarm = new URLSearchParams(location.search).get('alarm');
+    const asked = new URLSearchParams(location.search);
+    const alarm = asked.get('alarm');
     if (location.search) history.replaceState(null, '', location.pathname);
     await this.link.open();
     if (this.link.signedOut) return location.replace('/signin'); // the server shows the sign-in page
     await this.link.look();
     this.ready = true;
     if (alarm) this.stopAlarm(alarm);
+    if (asked.get('list')) openShopping(this.link.settings.has.sensor);
     await this.runner.carryOn();
     this.link.loadNights();
     this._startWanted();
@@ -257,13 +261,38 @@ class App {
     if (this.link.status.fireplaceHeatActive) return { ok: false, message: 'The heater is on. Turn it off first.' };
     if (!(await ask('Update the bedroom PC?', 'It downloads the new program and restarts it. That takes about two minutes. Do this during the day.', 'Update'))) return;
     const r = await this.link.command('self_update', {}, { timeout: 30000 });
-    if (r.ok) say('Updating. The bedroom PC is gone for about two minutes.');
+    if (r.ok) {
+      say('Updating. The bedroom PC is gone for about two minutes.');
+      this.followUpdate();
+    }
     return r;
+  }
+
+  /** Says how the update went. A virus scanner that held a file for a moment is no reason to give up: once more by itself. */
+  async followUpdate(again = true, step = 3000) {
+    let going = false;
+    for (let i = 0; i < 160; i++) {
+      await new Promise((ok) => setTimeout(ok, step));
+      const { hubBuild, update } = this.link.status;
+      if (this.link.online && hubBuild >= LATEST_HUB_BUILD) return say('The bedroom PC has the new version.');
+      if (update?.state) going = true;
+      if ((!going && i < 10) || update?.state || !update?.note || !this.link.online) continue;
+      if (again && !this.night && /being used by another process|WinError (5|32)/i.test(update.note)) {
+        await this.link.command('self_update', {}, { timeout: 30000 });
+        return this.followUpdate(false, step);
+      }
+      return say(`Not updated, everything runs as before. ${update.note}`);
+    }
   }
 
   // ---------- the screen ----------
 
+  startSetup(step) {
+    startSetup(this, step);
+  }
+
   go(tab, part = null) {
+    if (tab !== 'tonight' && this.setup?.only) this.setup = null;
     if (this.tab !== tab) scrollTo(0, 0);
     this.tab = tab;
     if (part) {

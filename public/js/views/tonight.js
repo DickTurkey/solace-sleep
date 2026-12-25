@@ -4,6 +4,8 @@ import { planForNow, timesForDate } from '../night-plan.js';
 import { HOLD_LABELS, holdName } from '../night-engine.js';
 import { SOUNDS, soundName } from '../night-sound.js';
 import { remPlan } from '../science.js';
+import { room } from '../room.js';
+import { lampsOn } from './home.js';
 
 const STATE = {
   waiting: 'Ready for tonight',
@@ -25,15 +27,18 @@ export function tonight(app) {
 
 function missing(app) {
   const st = app.link.status;
+  const r = room(app.link.settings);
   const out = [];
   if (!app.link.online) {
-    out.push(['The bedroom PC is not connected.', app.phone ? 'Turn it on and open Solace on it. Lights, heat and the armband need it.' : 'Open this page on the bedroom PC to start a night with lights, heat and armband.']);
+    out.push(['The bedroom PC is not connected.', app.phone ? `Turn it on and open Solace on it. Lights, heat and the ${r.sensorName} need it.` : `Open this page on the bedroom PC to start a night with lights, heat and ${r.sensorName}.`]);
     return out;
   }
   if (app.oldPc) out.push(['The bedroom PC program needs its update.', 'One tap, takes about two minutes. Starting from the phone works after that.', button('Update now', () => app.updatePc())]);
-  if (!st.armbandConnected) out.push(['The armband is not connected.', 'Put it on and press its button. Without it I can not see when you fall asleep.']);
-  else if (!st.armbandPresent) out.push(['The armband is not on your arm yet.', null]);
-  if (!st.lifxCount && !st.cornerLampConnected) out.push(['No lamp answers.', 'Is the wall switch on?', button('Look again', () => app.link.command('discover_lights'), { done: 'Looked again.' })]);
+  if (r.radar) {
+    if (!st.armbandConnected) out.push(['The radar does not answer.', 'Is it plugged in and on your Wi-Fi? Without it I can not see when you fall asleep.']);
+  } else if (r.sensor && !st.armbandConnected) out.push(['The armband is not connected.', 'Put it on and press its button. Without it I can not see when you fall asleep.']);
+  else if (r.sensor && !st.armbandPresent) out.push(['The armband is not on your arm yet.', null]);
+  if (r.anyLamp && !lampsOn(st)) out.push(['No lamp answers.', 'Is the wall switch on?', button('Look again', () => app.link.command((st.otherLamps?.lamps || []).some((x) => x.use) ? 'lamps_find' : 'discover_lights'), { done: 'Looked again.' })]);
   if (app.link.here && !app.sound.allowed) out.push(['This browser waits for a tap before it plays sound.', null, button('Turn sound on', () => app.sound.unlock())]);
   return out;
 }
@@ -76,23 +81,29 @@ async function begin(app, plan) {
   const s = app.link.settings;
   const st = app.link.status;
   const waitFor = Date.now() < plan.winddownAt - 5 * 60000;
+  const r = room(s);
   let ledOff = false;
+  let tvOn = st.tvRemote?.on === true;
+  const askTv = r.tv === 'remote' && s.rokuTvEnabled && !st.tvRemote?.certain;
   const start = await sheet('Before you lie down', (close, again) => [
     h('div', null,
       s.acEnabled && s.acDisplayLightOff && !st.acLedSilenced &&
         h('label', { class: 'row' }, h('span', null, 'The AC display is already dark', h('small', null, 'Tick this if so. Otherwise I press its button, and that would turn it on.')),
           h('input', { type: 'checkbox', class: 'switch', checked: ledOff, onchange: (e) => (ledOff = e.currentTarget.checked) })),
-      s.heatEnabled !== false && s.heatSource !== 'ac_heat_only' &&
-        h('div', { class: 'row' }, h('span', null, 'Fireplace heat off, flames on',
+      askTv && h('label', { class: 'row' }, h('span', null, 'The TV is on now', h('small', null, 'Its remote has one button for on and off. So I turn it off later only when I know it is on.')),
+        h('input', { type: 'checkbox', class: 'switch', checked: tvOn, onchange: (e) => (tvOn = e.currentTarget.checked) })),
+      r.heater && s.heatEnabled !== false && s.heatSource !== 'ac_heat_only' &&
+        h('div', { class: 'row' }, h('span', null, r.fireplace ? 'Fireplace heat off, flames on' : `${r.heaterName} off, but ready to go`,
           h('small', null, st.heatCertain ? 'I can make sure of it.' : 'The heat comes on by itself in the morning. That only works when it is off now.')),
         st.heatCertain && button('Make sure', () => app.act('preheat_off', { source: 'fireplace_only', makeSure: true }), { done: 'The heat is off.' })),
-      !st.armbandPresent && h('div', { class: 'row' }, h('span', null, 'Armband on', h('small', null, 'It is not sending yet.')))),
+      r.sensor && !st.armbandPresent && h('div', { class: 'row' }, r.radar ? h('span', null, 'The radar sees nobody', h('small', null, 'It should once you lie down.')) : h('span', null, 'Armband on', h('small', null, 'It is not sending yet.')))),
     waitFor
       ? [h('button', { type: 'button', class: 'btn main big', onclick: () => close('wait') }, `Start, wait until ${clock(plan.winddownAt)}`), h('button', { type: 'button', class: 'btn', onclick: () => close('early') }, 'Start dimming now')]
       : h('button', { type: 'button', class: 'btn main big', onclick: () => close('wait') }, 'Start'),
     h('button', { type: 'button', class: 'btn plain', onclick: () => close() }, 'Not yet'),
   ]);
   if (!start) return;
+  if (askTv && app.link.online) app.link.command('tv_confirm', { on: tvOn });
   return app.beginNight({ early: start === 'early', acLedOff: ledOff });
 }
 

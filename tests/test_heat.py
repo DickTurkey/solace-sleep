@@ -44,6 +44,114 @@ class Heater:
         return g
 
 
+class Puck:
+    """Presses buttons of pretend devices. A slot counts as learned when it is in `slots`."""
+
+    def __init__(self, slots, device):
+        self.codes = {k: {"codeB64": "AA=="} for k in slots}
+        self.device, self.sent, self.answers = device, [], "yes"
+
+    def press_toggle_sync(self, slot):
+        self.sent.append(slot)
+        if self.answers != "no":
+            self.device(slot)
+        return {"ok": self.answers == "yes", "sent": self.answers}
+
+    def send_slot_sync(self, slot):
+        return self.press_toggle_sync(slot)
+
+
+class OtherHeater(unittest.IsolatedAsyncioTestCase):
+    """A heater whose remote has one button for on and another for off."""
+
+    async def test_on_and_off_are_certain_and_a_lost_press_is_repeated(self):
+        state, answers, sent = {"on": False}, [], []
+
+        async def press(turning):
+            sent.append(turning)
+            a = answers.pop(0) if answers else "yes"
+            if a != "no":
+                state["on"] = turning == "on"
+            return {"ok": a == "yes", "sent": a}
+
+        async def flip():
+            raise AssertionError("the flip button is not for this heater")
+
+        g = hub.HeatGuard(flip, None, None, press_exact=press)
+        g.GAP_SEC = 0
+        self.assertTrue(g.certain)
+        answers[:] = ["no", "yes"]
+        await g.start(85)
+        self.assertEqual((state["on"], g.on, sent), (True, True, ["on", "on"]))
+        answers[:] = ["maybe", "yes"]
+        await g.stop()
+        self.assertEqual((state["on"], g.on), (False, False))
+        await g.stop(make_sure=True)
+        self.assertFalse(state["on"], "off twice is still off")
+        self.assertEqual(sent[-1], "off")
+
+
+class TvByRemote(unittest.IsolatedAsyncioTestCase):
+    def tv(self, *slots, on=False, saved=None):
+        self.state = {"on": on}
+
+        def device(slot):
+            self.state["on"] = not self.state["on"] if slot == "tv_power" else slot == "tv_on"
+
+        self.now = 1_800_000_000.0
+        self.puck = Puck(slots, device)
+        return hub.RemoteTv(self.puck, None, saved, clock=lambda: self.now)
+
+    async def test_a_dark_tv_is_never_turned_on_by_turning_it_off(self):
+        t = self.tv("tv_power", on=False)
+        res = await t.power(False)
+        self.assertFalse(res["ok"])
+        self.assertEqual(self.puck.sent, [], "nobody said the TV is on, so nothing is pressed")
+        t.confirm(False)
+        await t.power(False)
+        self.assertEqual(self.puck.sent, [])
+
+    async def test_off_goes_out_once_when_a_person_said_it_is_on(self):
+        t = self.tv("tv_power", on=True)
+        t.confirm(True)
+        await t.power(False)
+        await t.power(False)
+        self.assertEqual((self.puck.sent, self.state["on"]), (["tv_power"], False))
+
+    async def test_no_answer_after_the_press_means_it_is_not_known_any_more(self):
+        t = self.tv("tv_power", on=True)
+        t.confirm(True)
+        self.puck.answers = "maybe"
+        await t.power(False)
+        self.assertIsNone(t.on)
+        await t.power(False)
+        self.assertEqual(self.puck.sent, ["tv_power"], "it is not pressed a second time")
+
+    async def test_puck_not_reached_keeps_what_was_known_so_it_can_try_again(self):
+        t = self.tv("tv_power", on=True)
+        t.confirm(True)
+        self.puck.answers = "no"
+        await t.power(False)
+        self.puck.answers = "yes"
+        await t.power(False)
+        self.assertFalse(self.state["on"])
+
+    async def test_yesterdays_answer_does_not_count(self):
+        t = self.tv("tv_power", on=False)
+        t.confirm(True)
+        self.now += 17 * 3600
+        await t.power(False)
+        self.assertEqual(self.puck.sent, [])
+
+    async def test_a_real_off_button_needs_no_answer(self):
+        t = self.tv("tv_on", "tv_off", on=True)
+        self.assertTrue(t.certain)
+        await t.power(False)
+        self.assertFalse(self.state["on"])
+        again = hub.RemoteTv(self.puck, None, t.to_save(), clock=lambda: self.now)
+        self.assertFalse(again.on)
+
+
 class Heat(unittest.IsolatedAsyncioTestCase):
     async def test_own_timer_then_all_off_leaves_it_off(self):
         h = Heater(); g = h.guard()

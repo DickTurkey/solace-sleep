@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../../src/worker.js';
+import { BEFORE_SETUP, OLD_STARTS } from '../../src/before.js';
+import { complete } from '../../public/js/settings.js';
 
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../../migrations/0001_init.sql', import.meta.url), 'utf8'));
@@ -59,6 +61,8 @@ const ctx = { waitUntil: (p) => p?.catch?.(() => {}) };
 const call = (path, init, as = '') => worker.fetch(new Request(`http://localhost:8799${path}`, { ...init, headers: { 'content-type': 'application/json', cookie: as, 'cf-connecting-ip': '1.1.1.1' } }), env, ctx);
 const made = await call('/api/auth/signup', { method: 'POST', body: JSON.stringify({ email: 'owner@example.test', password: 'test-only-pin' }) });
 const cookie = made.headers.get('set-cookie').split(';')[0];
+// The owner's account is from before the guided setup, like the real one.
+db.prepare('UPDATE user_settings SET settings_json = ?').run(JSON.stringify(complete({ ...OLD_STARTS, ...BEFORE_SETUP })));
 const seed = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], 'utf8')) : [];
 for (const n of seed) await call('/api/sessions', { method: 'POST', body: JSON.stringify(n) }, cookie);
 
@@ -71,6 +75,6 @@ createServer(async (req, res) => {
   }
   if (req.url === '/enter') return res.writeHead(302, { 'set-cookie': `${cookie}; Path=/`, location: '/' }).end();
   const r = await worker.fetch(new Request(`http://localhost:8799${req.url}`, { method: req.method, headers: { ...req.headers, 'cf-connecting-ip': '1.1.1.1' }, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) }), env, ctx).catch((e) => new Response(String(e.stack), { status: 500 }));
-  res.writeHead(r.status, Object.fromEntries(r.headers));
+  res.writeHead(r.status, { ...Object.fromEntries(r.headers), ...(r.headers.getSetCookie().length ? { 'set-cookie': r.headers.getSetCookie() } : {}) });
   res.end(Buffer.from(await r.arrayBuffer()));
 }).listen(8799, '127.0.0.1', () => console.log('pretend site on 8799'));

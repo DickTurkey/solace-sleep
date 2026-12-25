@@ -1,6 +1,7 @@
 /**
- * worker.js - The website's server: sign-in, his settings, his nights, the line to the bedroom PC,
- * and the popup on his phone. One owner. Everything runs on Cloudflare's free plan.
+ * worker.js - The website's server: sign-in, settings, nights, the line to the bedroom PC, and the popup
+ * on the phone. The first account is the owner. Others only come in with an invite from the owner, and every
+ * account sees nothing but its own. Everything runs on Cloudflare's free plan.
  *
  * What it never keeps: heart rate. The bedroom PC does not send it and anything named like it is
  * thrown away here as well.
@@ -9,6 +10,7 @@
 import { complete, withChange, LATEST_HUB_BUILD, SETTINGS_REV } from '../public/js/settings.js';
 import { buildZipArchive, generateQrSvg } from './files.js';
 import { gatePage } from './gate.js';
+import { BEFORE_SETUP, OLD_STARTS } from './before.js';
 import { RELEASE } from './release.js';
 import { alarmMessage, isPushAddress, newKeys, send } from './push.js';
 
@@ -210,7 +212,7 @@ async function knownCookie(request, env, userId) {
 // ---------- small things that need remembering ----------
 
 let tablesReady = null;
-const SAFE_COPY = 'before_20261225';
+const SAFE_COPY = 'before_setup'; // the version before that made before_20261225, which stays
 const COPIED = ['users', 'user_settings', 'ir_codes', 'sleep_sessions'];
 /** New tables are made on first use, because publishing the site does not run database scripts. */
 function ready(env) {
@@ -227,9 +229,12 @@ function ready(env) {
     // Write down every starting value a person has been living with, so a later version can start others differently.
     const key = `settled:${SETTINGS_REV}`;
     if (await env.DB.prepare('SELECT 1 AS one FROM site_state WHERE key = ?').bind(key).first()) return;
-    const { results } = await env.DB.prepare('SELECT user_id, settings_json FROM user_settings').all();
+    const { results } = await env.DB.prepare('SELECT u.id AS user_id, s.settings_json FROM users u LEFT JOIN user_settings s ON s.user_id = u.id').all();
     for (const row of results || []) {
-      await env.DB.prepare('UPDATE user_settings SET settings_json = ? WHERE user_id = ? AND settings_json = ?').bind(JSON.stringify(complete(row.settings_json)), row.user_id, row.settings_json).run();
+      const had = parseOr(row.settings_json, {});
+      const now = JSON.stringify(complete(had.has ? had : { ...OLD_STARTS, ...had, ...BEFORE_SETUP }));
+      if (row.settings_json) await env.DB.prepare('UPDATE user_settings SET settings_json = ? WHERE user_id = ? AND settings_json = ?').bind(now, row.user_id, row.settings_json).run();
+      else await env.DB.prepare('INSERT OR IGNORE INTO user_settings (user_id, settings_json) VALUES (?, ?)').bind(row.user_id, now).run();
     }
     await env.DB.prepare('INSERT OR IGNORE INTO site_state (key, value, at) VALUES (?, ?, ?)').bind(key, '{}', Date.now()).run();
   })().catch((e) => {
@@ -286,15 +291,16 @@ const rungHere = new Set();
 /** One popup per alarm, however many times it is reported (by the page and by the bedroom PC). */
 async function ring(env, userId, alarmId) {
   const id = String(alarmId || '').slice(0, 120);
-  if (!id || rungHere.has(id)) return { already: true };
-  rungHere.add(id);
+  const mine = `${userId}:${id}`; // two people may well have the same wake time
+  if (!id || rungHere.has(mine)) return { already: true };
+  rungHere.add(mine);
   try {
-    if (!(await firstTime(env, `alarm:${id}`))) return { already: true };
+    if (!(await firstTime(env, `alarm:${mine}`))) return { already: true };
     const out = await pushToAll(env, userId, (site) => alarmMessage(site, id), { topic: 'alarm', ttlSec: 1200 });
     await env.DB.prepare("DELETE FROM site_state WHERE (key LIKE 'alarm:%' OR key LIKE 'login:%' OR key LIKE 'guesses:%') AND at < ?").bind(Date.now() - 3 * 86400000).run();
     return out;
   } catch (e) {
-    rungHere.delete(id);
+    rungHere.delete(mine);
     throw e;
   }
 }
@@ -322,7 +328,7 @@ function settingsForHub(settings, hubBuild) {
   const once = settings.tonightWakeOverride;
   if (!once || hubBuild >= 2026122500) return settings;
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: settings.timeZone || 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    timeZone: settings.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(new Date());
   const get = (t) => parts.find((p) => p.type === t)?.value;
   const today = `${get('year')}-${get('month')}-${get('day')}`;
@@ -336,28 +342,33 @@ function settingsForHub(settings, hubBuild) {
 }
 
 // The PC reports every 2 seconds. Writing each one would eat half of the free plan, so only changes are written.
-let lastBeat = { user: null, key: '', at: 0 };
+const lastBeat = new Map();
 const JITTER = ['schedulerLocalTime', 'hrAgeSec', 'packetSeq', 'movement', 'br', 'nextScheduledSummary'];
 async function keepStatus(env, userId, status) {
   const steady = { ...status };
   for (const k of JITTER) delete steady[k];
   const key = JSON.stringify(steady);
   const now = Date.now();
-  if (lastBeat.user === userId && lastBeat.key === key && now - lastBeat.at < 20000) return;
+  const last = lastBeat.get(userId);
+  if (last && last.key === key && now - last.at < 20000) return;
   await env.DB.prepare(
     `INSERT INTO hub_status (user_id, status_json, last_seen_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(user_id) DO UPDATE SET status_json = excluded.status_json, last_seen_at = datetime('now')`
   )
     .bind(userId, JSON.stringify(status))
     .run();
-  lastBeat = { user: userId, key, at: now };
+  lastBeat.set(userId, { key, at: now });
 }
 
 async function readSettings(env, userId) {
   const row = await env.DB.prepare('SELECT settings_json, updated_at FROM user_settings WHERE user_id = ?').bind(userId).first();
   return { settings: complete(row?.settings_json), updatedAt: row?.updated_at || null };
 }
-const publicUser = (u) => ({ id: u.id, email: u.email, displayName: u.display_name, hubToken: u.hub_token });
+/** The first account that was made. */
+async function ownerId(env) {
+  return (await env.DB.prepare('SELECT id FROM users ORDER BY created_at, rowid LIMIT 1').first())?.id || null;
+}
+const publicUser = async (env, u) => ({ id: u.id, email: u.email, displayName: u.display_name, hubToken: u.hub_token, owner: u.id === (await ownerId(env)) });
 
 // ---------- pages and files ----------
 
@@ -368,15 +379,16 @@ async function pages(request, env, url) {
   const user = env.DB ? await getAuthenticatedUser(request, env).catch(() => null) : null;
   if (!user) {
     if (/\.\w{2,5}$/.test(pathname) && !pathname.endsWith('.html')) return text('Private', 401);
-    let ownerExists = false;
+    let kind = 'signin';
     try {
-      ownerExists = Number((await env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first())?.cnt || 0) >= 1;
+      if (!(await ownerId(env))) kind = 'first';
     } catch {}
-    return new Response(gatePage(ownerExists), {
+    if (kind === 'signin' && pathname === '/join') kind = 'join';
+    return new Response(gatePage(kind), {
       headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store', 'x-solace-gate': '1', ...PRIVATE_HEADERS },
     });
   }
-  if (pathname === '/signin') return withPrivateHeaders(Response.redirect(new URL('/', url).toString(), 302));
+  if (pathname === '/signin' || pathname === '/join') return withPrivateHeaders(Response.redirect(new URL('/', url).toString(), 302));
   if (pathname === '/downloads' || pathname === '/downloads/') return withPrivateHeaders(Response.redirect(new URL('/download', url).toString(), 302));
   const res = await env.ASSETS.fetch(request);
   if (/\.(js|css|json|py|txt)$/.test(pathname)) return withPrivateHeaders(res, { 'cache-control': 'private, no-cache' });
@@ -388,7 +400,7 @@ async function hubZip(request, env, user, url) {
   const list = [
     ['Install_Windows.bat', true, false], ['Start_Solace_Hub.bat', true, false], ['Start_Solace_Background.vbs', true, false],
     ['Stop_Solace_Hub.vbs', true, false], ['Start_Solace_Hub.command', false, true], ['requirements.txt', false, false],
-    ['solace_hub.py', false, true], ['README.txt', true, false],
+    ['solace_hub.py', false, true], ['solace_lamps.py', false, false], ['solace_radar.py', false, false], ['README.txt', true, false],
   ];
   const entries = [];
   for (const [file, crlf, executable] of list) {
@@ -431,23 +443,62 @@ async function login(request, env) {
   ]);
   logEvent('auth.login', { userId: user.id });
   const { settings, updatedAt } = await readSettings(env, user.id);
-  return withCookies(json({ user: publicUser(user), settings, settingsUpdatedAt: updatedAt }), buildSessionCookie(token, request), await knownCookie(request, env, user.id));
+  return withCookies(json({ user: await publicUser(env, user), settings, settingsUpdatedAt: updatedAt }), buildSessionCookie(token, request), await knownCookie(request, env, user.id));
 }
 
+// ---------- invites ----------
+
+const INVITE_DAYS = 7;
+const inviteKey = async (code) => `invite:${await fingerprint(code)}`;
+
+/** The code is only in the link. What is kept is its fingerprint, so nobody can read an open invite out of the database. */
+async function makeInvite(env, origin) {
+  const code = randomHex(20);
+  await env.DB.prepare("DELETE FROM site_state WHERE key LIKE 'invite:%' AND at < ?").bind(Date.now() - INVITE_DAYS * DAY_MS).run();
+  await setState(env, await inviteKey(code), {});
+  // After the #, so it never reaches a server log.
+  return { link: `${origin}/join#${code}`, days: INVITE_DAYS };
+}
+async function people(env) {
+  const [open, others] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM site_state WHERE key LIKE 'invite:%' AND at >= ?").bind(Date.now() - INVITE_DAYS * DAY_MS).first(),
+    env.DB.prepare('SELECT id, display_name, created_at FROM users ORDER BY created_at, rowid').all(),
+  ]);
+  return { openInvites: Number(open?.n || 0), people: (others.results || []).slice(1).map((u) => ({ name: u.display_name, since: u.created_at })) };
+}
+
+const EASY_PIN = /^(.)\1+$|^(0?123456789?0?|0?12345678|1234567|123456|654321|abcdef|password|qwerty)$/i;
+
 async function signup(request, env) {
-  // One owner. Once that account exists nobody can make another.
-  const count = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first();
-  if (Number(count?.cnt || 0) >= 1) return json({ error: 'This is a private system. Please sign in.' }, 403);
+  const first = !(await ownerId(env));
   const body = await readBody(request);
-  const email = String(body.email || '').trim().toLowerCase();
-  const pin = String(body.password || '');
-  if (!email || email.length > 160) return json({ error: 'Please enter a username.' }, 400);
-  if (pin.length < 6 || pin.length > 128) return json({ error: 'Please choose a PIN with at least 6 characters.' }, 400);
+  let key = null;
+  if (!first) {
+    const code = String(body.invite || '').trim();
+    if (!code) return json({ error: 'This is a private system. Please sign in.' }, 403);
+    const ip = request.headers.get('cf-connecting-ip') || 'local';
+    if ((await countUp(env, `login:${ip}`, WAIT_MS)) > TRIES) return json({ error: 'Too many tries. Please wait 15 minutes.' }, 429);
+    key = await inviteKey(code);
+    const open = await env.DB.prepare('SELECT 1 AS one FROM site_state WHERE key = ? AND at >= ?').bind(key, Date.now() - INVITE_DAYS * DAY_MS).first();
+    if (!open) return json({ error: 'This invite was used already or is too old. Ask for a new one.' }, 403);
+  }
+  const email = String(body.email || body.username || '').trim().toLowerCase();
   const displayName = String(body.displayName || email.split('@')[0]).trim().slice(0, 60);
+  const pin = String(body.password || body.pin || '').trim();
+  if (!email || email.length > 160) return json({ error: 'Please choose a username.' }, 400);
+  if (pin.length < 6 || pin.length > 128) return json({ error: 'Please choose a PIN with at least 6 characters.' }, 400);
+  if (EASY_PIN.test(pin)) return json({ error: 'That PIN is one of the first anybody would try. Please choose another.' }, 400);
+  // Signing in goes by either name, so neither may belong to somebody already.
+  const taken = await env.DB.prepare('SELECT 1 AS one FROM users WHERE LOWER(email) IN (?1, ?2) OR LOWER(display_name) IN (?1, ?2)').bind(email, displayName.toLowerCase()).first();
+  if (taken) return json({ error: 'That name is taken. Please choose another.' }, 409);
+  // An invite works once, also when two people open it at the same moment.
+  if (key && !Number((await env.DB.prepare('DELETE FROM site_state WHERE key = ?').bind(key).run())?.meta?.changes || 0)) {
+    return json({ error: 'This invite was used already. Ask for a new one.' }, 403);
+  }
   const user = { id: `usr_${randomHex(12)}`, email, display_name: displayName, hub_token: `solace_hub_${randomHex(20)}` };
   const salt = randomHex(16);
   const token = randomHex(32);
-  const settings = complete({});
+  const settings = complete({ timeZone: String(body.timeZone || '').slice(0, 60) });
   await env.DB.batch([
     env.DB.prepare('INSERT INTO users (id, email, display_name, password_hash, password_salt, hub_token) VALUES (?, ?, ?, ?, ?, ?)').bind(
       user.id, email, displayName, await hashPassword(pin, salt), salt, user.hub_token
@@ -455,7 +506,26 @@ async function signup(request, env) {
     env.DB.prepare('INSERT INTO user_settings (user_id, settings_json) VALUES (?, ?)').bind(user.id, JSON.stringify(settings)),
     env.DB.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', '+${SESSION_DAYS} days'))`).bind(token, user.id),
   ]);
-  return json({ user: publicUser(user), settings }, 201, { 'set-cookie': buildSessionCookie(token, request) });
+  logEvent('auth.signup', { userId: user.id });
+  return withCookies(json({ user: await publicUser(env, user), settings }, 201), buildSessionCookie(token, request), await knownCookie(request, env, user.id));
+}
+
+const OWN_TABLES = ['sleep_sessions', 'ir_codes', 'hub_commands', 'hub_status', 'push_subs', 'user_settings', 'sessions'];
+/** Takes an account and everything in it away for good. Asks for the PIN again. Not for the owner, or nobody could invite. */
+async function deleteAccount(request, env, user) {
+  if (user.via !== 'session') return json({ error: 'Please sign in.' }, 401);
+  if (user.id === (await ownerId(env))) return json({ error: 'The owner account can not be deleted here.' }, 403);
+  if ((await countUp(env, `guesses:${user.id}`, DAY_MS)) > STRANGER_TRIES) return json({ error: 'Too many wrong tries. Please try again tomorrow.' }, 429);
+  const row = await env.DB.prepare('SELECT password_hash, password_salt FROM users WHERE id = ?').bind(user.id).first();
+  const given = await hashPassword(String((await readBody(request)).pin || '').trim(), row.password_salt);
+  if (!timingSafeEqual(given, row.password_hash)) return json({ error: 'That is not your PIN.' }, 401);
+  await env.DB.batch([
+    ...OWN_TABLES.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(user.id)),
+    env.DB.prepare('DELETE FROM site_state WHERE key IN (?, ?)').bind(`guesses:${user.id}`, `watch:${user.id}`),
+    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
+  ]);
+  logEvent('auth.deleted', {});
+  return withCookies(json({ ok: true }), buildSessionCookie('', request, 0));
 }
 
 async function heartbeat(request, env, ctx, user) {
@@ -537,7 +607,7 @@ async function api(request, env, ctx, url) {
   if (route === 'GET /api/auth/me') {
     if (!user) return json({ user: null });
     const { settings, updatedAt } = await readSettings(env, user.id);
-    return withCookies(json({ user: publicUser(user), settings, settingsUpdatedAt: updatedAt }), user.via === 'session' && (await knownCookie(request, env, user.id)));
+    return withCookies(json({ user: await publicUser(env, user), settings, settingsUpdatedAt: updatedAt }), user.via === 'session' && (await knownCookie(request, env, user.id)));
   }
   if (route === 'POST /api/auth/logout') {
     const token = parseCookies(request)[SESSION_COOKIE];
@@ -564,6 +634,17 @@ async function api(request, env, ctx, url) {
       await env.DB.prepare('UPDATE users SET hub_token = ? WHERE id = ?').bind(next, user.id).run();
       return json({ hubToken: next });
     }
+
+    // ----- people: only the owner invites, and sees names, never anything of theirs -----
+    case 'GET /api/invites':
+    case 'POST /api/invites':
+    case 'DELETE /api/invites': {
+      if (user.via !== 'session' || user.id !== (await ownerId(env))) return json({ error: 'Only the owner can invite.' }, 403);
+      if (request.method === 'DELETE') await env.DB.prepare("DELETE FROM site_state WHERE key LIKE 'invite:%'").run();
+      return json({ ...(request.method === 'POST' ? await makeInvite(env, url.origin) : {}), ...(await people(env)) });
+    }
+    case 'DELETE /api/account':
+      return deleteAccount(request, env, user);
 
     // ----- settings: only what changed is sent, and only that is touched -----
     case 'GET /api/settings':
@@ -642,7 +723,7 @@ async function api(request, env, ctx, url) {
       await ready(env);
       await env.DB.prepare(
         `INSERT INTO push_subs (endpoint, user_id, p256dh, auth, label, site) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label, site = excluded.site`
+         ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label, site = excluded.site`
       )
         .bind(endpoint, user.id, String(keys.p256dh), String(keys.auth), String(b.label || '').slice(0, 40), url.origin)
         .run();

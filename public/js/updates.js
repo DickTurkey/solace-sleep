@@ -26,10 +26,13 @@ export class Updates {
 
   async start() {
     if (!('serviceWorker' in navigator)) return;
-    const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.controller?.postMessage({ started: RELEASE });
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (had && this.switching) location.reload();
+    navigator.serviceWorker.addEventListener('controllerchange', async () => {
+      if (this.switching) return location.reload(); // this page asked for it
+      // Another window switched. This one still shows the version before, so it follows as soon as nothing is going on here.
+      const use = await this.inUse();
+      this.behind = !!use && use !== `solace-r-${RELEASE}`;
+      this.maybe();
     });
     this.reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => null);
     if (!this.reg) return;
@@ -51,19 +54,30 @@ export class Updates {
     return this.reg?.update().then(() => this.maybe()).catch(() => {});
   }
 
+  /** Which copy the browser opens this page from now. */
+  inUse() {
+    return new Promise((ok) => {
+      const line = new MessageChannel();
+      line.port1.onmessage = (e) => ok(e.data?.use);
+      setTimeout(ok, 5000);
+      navigator.serviceWorker.controller?.postMessage('which', [line.port2]);
+    });
+  }
+
   get waiting() {
     return !!this.reg?.waiting;
   }
 
   maybe(asked = false) {
-    if (!this.waiting || this.switching) return false;
+    if (!(this.waiting || this.behind) || this.switching) return false;
     const { night, sound, link } = this.app;
     const go = mayReload({
       night, sounding: !!sound.trying, settings: link.settings, now: Date.now(), hidden: document.hidden, touchedAt: asked ? 0 : this.touchedAt,
     });
     if (!go) return false;
     this.switching = true;
-    this.reg.waiting.postMessage('switch');
+    if (this.waiting) this.reg.waiting.postMessage('switch');
+    else location.reload();
     setTimeout(() => (this.switching = false), 30000);
     return true;
   }

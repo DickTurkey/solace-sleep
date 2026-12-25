@@ -6,11 +6,13 @@
  * weekendWakeStart, masterAllOff*, deviceSchedules, heatSource, sunset*, sunrise*, rokuTv*, pandoraStationUrl,
  * catPadPlugIp, catPuckIp, acSeasonMode, acDisplayLightOff.
  *
- * A new release never changes a choice he made. New settings only get a starting value.
+ * A new release never changes a choice somebody made. New settings only get a starting value.
+ * A new account starts with an empty room. What is in it is added in the guided setup (`has`), and each part
+ * there also turns its own switch on (lightEnabled, acEnabled, ...). The night only goes by those switches.
  */
 
-export const LATEST_HUB_BUILD = 2026122504;
-export const SETTINGS_REV = 202612260;
+export const LATEST_HUB_BUILD = 2026122505;
+export const SETTINGS_REV = 202612270;
 
 export const WEEK = [
   { key: 'mon', night: 'Sunday night', wake: 'Monday', weekend: false },
@@ -22,22 +24,33 @@ export const WEEK = [
   { key: 'sun', night: 'Saturday night', wake: 'Sunday', weekend: true },
 ];
 
+/** What can be in a room. */
+const NOTHING = { sensor: '', lamp: false, corner: false, puck: false, ac: false, heater: '', downstairs: false, tv: '', plug: false, cats: false, pandora: false };
+const EVERYTHING = { sensor: 'armband', lamp: true, corner: true, puck: true, ac: true, heater: 'fireplace', downstairs: true, tv: 'roku', plug: true, cats: true, pandora: true };
+
 const everyDay = (enabled, onTime, offTime) => ({ enabled, onTime, offTime, days: 'all' });
 
 export const DEFAULT_SETTINGS = {
   settingsRev: SETTINGS_REV,
-  remPlanSeen: false, // he has answered the card with the night for most REM
+  remPlanSeen: false, // the card with the night for most REM was answered
+  setupDone: false,
+  setupStep: '',
+  setupWant: [], // what somebody said they have, before it is set up
+
+  has: NOTHING, // sensor: 'armband' | 'radar', heater: 'fireplace' (I and II) | 'switch' (on and off) | 'flip' (one button), tv: 'roku' | 'remote'
+  names: { heater: 'Heater', downstairs: 'Heat in another room', plug: 'Plug for the night' },
+  acTemps: { cool: null, hold: null, warm: null }, // only for the labels: the remote's own code decides
 
   // Times
   bedtime: '22:30',
-  wakeWindowStart: '06:20',
-  wakeWindowEnd: '06:35',
+  wakeWindowStart: '06:30',
+  wakeWindowEnd: '06:45',
   weekendSleepInEnabled: true,
-  weekendWakeStart: '09:30',
-  weekendExtraHours: 3.1667,
+  weekendWakeStart: '08:00',
+  weekendExtraHours: 1.5,
   tonightWakeOverride: null, // { wakeTime: 'HH:MM', forDate: 'YYYY-MM-DD' }, one night only
-  weeklySchedule: Object.fromEntries(WEEK.map((d) => [d.key, { bedtime: '22:30', wakeTime: d.weekend ? '09:30' : '06:20' }])),
-  timeZone: 'America/Denver',
+  weeklySchedule: Object.fromEntries(WEEK.map((d) => [d.key, { bedtime: '22:30', wakeTime: d.weekend ? '08:00' : '06:30' }])),
+  timeZone: '',
   autoDailySunAndHeat: false,
 
   // Sleep sound
@@ -62,7 +75,7 @@ export const DEFAULT_SETTINGS = {
   morningVolumeBoostPct: 20,
 
   // Lamps
-  lightEnabled: true,
+  lightEnabled: false,
   sunsetDurationMin: 90,
   sunsetStartWarmthK: 2600,
   sunsetStartBriPct: 45,
@@ -78,7 +91,7 @@ export const DEFAULT_SETTINGS = {
   cornerLampSync: true,
 
   // Heat before waking
-  heatEnabled: true,
+  heatEnabled: false,
   heatLeadTimeMin: 20,
   heatSource: 'fireplace_only', // 'ac_heat_only' | 'both_boost'
   heatStrength: 2, // the I or II button on the fireplace remote, used once both are paired
@@ -86,9 +99,10 @@ export const DEFAULT_SETTINGS = {
   heatAcBoostShutoffMin: 10,
 
   // Wall unit
-  acEnabled: true,
+  acEnabled: false,
   acSeasonMode: 'summer_cool', // 'winter_heat_hold'
-  acCoolOnSleep: false,
+  acCoolAtBed: false, // the AC starts by itself at bedtime, and goes off in the morning
+  acCoolOnSleep: false, // or once asleep
   acDisplayLightOff: true,
   acColdGuardEnabled: true,
   acColdGuardAction: 'step_up',
@@ -101,12 +115,12 @@ export const DEFAULT_SETTINGS = {
   bedPadAutoOffBeforeWakeMin: 20,
 
   // Downstairs
-  downstairsHeatEnabled: true,
+  downstairsHeatEnabled: false,
   downstairsHeatLeadTimeMin: 10,
   downstairsHeatAutoOffAfterWakeMin: 20,
 
   // TV
-  rokuTvEnabled: true,
+  rokuTvEnabled: false,
   rokuTvIp: '',
   rokuTvNightModeAtBedtime: false,
   rokuTvAutoOffOnSleep: true,
@@ -118,7 +132,7 @@ export const DEFAULT_SETTINGS = {
   rokuTvStepDelayMs: 650,
 
   // Morning music
-  pandoraEnabled: true,
+  pandoraEnabled: false,
   pandoraStationUrl: '',
   pandoraTriggerOnMoving: true,
   pandoraTriggerOnBandOff: true,
@@ -126,8 +140,8 @@ export const DEFAULT_SETTINGS = {
   pcSpeakerVolumePct: 55,
 
   // Everything off in the morning
-  masterAllOffEnabled: true,
-  masterAllOffTime: '07:20',
+  masterAllOffEnabled: false,
+  masterAllOffTime: '09:00',
   masterAllOffDays: 'all',
   masterAllOffTargets: { heat: true, ac: true, downstairs: true, bedPad: true, catPad: true, light: true, tv: true, music: true },
 
@@ -144,10 +158,11 @@ export const DEFAULT_SETTINGS = {
   },
 
   // Cat room
-  catPadEnabled: true,
+  catPadEnabled: false,
   catPadAutoOnAtBedtime: true,
   catPadAutoOffAtWake: true,
   catPadPlugIp: '',
+  nightPlugName: '', // to find that plug again when it has a new address
   catPuckIp: '',
   catMusicMode: 'purr_nursing_harp',
   catMusicVolumePct: 28,
@@ -164,7 +179,7 @@ export const DEFAULT_SETTINGS = {
 const CLOCK = /^\d{1,2}:\d{2}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-const NESTED = ['masterAllOffTargets', 'deviceSchedules', 'weeklySchedule'];
+export const NESTED = ['masterAllOffTargets', 'deviceSchedules', 'weeklySchedule', 'has', 'names', 'acTemps'];
 
 const LIMITS = {
   onsetVolumePct: [1, 100], allNightWhisperFloorPct: [25, 85], onsetFadeOutSec: [5, 1200], syncedPacerDepthPct: [10, 75],
@@ -193,13 +208,20 @@ export function complete(raw) {
   out.onsetSoundMode = OLD_SOUNDS[out.onsetSoundMode] || out.onsetSoundMode;
   if (out.syncedPacerStyle === 'cardiac_pendulum') out.syncedPacerStyle = 'singing_bowl_halo';
 
+  // Accounts from before devices could be picked: all of it is there, and there is nothing to set up.
+  const older = !isObject(given.has) && Number(given.settingsRev || 0) > 0;
+  out.has = { ...(older ? EVERYTHING : NOTHING), ...(isObject(given.has) ? given.has : {}) };
+  if (older) out.setupDone = true;
+  for (const k of ['names', 'acTemps']) out[k] = { ...DEFAULT_SETTINGS[k], ...(isObject(given[k]) ? given[k] : {}) };
+  for (const k of Object.keys(out.names)) out.names[k] = String(out.names[k] || DEFAULT_SETTINGS.names[k]).slice(0, 30);
+
   out.masterAllOffTargets = { ...DEFAULT_SETTINGS.masterAllOffTargets, ...(isObject(given.masterAllOffTargets) ? given.masterAllOffTargets : {}) };
   out.deviceSchedules = {};
   for (const [k, d] of Object.entries(DEFAULT_SETTINGS.deviceSchedules)) out.deviceSchedules[k] = { ...d, ...(given.deviceSchedules?.[k] || {}) };
 
   const clock = (v, d) => (CLOCK.test(String(v ?? '')) ? String(v) : d);
   const bed = clock(out.bedtime, '22:30');
-  const weekday = clock(out.wakeWindowStart, '06:20');
+  const weekday = clock(out.wakeWindowStart, DEFAULT_SETTINGS.wakeWindowStart);
   const weekend = out.weekendSleepInEnabled !== false ? clock(out.weekendWakeStart, weekday) : weekday;
   out.weeklySchedule = {};
   for (const d of WEEK) {

@@ -78,7 +78,7 @@ export function nightReport(night, rows = null, extra = {}) {
   });
 
   // Only the bedroom program sees every second, so only its count was good enough.
-  if (useRows && seen >= 0.5 && sleepMin * seen >= 60) {
+  if (useRows && extra.sensor !== 'radar' && seen >= 0.5 && sleepMin * seen >= 60) {
     summary.turns = slots.reduce((a, s) => a + (Number(s?.big) || 0), 0);
     summary.turnsPerHour = Number((summary.turns / ((sleepMin / 60) * seen)).toFixed(1));
   }

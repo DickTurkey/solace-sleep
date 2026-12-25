@@ -405,6 +405,7 @@ export class NightRunner {
     const s = this._tonight();
     const { summary, timeline } = nightReport(night, rows, {
       allNight: s.allNightAudioEnabled !== false,
+      ...(s.has?.sensor === 'radar' ? { sensor: 'radar' } : {}),
       ...(this.test ? { test: this.test } : {}),
       ...(this.soundChanged ? { soundChanged: true } : {}),
     });
