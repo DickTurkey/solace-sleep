@@ -26,6 +26,9 @@ AppSupportURL={#MyAppURL}
 DefaultDirName={localappdata}\Programs\SolaceSleep
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+DisableWelcomePage=no
+DisableDirPage=yes
+DisableReadyPage=yes
 PrivilegesRequired=lowest
 SourceDir=..
 OutputDir=dist_installer
@@ -35,15 +38,27 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
 SetupIconFile=hub\solace.ico
+#if FileExists(AddBackslash(SourcePath) + "wizard.bmp")
+WizardImageFile=hub\wizard.bmp
+WizardSmallImageFile=hub\wizard_small.bmp
+#endif
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\solace.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+WelcomeLabel1=Solace for your bedroom PC
+WelcomeLabel2=This puts one small program on this PC. It talks to your lamps, remotes and armband, plays the sleep sound and wakes you.%n%nInstall it on the PC that stands in the bedroom and stays on at night.%n%nIt takes about a minute. Nothing in your room changes until you press Begin sleep.
+SelectTasksDesc=Two small choices
+SelectTasksLabel2=Leave both on if you are not sure.
+FinishedHeadingLabel=Solace is running
+FinishedLabel=Solace opens next. Sign in once with your name and PIN.%n%nIf you are new, it then goes through your devices with you, one by one, and tries each of them.%n%nUpdates come by themselves later: Solace asks, you press Update.
+
 [Tasks]
-Name: "desktopicon"; Description: "Create a Desktop icon for Solace Sleep"; GroupDescription: "Shortcuts:"
-Name: "startup"; Description: "Start by itself with Windows, so your nights always run"; GroupDescription: "In the background:"
+Name: "desktopicon"; Description: "Solace icon on the desktop"; GroupDescription: "To open it:"
+Name: "startup"; Description: "Start with Windows, so a night also goes on after a restart"; GroupDescription: "In the background:"
 
 [Files]
 Source: "{#HubDir}\SolaceHub.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -72,6 +87,58 @@ Type: files; Name: "{app}\*.part"
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopSolaceHub"
 
 [Code]
+var
+  AboutPage: TWizardPage;
+  Bluetooth, Tips: TNewStaticText;
+  Looked: Boolean;
+
+function IsUpgrade(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{localappdata}\Programs\SolaceSleep\SolaceHub.exe'));
+end;
+
+procedure InitializeWizard();
+begin
+  AboutPage := CreateCustomPage(wpWelcome, 'A look at this PC', 'What Solace needs from it');
+  Bluetooth := TNewStaticText.Create(AboutPage);
+  Bluetooth.Parent := AboutPage.Surface;
+  Bluetooth.AutoSize := False;
+  Bluetooth.WordWrap := True;
+  Bluetooth.SetBounds(0, 0, AboutPage.SurfaceWidth, ScaleY(54));
+  Bluetooth.Font.Style := [fsBold];
+  Bluetooth.Caption := 'Looking for Bluetooth...';
+  Tips := TNewStaticText.Create(AboutPage);
+  Tips.Parent := AboutPage.Surface;
+  Tips.AutoSize := False;
+  Tips.WordWrap := True;
+  Tips.SetBounds(0, ScaleY(62), AboutPage.SurfaceWidth, AboutPage.SurfaceHeight - ScaleY(62));
+  Tips.Caption :=
+    'Same Wi-Fi or router as your lamps, plugs and TV. Otherwise Solace can not find them.' + #13#10#13#10 +
+    'On at night and plugged in. The screen may go dark. Solace keeps the PC awake, but closing the lid of a laptop still puts it to sleep.' + #13#10#13#10 +
+    'If Windows asks whether SolaceHub may use the network, choose Allow, for private networks.';
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = AboutPage.ID) and IsUpgrade();
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Code: Integer;
+begin
+  if (CurPageID <> AboutPage.ID) or Looked or WizardSilent then
+    Exit;
+  Looked := True;
+  WizardForm.Refresh;
+  if Exec('powershell.exe', '-NoProfile -NonInteractive -Command "if (Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue) { exit 0 } else { exit 3 }"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Bluetooth.Caption := 'This PC has Bluetooth. Good, the armband needs it.'
+  else if Code = 3 then
+    Bluetooth.Caption := 'I see no Bluetooth on this PC, or it is switched off. The armband needs it. A Bluetooth USB stick for a few dollars is enough. You can go on and add it later.'
+  else
+    Bluetooth.Caption := 'The armband needs Bluetooth. I could not check whether this PC has it.';
+end;
+
 procedure CleanupPreviousVersions();
 var
   ResultCode: Integer;

@@ -48,7 +48,7 @@ async function ask(method, path, body, { as = 'page', ip = '1.1.1.1' } = {}) {
 }
 const PIN = 'test-only-pin';
 
-test('nobody gets in without signing in, and there can be only one owner', async () => {
+test('nobody gets in without signing in, and nobody makes an account without an invite', async () => {
   assert.equal((await ask('GET', '/js/main.js')).status, 401);
   assert.match((await ask('GET', '/')).data, /Initialize Private Owner Access/);
   assert.equal((await ask('GET', '/api/sessions')).status, 401);
@@ -86,8 +86,8 @@ test('before anything changes there is a copy of what was there, and every start
   const fresh = await import(`../src/worker.js?second=${Date.now()}`);
   const go = (path) => fresh.default.fetch(new Request(`https://solacesleep.us${path}`), { ...env, DB: old }, ctx);
   assert.equal((await (await go('/api/health')).json()).safeCopy, true);
-  assert.equal(old.raw.prepare('SELECT settings_json AS s FROM before_20261225_user_settings').get().s, '{"bedtime":"22:15"}');
-  assert.equal(old.raw.prepare('SELECT COUNT(*) AS c FROM before_20261225_sleep_sessions').get().c, 1);
+  assert.equal(old.raw.prepare('SELECT settings_json AS s FROM before_setup_user_settings').get().s, '{"bedtime":"22:15"}');
+  assert.equal(old.raw.prepare('SELECT COUNT(*) AS c FROM before_setup_sleep_sessions').get().c, 1);
   const now = JSON.parse(old.raw.prepare('SELECT settings_json AS s FROM user_settings').get().s);
   assert.equal(now.bedtime, '22:15');
   assert.equal(Object.keys(now).length, Object.keys(complete({})).length);
@@ -107,7 +107,7 @@ test('two devices changing different settings do not undo each other', async () 
   const { settings } = (await ask('GET', '/api/settings')).data;
   assert.equal(settings.onsetVolumePct, 40);
   assert.deepEqual(settings.weeklySchedule.mon, { bedtime: '22:30', wakeTime: '06:45' });
-  assert.equal(settings.weeklySchedule.tue.wakeTime, '06:20');
+  assert.equal(settings.weeklySchedule.tue.wakeTime, '06:30');
   assert.deepEqual(settings.deviceSchedules.tv, { enabled: true, onTime: '22:30', offTime: '07:00', days: 'all' });
 });
 
@@ -203,6 +203,93 @@ test('the wake sound sends one popup to each phone, once', async () => {
   assert.doesNotMatch(JSON.stringify((await ask('GET', '/api/push')).data), /privateJwk|"d"/);
 });
 
+test('a friend comes in with an invite that works once, starts empty, and nobody sees the other', async () => {
+  const mine = cookie, myHub = hubToken;
+  const invite = await ask('POST', '/api/invites');
+  assert.equal(invite.status, 200);
+  const code = invite.data.link.split('#')[1];
+  assert.equal(invite.data.openInvites, 1);
+  assert.doesNotMatch(JSON.stringify(DB.raw.prepare("SELECT * FROM site_state WHERE key LIKE 'invite:%'").all()), new RegExp(code), 'the code itself is not kept');
+
+  cookie = '';
+  assert.match((await ask('GET', '/join')).data, /Create my account/);
+  const join = (body) => ask('POST', '/api/auth/signup', { username: 'Robin', password: '482915', timeZone: 'America/Chicago', ...body }, { ip: '4.4.4.4' });
+  assert.equal((await join({})).status, 403);
+  assert.equal((await join({ invite: 'nonsense' })).status, 403);
+  assert.equal((await join({ invite: code, username: 'OWNER@example.test' })).status, 409, 'not under a name that is taken');
+  assert.equal((await join({ invite: code, password: '123456' })).status, 400);
+  assert.equal((await join({ invite: code, password: '111111' })).status, 400);
+  const [a, b] = await Promise.all([join({ invite: code }), join({ invite: code, username: 'Robin2' })]);
+  assert.deepEqual([a.status, b.status].sort(), [201, 403], 'one invite, one account');
+  const made = a.status === 201 ? a : b;
+  const s = made.data.settings;
+  assert.equal(made.data.user.owner, false);
+  assert.equal(s.setupDone, false);
+  assert.equal(s.timeZone, 'America/Chicago');
+  for (const [k, v] of Object.entries(s.has)) assert.ok(!v, `${k} is not there yet`);
+  for (const k of ['lightEnabled', 'heatEnabled', 'acEnabled', 'downstairsHeatEnabled', 'rokuTvEnabled', 'pandoraEnabled', 'catPadEnabled', 'masterAllOffEnabled']) assert.equal(s[k], false, k);
+
+  cookie = made.headers.getSetCookie()[0].split(';')[0];
+  hubToken = made.data.user.hubToken;
+  assert.equal((await ask('GET', '/api/invites')).status, 403);
+  assert.equal((await ask('POST', '/api/invites')).status, 403);
+  assert.equal((await ask('POST', '/api/invites', {}, { as: 'hub' })).status, 403);
+  await ask('POST', '/api/sessions', { id: 'friend_night', summary: { v: 2 } });
+  await ask('POST', '/api/ir-codes', { slotKey: 'ac_off', codeB64: 'FRIEND' });
+  await ask('POST', '/api/hub/heartbeat', { status: { hubBuild: 1, place: 'friend' } }, { as: 'hub' });
+  assert.equal((await ask('GET', '/api/sessions')).data.sessions.length, 1);
+
+  // The same wake time in two bedrooms: both phones ring. And a phone rings for whoever is signed in on it.
+  const p256dh = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
+  await ask('POST', '/api/push', { subscription: { endpoint: 'https://web.push.apple.com/robin', keys: { p256dh, auth: 'BTBZMqHH6r4Tts7J_aSIgg' } } });
+  pushed.length = 0;
+  await ask('POST', '/api/alarm', { id: 'night_1_x' });
+  assert.deepEqual(pushed.map((x) => x.url), ['https://web.push.apple.com/robin']);
+
+  const friend = cookie;
+  cookie = mine; hubToken = myHub;
+  assert.ok(!(await ask('GET', '/api/sessions')).data.sessions.some((n) => n.id === 'friend_night'));
+  assert.equal((await ask('GET', '/api/sessions/friend_night')).status, 404);
+  assert.doesNotMatch(JSON.stringify((await ask('GET', '/api/ir-codes')).data), /FRIEND/);
+  assert.notEqual((await ask('GET', '/api/hub/status')).data.status?.place, 'friend');
+  const seen = (await ask('GET', '/api/invites')).data;
+  assert.equal(seen.openInvites, 0);
+  assert.deepEqual(Object.keys(seen.people[0]), ['name', 'since'], 'names only');
+  assert.equal((await ask('GET', '/api/auth/me')).data.user.owner, true);
+
+  // Leaving takes everything along, and only what is theirs.
+  assert.equal((await ask('DELETE', '/api/account', { pin: PIN })).status, 403, 'the owner stays');
+  const nights = DB.raw.prepare('SELECT COUNT(*) AS n FROM sleep_sessions').get().n;
+  cookie = friend;
+  assert.equal((await ask('DELETE', '/api/account', { pin: '000000' })).status, 401);
+  assert.equal((await ask('DELETE', '/api/account', { pin: '482915' })).status, 200);
+  assert.equal((await ask('GET', '/api/sessions')).status, 401);
+  assert.equal(DB.raw.prepare('SELECT COUNT(*) AS n FROM sleep_sessions').get().n, nights - 1);
+  cookie = mine;
+  assert.equal((await ask('GET', '/api/auth/me')).data.user.owner, true);
+});
+
+test('his account from before keeps every value it was living with', async () => {
+  const old = pretendD1();
+  const had = { settingsRev: 202612260, bedtime: '22:15', wakeWindowStart: '06:20', weekendWakeStart: '09:30', acEnabled: false, heatStrength: 1, scenes: [{ id: 'a', name: 'A' }] };
+  old.raw.exec("INSERT INTO users VALUES ('u1','a@example.test','A','h','s','solace_hub_1',datetime('now')), ('u2','b@example.test','B','h','s','solace_hub_2',datetime('now'))");
+  old.raw.prepare("INSERT INTO user_settings VALUES ('u1', ?, '2026-12-20')").run(JSON.stringify(had));
+  const fresh = await import(`../src/worker.js?third=${Date.now()}`);
+  await fresh.default.fetch(new Request('https://solacesleep.us/api/health'), { ...env, DB: old }, ctx);
+  const now = JSON.parse(old.raw.prepare("SELECT settings_json AS s FROM user_settings WHERE user_id = 'u1'").get().s);
+  assert.equal(now.setupDone, true);
+  assert.equal(now.has.tv, 'roku');
+  assert.equal(now.names.heater, 'Fireplace heat');
+  assert.deepEqual(now.acTemps, { cool: 60, hold: 60, warm: 68 });
+  assert.equal(now.acEnabled, false, 'his own choice');
+  assert.equal(now.heatStrength, 1);
+  assert.equal(now.masterAllOffTime, '07:20');
+  for (const k of ['lightEnabled', 'heatEnabled', 'downstairsHeatEnabled', 'rokuTvEnabled', 'pandoraEnabled', 'catPadEnabled', 'masterAllOffEnabled']) assert.equal(now[k], true, k);
+  assert.deepEqual(now.weeklySchedule.mon, { bedtime: '22:15', wakeTime: '06:20' });
+  assert.equal(now.weeklySchedule.sun.wakeTime, '09:30');
+  assert.equal(JSON.parse(old.raw.prepare("SELECT settings_json AS s FROM user_settings WHERE user_id = 'u2'").get().s).setupDone, true);
+});
+
 test('the encryption matches the example in the standard (RFC 8291)', async () => {
   const jwkFrom = (pub, d) => {
     const raw = Buffer.from(pub, 'base64url');
@@ -227,4 +314,22 @@ test('the encryption matches the example in the standard (RFC 8291)', async () =
   assert.ok(isPushAddress('https://fcm.googleapis.com/fcm/send/x'));
   assert.ok(!isPushAddress('http://web.push.apple.com/x'));
   assert.ok(!isPushAddress('https://web.push.apple.com.evil.example/x'));
+});
+
+test('a released copy matches its own fingerprints, otherwise phones would refuse it', async (t) => {
+  const { RELEASE } = await import('../src/release.js');
+  if (!RELEASE) return t.skip('not released yet');
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['scripts/release.mjs', '--check'], { cwd: new URL('..', import.meta.url).pathname.replace(/%20/g, ' ') });
+});
+
+test('the download for a Mac holds the same program as Windows gets, with every part it needs', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  for (const f of ['solace_hub.py', 'solace_lamps.py', 'solace_radar.py', 'requirements.txt']) {
+    assert.ok(read(`public/hub-dist/${f}`) === read(`hub/${f}`), `${f} in public/hub-dist is an older one: copy it from hub/`);
+    assert.ok(read('src/worker.js').includes(`['${f}'`), `${f} is not in the download`);
+  }
+  const number = (text, name) => new RegExp(`${name} = (\\d+)`).exec(text)[1];
+  assert.equal(number(read('public/js/settings.js'), 'LATEST_HUB_BUILD'), number(read('hub/solace_hub.py'), 'HUB_BUILD'), 'the app offers the version that was built');
 });

@@ -71,6 +71,6 @@ createServer(async (req, res) => {
   }
   if (req.url === '/enter') return res.writeHead(302, { 'set-cookie': `${cookie}; Path=/`, location: '/' }).end();
   const r = await worker.fetch(new Request(`http://localhost:8799${req.url}`, { method: req.method, headers: { ...req.headers, 'cf-connecting-ip': '1.1.1.1' }, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) }), env, ctx).catch((e) => new Response(String(e.stack), { status: 500 }));
-  res.writeHead(r.status, Object.fromEntries(r.headers));
+  res.writeHead(r.status, { ...Object.fromEntries(r.headers), ...(r.headers.getSetCookie().length ? { 'set-cookie': r.headers.getSetCookie() } : {}) });
   res.end(Buffer.from(await r.arrayBuffer()));
 }).listen(8799, '127.0.0.1', () => console.log('pretend site on 8799'));

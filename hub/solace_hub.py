@@ -13,6 +13,7 @@ Directly controls all bedroom gear over local Wi-Fi & Bluetooth with ZERO third-
 
 import asyncio
 import base64
+import hashlib
 import json
 import math
 import os
@@ -28,7 +29,7 @@ import webbrowser
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from aiohttp import web, ClientSession, ClientTimeout
@@ -55,6 +56,16 @@ try:
 except ImportError:  # the copy for a Mac comes without it
     solace_update = None
 
+try:
+    from solace_lamps import OtherLamps
+except ImportError:  # an older copy for a Mac without the second file
+    OtherLamps = None
+
+try:
+    from solace_radar import Radar
+except ImportError:
+    Radar = None
+
 if getattr(sys, "frozen", False):
     _app_data = os.environ.get("LOCALAPPDATA") or str(Path.home())
     BASE_DIR = Path(_app_data) / "SolaceSleep"
@@ -78,6 +89,8 @@ IR_STORE_FILE = BASE_DIR / "ir_codes_local.json"
 PUCK_IPS_FILE = BASE_DIR / "puck_ips_local.json"
 LIFX_CACHE_FILE = BASE_DIR / "lifx_bulbs_local.json"
 CORNER_LAMP_CACHE_FILE = BASE_DIR / "corner_lamp_ble_local.json"
+OTHER_LAMPS_FILE = BASE_DIR / "other_lamps.json"
+RADAR_FILE = BASE_DIR / "radar.json"
 ROKU_CACHE_FILE = BASE_DIR / "roku_ip_cache.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
@@ -104,7 +117,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026122504
+HUB_BUILD = 2026122505
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -183,7 +196,10 @@ class LifxLanController:
         self._last_order_ts: float = 0.0
         self._as_wanted: Dict[str, float] = {}  # lamp -> last time it was seen exactly as asked
         self.changed_elsewhere = False
+        self.others_shine = lambda: False
         self.lights: Dict[str, Dict[str, Any]] = {}  # mac_hex -> {ip, mac, target, label}
+        self.confirmed: set = set()  # a person said yes to these since the program started
+        self.elsewhere: Dict[str, Dict[str, Any]] = {}  # the same, but a person said: not in the bedroom. Never touched.
         self._source_id = 0x534F4C43  # 'SOLC'
         self._seq = 1
         self._active_ramp_task: Optional[asyncio.Task] = None
@@ -204,7 +220,7 @@ class LifxLanController:
                     mac = str(r.get("mac", "")).strip()
                     if ip and mac:
                         raw_bytes = bytes(int(x, 16) for x in mac.split(":")[:6]) + b"\x00\x00"
-                        self.lights[mac] = {
+                        (self.elsewhere if r.get("elsewhere") else self.lights)[mac] = {
                             "ip": ip,
                             "mac": mac,
                             "target": raw_bytes,
@@ -216,6 +232,7 @@ class LifxLanController:
     def _save_cached_lights(self):
         try:
             rows = [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
+            rows += [{"ip": v["ip"], "mac": v["mac"], "label": v["label"], "elsewhere": True} for v in self.elsewhere.values()]
             LIFX_CACHE_FILE.write_text(json.dumps(rows, indent=2), "utf-8")
         except Exception:
             pass
@@ -294,15 +311,40 @@ class LifxLanController:
 
         if found:
             for mac_hex, entry in found.items():
-                prev = self.lights.get(mac_hex)
+                home = self.elsewhere if mac_hex in self.elsewhere else self.lights
+                prev = home.get(mac_hex)
                 if prev and entry["label"].startswith("LIFX (") and not str(prev.get("label", "")).startswith("LIFX ("):
                     entry["label"] = prev["label"]
-                self.lights[mac_hex] = entry
+                home[mac_hex] = entry
             self._save_cached_lights()
         return [{"ip": v["ip"], "mac": v["mac"], "label": v["label"]} for v in self.lights.values()]
 
+    def in_bedroom(self, mac: str, yes: bool) -> bool:
+        a, b = (self.elsewhere, self.lights) if yes else (self.lights, self.elsewhere)
+        (self.confirmed.add if yes else self.confirmed.discard)(mac)
+        if mac in a:
+            b[mac] = a.pop(mac)
+            self._online_macs.discard(mac)
+            self._save_cached_lights()
+        return mac in b
+
+    def lamp_list(self) -> List[Dict[str, Any]]:
+        return [{"id": f"lifx:{v['mac']}", "brand": "lifx", "name": v["label"], "use": use, "ok": None} for d, use in ((self.lights, True), (self.elsewhere, False)) for v in d.values()]
+
+    def show_red_sync(self, mac: str) -> bool:
+        light = self.lights.get(mac) or self.elsewhere.get(mac)
+        if not light:
+            return False
+        for bri, wait in ((60.0, 2.5), (1.0, 0.0)):
+            self._send_to_light(light, 102, struct.pack("<BHHHHI", 0, 0, 65535, int(bri / 100 * 65535), 1500, 600))
+            self._send_to_light(light, 117, struct.pack("<HI", 65535, 600))
+            time.sleep(wait)
+        return True
+
     def _send_to_all(self, msg_type: int, payload: bytes, also_broadcast: bool = True):
         if not self.lights:
+            if self.others_shine() or self.elsewhere:
+                return  # the lamps here are of another brand, and searching takes a second each time
             self.discover_sync(1.1)
         lan_ip = _get_local_lan_ip() or ""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -320,7 +362,7 @@ class LifxLanController:
                         sock.sendto(pkt, (light["ip"], LIFX_PORT))
                     if _rep == 0:
                         time.sleep(0.02)
-            if also_broadcast or not self.lights:
+            if (also_broadcast or not self.lights) and not self.elsewhere:  # a call to all would reach the other rooms
                 pkt = self._build_packet(msg_type, payload, tagged=True)
                 if lan_ip and lan_ip.count(".") == 3:
                     sock.sendto(pkt, (".".join(lan_ip.split(".")[:3]) + ".255", LIFX_PORT))
@@ -343,7 +385,7 @@ class LifxLanController:
                 sock.sendto(pkt, (light["ip"], LIFX_PORT))
                 if _rep == 0:
                     time.sleep(0.02)
-            if also_broadcast:
+            if also_broadcast and not self.elsewhere:
                 bpkt = self._build_packet(msg_type, payload, tagged=True)
                 if lan_ip and lan_ip.count(".") == 3:
                     sock.sendto(bpkt, (".".join(lan_ip.split(".")[:3]) + ".255", LIFX_PORT))
@@ -541,6 +583,8 @@ class LifxLanController:
                             target = data[8:16]
                             mac_hex = target[:6].hex(":")
                             hue_u16, sat_u16, bri_u16, kel_u16, _dim, pwr_u16 = struct.unpack_from("<HHHHHH", data, 36)
+                            if mac_hex in self.elsewhere:
+                                continue
                             if mac_hex not in self.lights:
                                 self.lights[mac_hex] = {
                                     "ip": addr[0],
@@ -977,7 +1021,7 @@ class CornerBleLampController:
             "ok": False,
             "connected": False,
             "candidates": self.last_candidates,
-            "message": "No Alfolive lamp matched automatically yet. Close the Alfolive app on your phone so the lamp advertises on Bluetooth, or pick your lamp from the nearby Bluetooth list.",
+            "message": "No Bluetooth lamp found by itself. Close the lamp's own app on your phone and try again, or pick it from the list.",
         }
 
     def _detect_profile_from_services(self, client: Any):
@@ -1370,10 +1414,10 @@ class BestConPuckController:
 
     def setup_wifi_sync(self, ssid: str, password: str, security_mode: int = 3) -> Dict[str, Any]:
         if broadlink is None:
-            return {"ok": False, "message": "Install python-broadlink first (run Install_Windows.bat)."}
+            return {"ok": False, "message": "This copy of the program is missing its part for the remote puck. Install Solace again."}
         try:
             broadlink.setup(ssid, password, security_mode)
-            return {"ok": True, "message": "Wi-Fi credentials sent to your BestCon puck!"}
+            return {"ok": True, "message": "The puck has your Wi-Fi now."}
         except Exception as exc:
             return {"ok": False, "message": f"Wi-Fi setup failed: {exc}"}
 
@@ -1382,7 +1426,7 @@ class BestConPuckController:
             self.discover_sync(3)
         target_dev = self._pick_device_for_slot(slot_key, device_group)
         if not target_dev:
-            return {"ok": False, "message": "BestCon puck not found on Wi-Fi yet. Run Find Puck first."}
+            return {"ok": False, "message": "The remote puck does not answer. Is it plugged in and on your Wi-Fi?"}
 
         try:
             target_dev.enter_learning()
@@ -1403,7 +1447,7 @@ class BestConPuckController:
                         return {"ok": True, "slotKey": slot_key, "codeB64": b64}
                 except Exception:
                     continue
-            return {"ok": False, "message": "Timed out waiting for remote button press — try again closer to the puck."}
+            return {"ok": False, "message": "I did not see a press. Go closer to the puck and try again."}
         except Exception as exc:
             return {"ok": False, "message": f"Learning error: {exc}"}
 
@@ -1418,7 +1462,7 @@ class BestConPuckController:
             self.discover_sync(3)
         target_dev = self._pick_device_for_slot(slot_key, entry.get("deviceGroup", ""))
         if not target_dev:
-            return {"ok": False, "message": "BestCon puck not found on Wi-Fi."}
+            return {"ok": False, "message": "The remote puck does not answer on Wi-Fi."}
         try:
             raw = base64.b64decode(entry["codeB64"])
             target_dev.send_data(raw)
@@ -1502,6 +1546,7 @@ class HeatGuard:
     off when it is already on that strength, and switches when it is on the other one. So, wherever the heater
     was, "I, II" always ends on II, and "I, II, II" always ends off. A sequence that was cut short can simply
     be done again. This needs the fireplace itself (the red button) to be on.
+    A heater whose remote has one button for on and another for off is certain as well: `press_exact`.
     """
 
     MAX_ON_MIN = 180
@@ -1512,8 +1557,10 @@ class HeatGuard:
     TRIES = 3
     SURE_FOR_SEC = 120
 
-    def __init__(self, press, save=None, saved: Optional[Dict[str, Any]] = None, clock=time.time, press_level=None, has_levels=None):
+    def __init__(self, press, save=None, saved: Optional[Dict[str, Any]] = None, clock=time.time, press_level=None, has_levels=None, press_exact=None, has_exact=None):
         self._press = press
+        self._press_exact = press_exact  # async, takes "on" or "off": a remote with a button for each
+        self._has_exact = has_exact or (lambda: press_exact is not None)
         self._press_level = press_level  # async, takes 1 or 2
         self._has_levels = has_levels or (lambda: press_level is not None)
         self.level = 2  # the strength it goes on with
@@ -1543,7 +1590,11 @@ class HeatGuard:
 
     @property
     def certain(self) -> bool:
-        return bool(self._press_level and self._has_levels())
+        return self.exact or bool(self._press_level and self._has_levels())
+
+    @property
+    def exact(self) -> bool:
+        return bool(self._press_exact and self._has_exact())
 
     def to_save(self) -> Dict[str, Any]:
         return {
@@ -1572,6 +1623,17 @@ class HeatGuard:
         """To on or off. "yes", "no" (certainly nothing happened) or "maybe"."""
         if not self.certain:
             return await self._press_once(turning, self._press)
+        if self.exact:
+            touched = False
+            for attempt in range(self.TRIES):
+                if attempt:
+                    await asyncio.sleep(self.GAP_SEC)
+                sent = await self._press_once(turning, lambda: self._press_exact(turning))
+                touched = touched or sent != "no"
+                if sent == "yes":
+                    self._sure_at = self._clock()
+                    return "yes"
+            return "maybe" if touched else "no"
         want = 1 if self.level == 1 else 2
         steps = [3 - want, want] + ([want] if turning == "off" else [])
         touched = False
@@ -1705,6 +1767,7 @@ class KasaSmartPlugController:
     def __init__(self):
         self.plugs: Dict[str, Dict[str, Any]] = {}  # ip -> {ip, alias, is_on}
         self.cat_plug_ip: Optional[str] = None
+        self.night_plug_name: Callable[[], str] = lambda: ""
 
     async def discover(self) -> List[Dict[str, Any]]:
         if KasaDiscover is None:
@@ -1715,6 +1778,8 @@ class KasaSmartPlugController:
             for ip, dev in found.items():
                 try:
                     await dev.update()
+                    if getattr(getattr(dev, "device_type", None), "name", "Plug") in ("Bulb", "LightStrip", "Dimmer", "WallSwitch", "Camera", "Hub"):
+                        continue
                     alias = getattr(dev, "alias", f"Kasa Plug ({ip})")
                     is_on = bool(getattr(dev, "is_on", False))
                     self.plugs[ip] = {"ip": ip, "alias": alias, "isOn": is_on}
@@ -1735,14 +1800,23 @@ class KasaSmartPlugController:
         return res
 
     async def set_cat_pad(self, turn_on: bool, explicit_ip: str = "") -> Dict[str, Any]:
+        res = await self._set_cat_pad(turn_on, explicit_ip)
+        name = self.night_plug_name()
+        if res.get("ok") or not name or KasaSmartPlug is None:
+            return res
+        # The router may have given it another address: look for it by its name.
+        now = next((p["ip"] for p in await self.discover() if p["alias"] == name), None)
+        return await self._set_cat_pad(turn_on, now) if now and now != explicit_ip.strip() else res
+
+    async def _set_cat_pad(self, turn_on: bool, explicit_ip: str = "") -> Dict[str, Any]:
         if KasaSmartPlug is None:
-            return {"ok": False, "message": "Install python-kasa (re-run Install_Windows.bat) to control Kasa plugs."}
+            return {"ok": False, "message": "This copy of the program is missing its part for smart plugs. Install Solace again."}
         target_ip = explicit_ip.strip() or self.cat_plug_ip
         if not target_ip:
             await self.discover()
             target_ip = self.cat_plug_ip
         if not target_ip:
-            return {"ok": False, "message": "No Kasa smart plug found on home Wi-Fi yet. Plug it in and tap Find Smart Plugs."}
+            return {"ok": False, "message": "No smart plug found on your Wi-Fi."}
         try:
             plug = KasaSmartPlug(target_ip)
             await plug.update()
@@ -1755,7 +1829,7 @@ class KasaSmartPlugController:
             self.plugs[target_ip] = {"ip": target_ip, "alias": getattr(plug, "alias", "Cat Bed Plug"), "isOn": bool(plug.is_on)}
             return {"ok": True, "ip": target_ip, "isOn": bool(plug.is_on)}
         except Exception as exc:
-            return {"ok": False, "message": f"Kasa plug error: {exc}"}
+            return {"ok": False, "message": "The plug did not answer."}
 
 
 # =============================================================================
@@ -2024,6 +2098,62 @@ class RokuTvController:
             await loop.run_in_executor(None, ir_puck.send_slot_sync, "tv_power")
             return {"ok": macro_res.get("ok", True), "mode": "ir", "restoredAndTurnedOff": True}
         return {"ok": False, "message": "Roku TV not found on Wi-Fi yet. Tap Find Roku TV in Bedroom Hub."}
+
+
+# =============================================================================
+# 2C2. ANY OTHER TV: ONLY ITS REMOTE
+# =============================================================================
+class RemoteTv:
+    """
+    Most TV remotes have one power button that flips, and the TV does not say what it did. Pressing it on a guess
+    would turn a dark TV ON in the middle of the night. So it is only pressed when the TV is known to be on:
+    because a person said so before the night, or because Solace turned it on itself. A remote with a real OFF
+    button (tv_off) needs none of that.
+    """
+
+    FORGET_SEC = 16 * 3600
+
+    def __init__(self, puck, save=None, saved: Optional[Dict[str, Any]] = None, clock=time.time):
+        self._puck, self._save, self._clock = puck, save or (lambda: None), clock
+        d = saved if isinstance(saved, dict) else {}
+        self._on, self.at = d.get("on"), float(d.get("at") or 0)
+
+    @property
+    def on(self) -> Optional[bool]:
+        return self._on if self._clock() - self.at < self.FORGET_SEC else None
+
+    def to_save(self) -> Dict[str, Any]:
+        return {"on": self._on, "at": self.at}
+
+    def _has(self, slot: str) -> bool:
+        return bool((self._puck.codes.get(slot) or {}).get("codeB64"))
+
+    @property
+    def certain(self) -> bool:
+        return self._has("tv_off")
+
+    def confirm(self, on: Optional[bool]) -> Dict[str, Any]:
+        self._on, self.at = on, self._clock()
+        self._save()
+        return {"ok": True, "tvOn": self.on}
+
+    async def power(self, want: bool) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        exact = "tv_on" if want else "tv_off"
+        if self._has(exact):
+            res = await loop.run_in_executor(None, self._puck.send_slot_sync, exact)
+            if res.get("ok"):
+                self.confirm(want)
+            return res
+        if not self._has("tv_power"):
+            return {"ok": False, "message": "The TV's power button is not paired yet."}
+        if self.on is None and not want:
+            return {"ok": False, "unknown": True, "message": "I do not know whether the TV is on, so I left it alone."}
+        if self.on == want:
+            return {"ok": True, "already": True}
+        res = await loop.run_in_executor(None, self._puck.press_toggle_sync, "tv_power")
+        self.confirm(want if res.get("sent") == "yes" else self.on if res.get("sent") == "no" else None)
+        return res
 
 
 # =============================================================================
@@ -3047,6 +3177,45 @@ class CoospoArmbandMonitor:
                 await asyncio.sleep(3.0)
 
 
+def radar_monitor(file: Path):
+    """The radar gives the pulse as a number, averaged over a while. So: no beats, no turns, no breaths from the beats."""
+    if Radar is None:
+        return None
+
+    class RadarMonitor(CoospoArmbandMonitor):
+        def __init__(self):
+            super().__init__()
+            self.radar = Radar(file, self._seen, self._line)
+
+        def _line(self, connected: bool, name: Optional[str]):
+            self.connected, self.device_name = connected, name or self.device_name
+            if not connected:
+                self.present = False
+                self._forget()
+
+        def _seen(self, present: bool, hr: Optional[float], br: Optional[float]):
+            now = time.time()
+            self.last_packet_ts = now
+            self.packet_seq += 1
+            self.present = bool(present and hr and hr > 30)
+            if not self.present:
+                self._forget()
+                self._note(now, False, None, [])
+                return
+            self.hr, self.br = int(round(hr)), round(br, 1) if br else None
+            self._note(now, True, self.hr, [])
+
+        def _close_epoch(self):
+            for k in ("stir", "big", "awake"):
+                self._epoch.pop(k, None)  # an averaged pulse does not show a turn
+            super()._close_epoch()
+
+        async def run_forever(self):
+            await self.radar.run_forever()
+
+    return RadarMonitor()
+
+
 # =============================================================================
 # 3B. THE NIGHT, SEEN FROM THIS PROGRAM
 # =============================================================================
@@ -3307,9 +3476,13 @@ class SolaceBedroomHub:
         self.puck = BestConPuckController()
         self.kasa = KasaSmartPlugController()
         self.roku = RokuTvController()
+        self.others = OtherLamps(self.lifx.compute_current_target, OTHER_LAMPS_FILE, _get_local_lan_ip) if OtherLamps else None
+        self.kasa.night_plug_name = lambda: str(self.settings.get("nightPlugName") or "")
+        self.lifx.others_shine = lambda: bool(self.others and self.others.used)
         self.pandora = PandoraMorningLauncher()
         self.audio_ctrl = PcAudioMediaController()
-        self.armband = CoospoArmbandMonitor()
+        self.band = CoospoArmbandMonitor()
+        self.radar = radar_monitor(RADAR_FILE)
         self.settings: Dict[str, Any] = self._load_cached_settings()
         self.settings_updated_at: Optional[str] = None
         self.scheduler = HubClockScheduler(self)
@@ -3338,14 +3511,26 @@ class SolaceBedroomHub:
             self._save_runtime_state,
             rt.get("heat") or {"on": bool(rt.get("fireplace_heat_active", False)) and rt_fresh, "at": rt_updated},
             press_level=self._press_heater_level,
-            has_levels=lambda: all((self.puck.codes.get(k) or {}).get("codeB64") for k in self.HEAT_LEVELS.values()),
+            has_levels=lambda: self._learned(*self.HEAT_LEVELS.values()),
+            press_exact=self._press_heater_exact,
+            has_exact=lambda: self._learned("heater_on", "heater_off"),
         )
+        self.tv_remote = RemoteTv(self.puck, self._save_runtime_state, rt.get("tv_remote"))
         self.ac_heat_off_at: Optional[float] = rt.get("ac_heat_off_at")
         self.scheduled_light: Optional[Dict[str, Any]] = rt.get("scheduled_light")
         self.light_by_hand: Optional[Dict[str, Any]] = rt.get("light_by_hand")
         self.timers: Dict[str, float] = {k: float(v) for k, v in (rt.get("timers") or {}).items()}
         self.scheduler._fired_keys = set(rt.get("fired") or [])
         self._night_auto_dark_date: str = str(rt.get("night_auto_dark_date", ""))
+
+    @property
+    def armband(self):
+        """Whatever watches the sleeper here. A radar is read just like the armband, only it never knows single beats."""
+        return self.radar if self.radar and (self.settings.get("has") or {}).get("sensor") == "radar" else self.band
+
+    @property
+    def _tv_by_remote(self) -> bool:
+        return (self.settings.get("has") or {}).get("tv") == "remote"
 
     @property
     def fireplace_heat_active(self) -> bool:
@@ -3358,6 +3543,13 @@ class SolaceBedroomHub:
     async def _press_heater_level(self, level: int) -> Dict[str, Any]:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.puck.press_toggle_sync, self.HEAT_LEVELS[level])
+
+    async def _press_heater_exact(self, turning: str) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.puck.press_toggle_sync, f"heater_{turning}")
+
+    def _learned(self, *slots: str) -> bool:
+        return all((self.puck.codes.get(k) or {}).get("codeB64") for k in slots)
 
     async def _wall_heat_off(self) -> Dict[str, Any]:
         """The wall unit has a real off, so this can safely be repeated until it is answered."""
@@ -3403,6 +3595,7 @@ class SolaceBedroomHub:
                         "sleep_session_active": self.sleep_session_active,
                         "heat": self.heat.to_save(),
                         "ac_heat_off_at": self.ac_heat_off_at,
+                        "tv_remote": self.tv_remote.to_save(),
                         "scheduled_light": self.scheduled_light,
                         "light_by_hand": self.light_by_hand,
                         "timers": self.timers,
@@ -3480,6 +3673,8 @@ class SolaceBedroomHub:
             self.light_by_hand = {"at": time.time(), "from": source}
         res = await self._run_command(command_type, payload)
         if command_type in self.LIGHT_COMMANDS:
+            if self.others:
+                self.others.kick()
             if not auto:
                 self.lifx.clear_cycle_enforcement()  # his own setting is not fought over
             self._save_runtime_state()
@@ -3600,6 +3795,7 @@ class SolaceBedroomHub:
             "ok": True,
             "zeroHrStored": True,
             "cloudPaired": bool(self.config.get("cloud_url") and self.config.get("hub_token")),
+            "pairedWith": hashlib.sha256(self.config["hub_token"].encode()).hexdigest()[:12] if self.config.get("hub_token") else None,
             "lifxCount": len(self.lifx.lights),
             "lifxLabels": [v["label"] for v in self.lifx.lights.values()],
             "cornerLampPaired": bool(self.corner_lamp.address),
@@ -3609,6 +3805,9 @@ class SolaceBedroomHub:
             "cornerLampProfile": self.corner_lamp.profile,
             "cornerLampSync": bool(self.corner_lamp.sync_with_lifx),
             "cornerLampCandidates": self.corner_lamp.last_candidates,
+            "radarProblem": self.radar.radar.problem if self.radar and self.armband is self.radar else None,
+            "otherLamps": self.others.out() if self.others else None,
+            "tvRemote": {"on": self.tv_remote.on, "certain": self.tv_remote.certain},
             "puckConnected": self.puck.device is not None,
             "puckIp": self.puck.ip,
             "downstairsPuckIp": self.puck.downstairs_ip,
@@ -3729,6 +3928,47 @@ class SolaceBedroomHub:
             lights = await loop.run_in_executor(None, self.lifx.discover_sync, 2.2)
             return {"ok": True, "lights": lights}
 
+        if command_type in ("lamps_find", "lamp_use", "lamp_show", "hue_link"):
+            id_ = str(payload.get("id") or "")
+            mac = id_[5:] if id_.startswith("lifx:") else None
+            res: Dict[str, Any] = {"ok": True}
+            if command_type == "lamps_find":
+                await asyncio.gather(loop.run_in_executor(None, self.lifx.discover_sync, 2.2), *([self.others.find()] if self.others else []), return_exceptions=True)
+                if payload.get("askFirst"):  # a new account: no lamp in the house is touched before a yes
+                    for m in [m for m in self.lifx.lights if m not in self.lifx.confirmed and not self.settings.get("lightEnabled")]:
+                        self.lifx.in_bedroom(m, False)
+            elif mac:
+                if command_type == "lamp_use" and not self.lifx.in_bedroom(mac, bool(payload.get("on"))):
+                    res = {"ok": False, "message": "I do not know that lamp any more. Search again."}
+                if command_type == "lamp_show" and not await loop.run_in_executor(None, self.lifx.show_red_sync, mac):
+                    res = {"ok": False, "message": "I do not know that lamp any more. Search again."}
+            elif not self.others:
+                return {"ok": False, "message": "This copy of the program only knows LIFX lamps."}
+            elif command_type == "hue_link":
+                res = await self.others.hue_link()
+            elif command_type == "lamp_use":
+                res = await self.others.use(id_, bool(payload.get("on")))
+            else:
+                res = await self.others.show(id_)
+            more = self.others.out() if self.others else {"lamps": []}
+            return {**more, "ok": res["ok"], "message": res.get("message"), "lamps": self.lifx.lamp_list() + more["lamps"]}
+
+        if command_type in ("radar_find", "radar_use"):
+            if not self.radar:
+                return {"ok": False, "message": "This copy of the program does not know the radar yet."}
+            if command_type == "radar_find":
+                found = await self.radar.radar.find()
+                return {"ok": bool(found), "radars": found, "message": None if found else "No radar found on your Wi-Fi."}
+            ip = str(payload.get("ip") or "").strip()
+            if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+                return {"ok": False, "message": "That is not an address. It looks like 192.168.1.50."}
+            self.radar.radar.use(ip, str(payload.get("name") or ""))
+            return {"ok": True}
+
+        if command_type == "tv_confirm":
+            on = payload.get("on")
+            return self.tv_remote.confirm(None if on is None else bool(on))
+
         if command_type == "discover_corner_lamp":
             explicit_addr = str(payload.get("address", "") or "").strip()
             return await self.corner_lamp.discover(explicit_address=explicit_addr, timeout=4.8)
@@ -3755,7 +3995,7 @@ class SolaceBedroomHub:
                 "message": (
                     f"Connected to {self.corner_lamp.name or addr} ({self.corner_lamp.profile or 'BLE'})!"
                     if ok
-                    else "Could not connect over Bluetooth. Make sure the Alfolive phone app is closed so the lamp accepts your PC."
+                    else "Could not connect over Bluetooth. Close the lamp's own app on your phone and try again."
                 ),
             }
 
@@ -3984,6 +4224,10 @@ class SolaceBedroomHub:
 
         if command_type == "send_ir":
             slot_key = payload.get("slotKey", "")
+            if slot_key in ("heater_on", "heater_off"):
+                return await (self.heat.start(85, "button") if slot_key == "heater_on" else self.heat.stop(make_sure=True))
+            if slot_key in ("tv_power", "tv_on", "tv_off"):
+                return await self.tv_remote.power({"tv_on": True, "tv_off": False}.get(slot_key, not self.tv_remote.on))
             if slot_key in ("fireplace_heat_on", "fireplace_heat_off", *self.HEAT_LEVELS.values()):
                 return await (self.heat.stop() if self.heat.on else self.heat.start(85, "button"))
             res = await loop.run_in_executor(None, self.puck.send_slot_sync, slot_key)
@@ -4002,7 +4246,7 @@ class SolaceBedroomHub:
 
         if command_type == "ac_toggle_led":
             if "ac_display_off" not in self.puck.codes:
-                return {"ok": False, "message": "Carrier AC LED button has not been paired yet."}
+                return {"ok": False, "message": "The AC's display button is not paired yet."}
             res = await loop.run_in_executor(None, self.puck.send_slot_sync, "ac_display_off")
             if res.get("ok"):
                 self.ac_led_silenced = not self.ac_led_silenced
@@ -4149,6 +4393,12 @@ class SolaceBedroomHub:
                 info = await self.roku.get_device_info(ips[0])
                 return {"ok": True, "roku": info, "ips": ips}
             return {"ok": False, "ips": [], "message": "No Roku TV answered on home Wi-Fi yet. Check Settings -> System -> Advanced -> Control by mobile apps -> Enabled."}
+
+        if self._tv_by_remote and command_type in ("tv_power_off", "tv_night_mode_on", "tv_morning_restore", "roku_key"):
+            key = str(payload.get("key") or "PowerOff").lower() if command_type == "roku_key" else "poweroff"
+            if command_type in ("tv_power_off", "roku_key") and key in ("poweroff", "poweron"):
+                return await self.tv_remote.power(key == "poweron")
+            return {"ok": True, "skipped": True, "message": "Only a TV with Roku can do that."}
 
         if command_type == "tv_night_mode_on":
             return await self.roku.set_night_mode(
@@ -4315,18 +4565,16 @@ class SolaceBedroomHub:
             if t["light"]:
                 self.lifx.cancel_ramp()
                 self.lifx.clear_cycle_enforcement()
+                self.lifx.set_cycle_target("off", {"power": False}, enforce=False)
                 self.lifx.set_power(False, duration_ms=1200)
+                if self.others:
+                    self.others.kick()
                 self.corner_lamp.cancel_ramp()
                 if self.corner_lamp.address:
                     await self.corner_lamp.set_power(False)
                 done.append("light")
             if t["tv"]:
-                await self.roku.power_off(
-                    explicit_ip=str(self.settings.get("rokuTvIp", "")),
-                    ir_puck=self.puck,
-                    loop=loop,
-                    used_night_mode=False,
-                )
+                await self._run_command("tv_power_off", {"ip": str(self.settings.get("rokuTvIp", ""))})
                 done.append("tv")
             self.timers.clear()
             if self.wake_sound.playing:
@@ -4374,13 +4622,24 @@ class SolaceBedroomHub:
             hosts.add(env.lower())
         return hosts
 
-    def pair_cloud(self, cloud_url: str, hub_token: str) -> Dict[str, Any]:
+    def pair_cloud(self, cloud_url: str, hub_token: str, switch: bool = False) -> Dict[str, Any]:
         clean_url = str(cloud_url or "").strip().rstrip("/")
         clean_tok = str(hub_token or "").strip()
         if not clean_url.startswith(("http://", "https://")) or not clean_tok.startswith("solace_hub_"):
             return {"ok": False, "message": "Invalid Cloud URL or Pairing Key."}
         if (urlparse(clean_url).hostname or "").lower() not in self._own_sites():
             return {"ok": False, "message": "This program only connects to its own website."}
+        if self.config.get("hub_token") not in (None, "", clean_tok):
+            if not switch:
+                return {"ok": False, "otherAccount": True, "message": "This PC belongs to another Solace account."}
+            if self.night.running():
+                return {"ok": False, "message": "A night is running. Try again when it is over."}
+            self.settings, self.settings_updated_at = {}, None  # the times of the person before are not theirs
+            for old in (SETTINGS_CACHE_FILE, SETTINGS_CACHE_FILE.with_suffix(".last.json")):
+                old.unlink(missing_ok=True)
+            self.puck.codes = {}  # they stay in the account that learned them
+            self.puck._save_local_codes()
+            self.armband.epochs.clear()
         self.config["cloud_url"] = clean_url
         self.config["hub_token"] = clean_tok
         try:
@@ -4460,13 +4719,28 @@ class SolaceBedroomHub:
         task.add_done_callback(done)
         return task
 
-    def _keep_going(self, name: str, make) -> asyncio.Task:
-        """The loops that carry the night start again when they fail."""
+    def _keep_going(self, name: str, make, wanted=None) -> asyncio.Task:
+        """The loops that carry the night start again when they fail. `wanted`: only while that is so."""
+
+        async def while_wanted():
+            while not wanted():
+                await asyncio.sleep(3)
+            job = asyncio.ensure_future(make())
+            try:
+                while wanted() and not job.done():
+                    await asyncio.wait([job], timeout=3)
+                if job.done():
+                    await job
+            finally:
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
 
         async def run():
             while True:
                 try:
-                    await make()
+                    await (while_wanted() if wanted else make())
+                    if wanted:
+                        continue
                     return
                 except asyncio.CancelledError:
                     raise
@@ -4475,6 +4749,22 @@ class SolaceBedroomHub:
                     await asyncio.sleep(5)
 
         return self._keep(run())
+
+    async def _fetch_codes(self, cloud_url: str, headers: Dict[str, str]) -> bool:
+        """The remote buttons this account has learned, also those from another PC."""
+        try:
+            async with ClientSession() as sess:
+                async with sess.get(f"{cloud_url}/api/ir-codes", headers=headers, timeout=10) as r:
+                    if r.status != 200:
+                        return False
+                    for c in (await r.json()).get("codes", []):
+                        self.puck.codes[c["slot_key"]] = {
+                            "slotKey": c["slot_key"], "label": c["label"], "deviceGroup": c["device_group"], "codeB64": c["code_b64"],
+                        }
+            self.puck._save_local_codes()
+            return True
+        except Exception:
+            return False
 
     async def cloud_sync_loop(self):
         cloud_url = self.config.get("cloud_url")
@@ -4485,24 +4775,7 @@ class SolaceBedroomHub:
 
         print(f"[Cloud] Syncing with {cloud_url} every 2 seconds for instant mobile remote control...")
 
-        # Initial pull of any IR codes already saved in Cloudflare D1
-        try:
-            headers = {"Authorization": f"Bearer {token}"}
-            async with ClientSession() as sess:
-                async with sess.get(f"{cloud_url}/api/ir-codes", headers=headers, timeout=10) as r:
-                    if r.status == 200:
-                        data = await r.json()
-                        for c in data.get("codes", []):
-                            self.puck.codes[c["slot_key"]] = {
-                                "slotKey": c["slot_key"],
-                                "label": c["label"],
-                                "deviceGroup": c["device_group"],
-                                "codeB64": c["code_b64"],
-                            }
-                        self.puck._save_local_codes()
-        except Exception:
-            pass
-
+        codes_for = None
         while True:
             cloud_url = self.config.get("cloud_url")
             token = self.config.get("hub_token")
@@ -4510,6 +4783,8 @@ class SolaceBedroomHub:
                 await asyncio.sleep(3.0)
                 continue
             headers = {"Authorization": f"Bearer {token}"}
+            if codes_for != token and await self._fetch_codes(cloud_url, headers):
+                codes_for = token
             beat = 5.0
             try:
                 async with ClientSession() as sess:
@@ -4585,7 +4860,7 @@ class SolaceBedroomHub:
 
         async def handle_pair(req):
             body = await req.json()
-            res = self.pair_cloud(body.get("cloudUrl", ""), body.get("hubToken", ""))
+            res = self.pair_cloud(body.get("cloudUrl", ""), body.get("hubToken", ""), bool(body.get("switch")))
             return web.json_response(res)
 
         async def handle_settings(req):
@@ -4629,13 +4904,13 @@ class SolaceBedroomHub:
         while True:
             await asyncio.sleep(45.0)
             try:
-                if not self.lifx.lights:
+                if not self.lifx.lights and not self.lifx.others_shine():
                     await loop.run_in_executor(None, self.lifx.discover_sync, 1.5)
                 if self.corner_lamp.address and not self.corner_lamp.connected:
                     await self.corner_lamp.ensure_connected()
                 if self.puck.device is None:
                     await loop.run_in_executor(None, self.puck.discover_sync, 2)
-                if not self.roku.ip:
+                if not self.roku.ip and not self._tv_by_remote:
                     ips = await loop.run_in_executor(None, self.roku.discover_sync, 1.5)
                     if ips:
                         await self.roku.get_device_info(ips[0])
@@ -4828,13 +5103,17 @@ class SolaceBedroomHub:
         print(f"[Ready] Local Hub active at http://localhost:{port}")
         self._keep_going("Heat and night", self.heat_guard_loop)
         self._keep_going("Schedule", self.scheduler.run_forever)
-        self._keep_going("Armband", self.armband.run_forever)
+        self._keep_going("Armband", self.band.run_forever, lambda: self.armband is self.band)
+        if self.radar:
+            self._keep_going("Radar", self.radar.run_forever, lambda: self.armband is self.radar)
         self._cloud_sync_task = self._keep_going("Website", self.cloud_sync_loop)
         self._keep(self._find_devices())
         self._keep_going("Windows quiet", self.windows_quiet_watchdog_loop)
         self._keep_going("Devices", self.hardware_watchdog_loop)
         self._keep_going("Lamp", self.light_cycle_watchdog_loop)
         self._keep_going("Overnight", self.overnight_sleep_guardian_loop)
+        if self.others:
+            self._keep_going("Other lamps", self.others.follow)
         self._keep_going("Updates", self.update_loop)
         await self._leave.wait()
         print("[Hub] Leaving for an update")
