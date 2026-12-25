@@ -12,7 +12,7 @@ Start-Process release\SolaceSleepSetup.exe
 Start-Sleep 12
 foreach ($page in '1-welcome', '2-this-pc', '3-choices') {
   [void]$shell.AppActivate('Setup - Solace Sleep')
-  Start-Sleep 5
+  Start-Sleep $(if ($page -eq "2-this-pc") { 20 } else { 5 })
   Shot $page
   $shell.SendKeys('%n')
   $shell.SendKeys('%i')

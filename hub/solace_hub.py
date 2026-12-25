@@ -4680,6 +4680,7 @@ class SolaceBedroomHub:
 
     async def _update(self, why: str):
         self.update_state = "fetching"
+        self.update_note = ""
         loop = asyncio.get_running_loop()
         try:
             build = await loop.run_in_executor(None, solace_update.prepare, HUB_BUILD, Path(sys.executable).resolve().parent)

@@ -54,6 +54,9 @@ test('accounts from before never see it, new ones do, and not in the middle of a
   p.night = { state: 'asleep' };
   assert.equal(needsSetup(p), false);
   assert.equal(needsSetup(person({ settings: { settingsRev: 202612260, bedtime: '22:30' } })), false);
+  const owner = person();
+  owner.link.user.owner = true;
+  assert.equal(needsSetup(owner), false, 'the owner never lands in it by himself');
   const offline = person();
   offline.link.user = null;
   assert.equal(needsSetup(offline), false, 'without the website nobody knows whether it was done');
@@ -137,6 +140,8 @@ test('without a PC it goes on with sound and times', async () => {
   const seen = [];
   for (let i = 0; i < 4; i++) { seen.push(p.setup.step); if (p.setup.step !== 'done') await p.tap('Next'); }
   assert.deepEqual(seen, ['sound', 'times', 'popup', 'done']);
+  assert.match(p.words(), /only the sounds work/);
+  assert.ok(!/light comes up/.test(p.words()), 'no lamp, so no promise of light');
   await p.tap('Go to Tonight');
   assert.equal(p.link.settings.setupDone, true);
   assert.equal(needsSetup(p), false);

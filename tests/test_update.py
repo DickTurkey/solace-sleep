@@ -116,6 +116,37 @@ class Update(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "skipped"):
             u.prepare(1, self.install)
 
+    def test_a_virus_scanner_in_the_way_is_not_the_fault_of_the_new_version(self):
+        real, tries = u.subprocess.run, []
+
+        def locked(*a, **k):
+            tries.append(1)
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+
+        u.subprocess.run, u.time.sleep, sleep = locked, lambda s: None, u.time.sleep
+        self.addCleanup(lambda: (setattr(u.subprocess, "run", real), setattr(u.time, "sleep", sleep)))
+        u.self_test = self.real["self_test"]
+        self.release()
+        with self.assertRaisesRegex(RuntimeError, "try again"):
+            u.prepare(1, self.install)
+        self.assertGreater(len(tries), 20)
+        self.assertEqual(u.result().get("bad") or [], [], "it may be tried again")
+
+    def test_a_locked_file_is_waited_for(self):
+        real, left = u.os.replace, [3]
+
+        def busy(a, b):
+            if left[0]:
+                left[0] -= 1
+                raise PermissionError(13, "locked")
+            real(a, b)
+
+        u.os.replace, u.time.sleep, sleep = busy, lambda s: None, u.time.sleep
+        self.addCleanup(lambda: (setattr(u.os, "replace", real), setattr(u.time, "sleep", sleep)))
+        (self.dir / "a").write_text("x")
+        u._copy(self.dir / "a", self.dir / "b")
+        self.assertEqual((self.dir / "b").read_text(), "x")
+
     def test_other_addresses_are_ignored(self):
         os.environ["SOLACE_TEST_RELEASES"] = "https://evil.example"
         self.assertEqual(u._base(), u.RELEASES)

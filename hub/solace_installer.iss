@@ -51,7 +51,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Messages]
 WelcomeLabel1=Solace for your bedroom PC
 WelcomeLabel2=This puts one small program on this PC. It talks to your lamps, remotes and armband, plays the sleep sound and wakes you.%n%nInstall it on the PC that stands in the bedroom and stays on at night.%n%nIt takes about a minute. Nothing in your room changes until you press Begin sleep.
-SelectTasksDesc=Two small choices
+WizardSelectTasks=Two small choices
+SelectTasksDesc=How Solace starts
 SelectTasksLabel2=Leave both on if you are not sure.
 FinishedHeadingLabel=Solace is running
 FinishedLabel=Solace opens next. Sign in once with your name and PIN.%n%nIf you are new, it then goes through your devices with you, one by one, and tries each of them.%n%nUpdates come by themselves later: Solace asks, you press Update.

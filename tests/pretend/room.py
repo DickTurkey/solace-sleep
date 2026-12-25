@@ -214,6 +214,19 @@ def make():
         if command == "volume_mute_toggle":
             app.audio_ctrl.muted = not app.audio_ctrl.muted
             return {"ok": True}
+        if command == "self_update" and room.updates:
+            room.note(command)
+
+            async def go(how):
+                app.update_state = "fetching"
+                await asyncio.sleep(4)
+                app.update_state = ""
+                if how == "ok":
+                    hub.HUB_BUILD, app.update_note = 2099010101, ""
+                else:
+                    app.update_note = how
+            asyncio.create_task(go(room.updates.pop(0)))
+            return {"ok": True}
         if command.startswith(("media_", "discover_", "windows_quiet", "self_update", "turn_screen")):
             room.note(command)
             return {"ok": True}
@@ -222,6 +235,7 @@ def make():
         room.note(f"> {command}", **({"by": "schedule"} if False else {}))
         return await real(command, payload)
     app._run_command = run
+    room.updates = []
     app.audio_ctrl.set_windows_quiet_mode_sync = lambda q: {"ok": True}
     app.audio_ctrl.volume_pct, app.audio_ctrl.muted = 35, False
     app.wake_sound.start = lambda *a: (setattr(app.wake_sound, "playing", True), room.note("PC rings"))[1]
@@ -312,6 +326,7 @@ async def answer(method, path, data):
             if "band" in data: who.on = data["band"]
             if "heater" in data: room.heater = data["heater"]
             if "puck" in data: room.puck = data["puck"]
+            if "updates" in data: hub.HUB_BUILD, room.updates, app.update_note = 1 + 2026122500, data["updates"], ""  # an older program, and how each update goes: "ok" or the error
             if data.get("clear"): room.log.clear()
             to = stamp(data["to"]) if data.get("to") else None
             if to: feed(to)

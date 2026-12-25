@@ -101,7 +101,7 @@ def fetch(build: int, name: str, want: Dict[str, Any], folder: Path) -> Path:
                     seen.update(block)
                     out.write(block)
             if size == want["size"] and seen.hexdigest() == want["sha256"]:
-                os.replace(part, path)
+                _replace(part, path, 20)
                 return path
             why = f"{name} did not arrive whole."
         except OSError as exc:
@@ -114,7 +114,22 @@ def fetch(build: int, name: str, want: Dict[str, Any], folder: Path) -> Path:
     raise RuntimeError(why)
 
 
-def self_test(exe: Path, build: int, folder: Path, timeout: float = 120) -> None:
+class NotNow(RuntimeError):
+    """Something else was in the way. Says nothing about the new version, so it is tried again next time."""
+
+
+def _patient(what: Callable[[], Any], tries: int = 40) -> Any:
+    """A virus scanner looks into every new program first and keeps it locked for a few seconds."""
+    for i in range(tries):
+        try:
+            return what()
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.5)
+
+
+def self_test(exe: Path, build: int, folder: Path, timeout: float = 180) -> None:
     """The new program starts beside the old one, checks its own parts and leaves again."""
     out = folder / "selftest.json"
     try:
@@ -122,8 +137,12 @@ def self_test(exe: Path, build: int, folder: Path, timeout: float = 120) -> None
     except OSError:
         pass
     try:
-        subprocess.run([str(exe), "--selftest", str(out)], timeout=timeout, env=_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        _patient(lambda: subprocess.run([str(exe), "--selftest", str(out)], timeout=timeout, env=_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    except PermissionError:
+        raise NotNow("Another program, maybe the virus scanner, keeps the new version locked. Please try again in a few minutes.")
+    except subprocess.TimeoutExpired:
+        raise NotNow("This PC was too busy to test the new version. Please try again in a few minutes.")
+    except OSError as exc:
         raise RuntimeError(f"The new version did not start ({type(exc).__name__}).")
     got = read_json(out)
     if not got.get("ok") or int(got.get("build") or 0) != build:
@@ -148,13 +167,15 @@ def prepare(have: int, install_dir: Path, say: Callable[[str], None] = print) ->
         fetch(build, name, new["files"][name], folder)
     try:
         self_test(folder / "SolaceHub.exe", build, folder)
+    except NotNow:
+        raise
     except RuntimeError as exc:
         remember(have, build, False, str(exc))
         raise
     helper = folder / "SolaceSleepHelper.exe"
-    shutil.copy2(folder / "SolaceSleep.exe", helper)
+    _copy(folder / "SolaceSleep.exe", helper)
     write_json(folder / "plan.json", {"build": build, "from": have, "dir": str(install_dir)})
-    subprocess.Popen([str(helper), "--swap", str(folder)], cwd=str(folder), env=_env(), creationflags=QUIET, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _patient(lambda: subprocess.Popen([str(helper), "--swap", str(folder)], cwd=str(folder), env=_env(), creationflags=QUIET, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     for _ in range(120):
         if (folder / "helper-ready").exists():
             return build
@@ -221,23 +242,20 @@ def answers(build: int, within: float = 90.0) -> bool:
 
 
 def _replace(src: Path, dst: Path, tries: int = 40) -> None:
-    for i in range(tries):  # Windows lets go of a file a moment after the program has ended
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if i == tries - 1:
-                raise
-            time.sleep(0.5)
+    _patient(lambda: os.replace(src, dst), tries)  # Windows lets go of a file a moment after the program has ended
 
 
 def _copy(src: Path, dst: Path, tries: int = 40) -> None:
     """The whole file or nothing, also when the power goes in the middle of it. src stays as the spare one."""
     part = dst.with_name(f"{dst.name}.part")
-    with open(src, "rb") as a, open(part, "wb") as b:
-        shutil.copyfileobj(a, b, 1 << 20)
-        b.flush()
-        os.fsync(b.fileno())
+
+    def write() -> None:
+        with open(src, "rb") as a, open(part, "wb") as b:
+            shutil.copyfileobj(a, b, 1 << 20)
+            b.flush()
+            os.fsync(b.fileno())
+
+    _patient(write, tries)
     _replace(part, dst, tries)
 
 
