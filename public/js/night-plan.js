@@ -54,6 +54,18 @@ function atMinutes(day, minutes, dayOffset = 0) {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + dayOffset, 0, minutes, 0, 0).getTime();
 }
 
+/** Bed one to sixteen hours before waking. Anything else is a slip, like AM instead of PM. */
+export function fitsTogether(bedMin, wakeMin) {
+  const gap = (wakeMin - bedMin + 2880) % 1440;
+  return gap >= 60 && gap <= 960;
+}
+
+/** Which bedtime he picked for this one night, or null. Picking the same time again counts as a new pick. */
+export function bedPick(settings, key) {
+  const once = settings?.tonightBedOverride;
+  return once && once.forDate === key && parseClock(once.bedtime) !== null ? `${once.bedtime} ${once.at || 0}` : null;
+}
+
 /** Bedtime and wake time for the night that ends on this calendar date. */
 export function timesForDate(settings, key) {
   const s = settings || {};
@@ -63,15 +75,20 @@ export function timesForDate(settings, key) {
   const row = (s.weeklySchedule && s.weeklySchedule[dayKey]) || {};
   const usualWake =
     weekend && s.weekendSleepInEnabled !== false ? s.weekendWakeStart || '09:30' : s.wakeWindowStart || '06:20';
-  const bedMin = parseClock(row.bedtime, parseClock(s.bedtime, 22 * 60 + 30));
+  const plannedBedMin = parseClock(row.bedtime, parseClock(s.bedtime, 22 * 60 + 30));
   const plannedWakeMin = parseClock(row.wakeTime, parseClock(usualWake, 6 * 60 + 20));
   const ov = s.tonightWakeOverride;
   const overrideMin = ov && ov.forDate === key ? parseClock(ov.wakeTime) : null;
+  const wakeMin = overrideMin ?? plannedWakeMin;
+  const once = bedPick(s, key) ? parseClock(s.tonightBedOverride.bedtime) : null;
+  const bedMin = once !== null && fitsTogether(once, wakeMin) ? once : plannedBedMin;
   return {
     dayKey,
     bedMin,
+    plannedBedMin,
+    isBedOverride: bedMin !== plannedBedMin,
     plannedWakeMin,
-    wakeMin: overrideMin ?? plannedWakeMin,
+    wakeMin,
     isOverride: overrideMin !== null && overrideMin !== plannedWakeMin,
   };
 }
@@ -111,6 +128,7 @@ export function buildPlan(settings, key) {
     key,
     dayKey: t.dayKey,
     isOverride: t.isOverride,
+    isBedOverride: t.isBedOverride,
     winddownAt: bedAt - sunsetMin * MIN,
     bedAt,
     bedPadOffAt: wakeAt - Math.max(5, num(s.bedPadAutoOffBeforeWakeMin, 20)) * MIN,
@@ -241,7 +259,7 @@ export function planSteps(settings, plan) {
   } else {
     add(plan.winddownAt, 'winddown', 'Sleep sound starts', 'Quiet at first');
   }
-  add(plan.bedAt, 'bed', 'Bedtime', s.lightEnabled !== false ? '1% red until you are asleep' : 'Sleep sound at your level');
+  add(plan.bedAt, 'bed', 'Bedtime', plan.isBedOverride ? 'Changed for this night only' : s.lightEnabled !== false ? '1% red until you are asleep' : 'Sleep sound at your level');
   if (s.acEnabled && s.acCoolAtBed) add(plan.bedAt, 'ac', 'AC on', s.acSeasonMode === 'winter_heat_hold' ? 'Keeps the room just warm enough' : 'Cools the room for the night');
   if (s.heatEnabled !== false) add(plan.heatOnAt, 'heat', room(s).heaterOn, 'So the room is warm when you get up');
   if (s.downstairsHeatEnabled !== false) add(plan.downstairsOnAt, 'downstairs', `${room(s).downstairsName} on`, '');

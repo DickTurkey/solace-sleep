@@ -339,3 +339,125 @@ test('with heat before waking the AC goes off for it, and accounts that start th
   byHand.until('2026-12-29T05:50:00');
   assert.equal(byHand.room.filter((x) => /^ac_(sleep_cool|winter_hold|off)$/.test(x.c)).length, 0);
 });
+
+const bedAt = (bedtime, more = {}) => ({ ...SETTINGS, ...more, tonightBedOverride: { bedtime, forDate: '2026-12-29' } });
+
+test('a bedtime for one night moves the evening, and nothing else', () => {
+  const usual = buildPlan(SETTINGS, '2026-12-29');
+  const p = buildPlan(bedAt('23:45'), '2026-12-29');
+  near(p.bedAt, at('2026-12-28T23:45:00'), 0);
+  near(p.winddownAt, at('2026-12-28T22:15:00'), 0);
+  for (const k of ['wakeAt', 'sunriseAt', 'heatOnAt', 'wakeSoundAt', 'allOffAt', 'finishAt']) assert.equal(p[k], usual[k], k);
+  assert.equal(p.isBedOverride, true);
+  near(buildPlan(bedAt('00:30'), '2026-12-29').bedAt, at('2026-12-29T00:30:00'), 0);
+  // the nights around it stay as they are
+  near(buildPlan(bedAt('23:45'), '2026-12-28').bedAt, at('2026-12-27T22:30:00'), 0);
+  near(buildPlan(bedAt('23:45'), '2026-12-30').bedAt, at('2026-12-29T22:30:00'), 0);
+  // AM instead of PM is not taken
+  near(buildPlan(bedAt('10:30'), '2026-12-29').bedAt, usual.bedAt, 0);
+});
+
+test('a later bedtime for one night: a whole night follows it', () => {
+  const n = new Night('2026-12-28T20:00:00', bedAt('23:30')).begin();
+  n.sleepFrom = at('2026-12-28T23:50:00');
+  n.until('2026-12-28T21:58:00');
+  assert.equal(n.first('sunset_start'), undefined);
+  n.until('2026-12-29T06:30:00');
+  near(n.first('sunset_start').t, at('2026-12-28T22:00:00'));
+  near(n.first('light_barely_visible_red').t, at('2026-12-28T23:30:00'));
+  assert.ok(n.first('light_off').t > at('2026-12-28T23:50:00'));
+  near(n.first('sunrise_start').t, at('2026-12-29T06:05:00'));
+  near(n.alarms[0].t, at('2026-12-29T06:18:00'));
+});
+
+test('bedtime changed while waiting: later moves the start, earlier joins part way', () => {
+  const n = new Night('2026-12-28T20:30:00').begin();
+  n.until('2026-12-28T20:40:00');
+  n.engine.updateSettings(bedAt('23:00'));
+  n.until('2026-12-28T21:28:00');
+  assert.equal(n.first('sunset_start'), undefined);
+  n.engine.updateSettings(bedAt('22:15'));
+  const s = n.last('sunset_start');
+  near(s.t, n.t);
+  assert.ok(Math.abs(s.p.initialProgress - 43 / 90) < 0.02, `progress ${s.p.initialProgress}`);
+});
+
+test('bedtime moved while the lights are dimming: the lamp follows, and only one bedtime comes', () => {
+  const n = new Night('2026-12-28T20:30:00').begin();
+  n.until('2026-12-28T21:45:00');
+  n.engine.updateSettings(bedAt('23:00')); // starts at 9:30 then, so 15 of 90 minutes are over
+  assert.ok(Math.abs(n.last('sunset_start').p.initialProgress - 15 / 90) < 0.02);
+  near(n.last('sunset_start').t, n.t);
+  n.engine.updateSettings(bedAt('00:15')); // would start at 10:45, but the evening has begun
+  let s = n.last('sunset_start');
+  assert.equal(s.p.initialProgress, 0);
+  assert.equal(s.p.durationMin, 150);
+  assert.equal(n.engine.view().state, 'winddown');
+  n.engine.updateSettings({ ...bedAt('00:15'), onsetVolumePct: 30 }); // any other setting later on
+  near(n.engine.view().bedAt, at('2026-12-29T00:15:00'), 0);
+  near(n.engine.view().winddownAt, at('2026-12-28T21:45:00'), 5000);
+  n.engine.updateSettings(SETTINGS); // back to the usual one
+  s = n.last('sunset_start');
+  assert.ok(Math.abs(s.p.initialProgress - 0.5) < 0.02, `progress ${s.p.initialProgress}`);
+  n.until('2026-12-28T22:31:00');
+  assert.equal(n.room.filter((x) => x.c === 'light_barely_visible_red').length, 1);
+  assert.equal(n.room.filter((x) => x.c === 'bedtime_quiet_lock').length, 1);
+});
+
+test('staying up after bedtime: the light comes back and dims again', () => {
+  const n = new Night('2026-12-28T21:30:00').begin();
+  n.until('2026-12-28T22:40:00');
+  assert.equal(n.engine.view().state, 'settling');
+  n.engine.updateSettings(bedAt('23:40'));
+  assert.equal(n.engine.view().state, 'winddown');
+  assert.ok(Math.abs(n.last('sunset_start').p.initialProgress - 30 / 90) < 0.02);
+  n.sleepFrom = at('2026-12-28T23:50:00');
+  n.until('2026-12-29T00:20:00');
+  near(n.last('light_barely_visible_red').t, at('2026-12-28T23:40:00'));
+  assert.equal(n.engine.view().state, 'asleep');
+  assert.equal(n.room.filter((x) => x.c === 'cat_pad_on').length, 1, 'what already ran is not repeated');
+});
+
+test('asleep or in the morning another bedtime changes nothing', () => {
+  const n = new Night('2026-12-28T22:00:00').begin();
+  n.sleepFrom = at('2026-12-28T22:40:00');
+  n.until('2026-12-29T01:00:00');
+  assert.equal(n.engine.view().state, 'asleep');
+  const count = n.room.length;
+  n.engine.updateSettings(bedAt('02:30'));
+  assert.equal(n.engine.view().state, 'asleep');
+  assert.equal(n.room.length, count);
+  n.until('2026-12-29T06:19:00');
+  assert.ok(n.engine.view().ringing);
+});
+
+test('after "Start dimming now" a picked bedtime counts, also the usual one', () => {
+  const n = new Night('2026-12-28T20:00:00').begin({ early: true });
+  near(n.engine.view().bedAt, at('2026-12-28T21:30:00'), 5000);
+  n.until('2026-12-28T20:30:00');
+  n.engine.updateSettings(bedAt('22:30'));
+  near(n.engine.view().bedAt, at('2026-12-28T22:30:00'), 0);
+  assert.equal(n.engine.view().state, 'winddown', 'it keeps dimming');
+  // the same time again, after "Start dimming now" had moved it
+  const again = new Night('2026-12-28T20:00:00', bedAt('23:30')).begin({ early: true });
+  near(again.engine.view().bedAt, at('2026-12-28T21:30:00'), 5000);
+  const same = bedAt('23:30'); same.tonightBedOverride.at = 5;
+  again.engine.updateSettings(same);
+  near(again.engine.view().bedAt, at('2026-12-28T23:30:00'), 0);
+});
+
+test('times changed from the phone while the window was closed count when it is back', () => {
+  const n = new Night('2026-12-28T20:30:00').begin();
+  n.until('2026-12-28T21:10:00');
+  const saved = JSON.parse(JSON.stringify(n.saved));
+  n.t += 5 * 60000;
+  n.engine = n.make();
+  n.engine.resume(saved, { ...bedAt('23:00'), tonightWakeOverride: { wakeTime: '07:00', forDate: '2026-12-29' } });
+  near(n.engine.view().bedAt, at('2026-12-28T23:00:00'), 0);
+  near(n.engine.view().wakeAt, at('2026-12-29T07:00:00'), 0);
+  // a night saved by the version before knows nothing of this and simply goes on
+  delete saved.night.bedPick;
+  n.engine = n.make();
+  n.engine.resume(saved, SETTINGS);
+  near(n.engine.view().bedAt, at('2026-12-28T22:30:00'), 0);
+});

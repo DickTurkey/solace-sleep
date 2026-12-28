@@ -7,7 +7,7 @@
  *
  * RELEASE and FILES are written by scripts/release.mjs. Do not edit them by hand.
  */
-const RELEASE = '2026122505';
+const RELEASE = '2026122703';
 const FILES = {
   '/': '',
   '/css/app.css': '8e7cfd6859233324bca1e0b7ef2b2335b4f0291ae145782eb975e9173bf750c0',
@@ -18,24 +18,24 @@ const FILES = {
   '/js/learning.js': '7781ce0c589cd347c2377334f9efb1f61c8b594fb55605922aa123a535dcea57',
   '/js/link.js': '41597b01e3ed362f3cfe78a52ed7009b8984cf56b4670db0f6f5165896f541af',
   '/js/main.js': '24edb8dd2863ed282b1eddf3bbd092ea8b25fcd53f77fae8ee326aaa63ecb69f',
-  '/js/night-engine.js': '46c53687bff2e149bee0c0cf0282740a216c7d22654b5928411496e5f439b75b',
-  '/js/night-plan.js': 'f6a2156ed79dc97703e3158948aee9816e72ca769323cf06a7ecd2d64c59e292',
+  '/js/night-engine.js': '51206ca4488f5b7d39d53719d86f16c20f9238a0e8a608041c281036c1453537',
+  '/js/night-plan.js': '2eae2b6b003c98e97f021248f4d01b1d22d1a1035c07e783b75f46a5c780104c',
   '/js/night-runner.js': 'c32f98d07ab365ea79b57b77eb12232eaffc00d246876f6c2acd2f683b7ba2ea',
   '/js/night-sound.js': '45e43784e276d9b4de81fee230aedfa77fc8b83b59fe180f0a89a3e44dcc9454',
   '/js/results.js': '0891456acf070176d0fa78c594f9caf0c23f9a6f0f37649cdf4f2eeff3222282',
   '/js/room.js': '1cac558bc611d728af13e94c6a45be333c43f10a1303293e9b8cd67377425896',
   '/js/science.js': '78ec9c822786adc5f77e71bda2335dba5a721a7fbffa6aee62ff5ef8ec375af0',
-  '/js/settings.js': 'dc11f5d32a26ad60395125776dee6f23b1c75d75389d8a6691de619e9907d2d0',
+  '/js/settings.js': '9462089c2dcaf5e83032a092da7267776fd15dec4c79578a0eaafddeaf26596c',
   '/js/shopping.js': 'd3573b7ab7382f4c97d73dd7b2dc8b3c977a9ee9d257bbacad494f971a1cb0f6',
   '/js/sleep-detector.js': '4ae0676ef0278bb6776f5ab1135efd7db9723eebcfbda239a55c3ab3d6d2da12',
   '/js/start-check.js': '7b00a50c46dbb66b57820cb124a0b0ae2a7634a9846be65123faafc1cfabde84',
-  '/js/ui.js': '9a58d0d75812fc5628006d2c5ed7f6e6467a5f290768cfdd4703df042b69d77b',
-  '/js/updates.js': '4de05ee3000f02e10eb75a57f6a71c7582f69859cd7dbe64b71f55a9476ae50f',
+  '/js/ui.js': '105e854962424a8cdd96f2a97d014334d56a01f0322505894251234ef9e8937f',
+  '/js/updates.js': '785a9a21e72977a8fc9a3b1b87f71d4e06d90a9ccb4de4e09fed8518b4ff6a6e',
   '/js/views/home.js': 'd65a448a0667be7dfaa0e75250d956e61e9c63b0a8979d3838e7db6a83d86fa1',
   '/js/views/nights.js': 'a7b61952050565e43385a40c55f6a587adef86f8f2d7071c1142b2bb5585ced8',
-  '/js/views/settings.js': '4890f264e96bcebd9e911c2845f2801182dc2a2d2f2dd4b5d85566ba90e19038',
+  '/js/views/settings.js': '88b0ac5af8f886d38fa3ff6bde1772a142917cb7aa878da540daeb98f0d3e88f',
   '/js/views/setup.js': 'd24006ce02e147a2f16651507ba9ce65e8046308520638730ab1a05b00768d47',
-  '/js/views/tonight.js': '39d86a4368f1a1c1de02bbe34fab389b6004bd61e554200b29240ed59bc77905',
+  '/js/views/tonight.js': '9396dfef1bcd753a9be3fce3ad3b9f893f111980b332aa58b2706f5ae46df179',
 };
 
 const COPY = `solace-r-${RELEASE}`;
@@ -79,10 +79,18 @@ self.addEventListener('install', (e) => {
   }));
 });
 
+/** From now on the browser opens this copy. The one before stays, in case this one does not start. */
+async function takeOver() {
+  const n = await note();
+  if (n.use === COPY) return true;
+  if (n.wentBack?.from === COPY) return false; // it was tried and did not start
+  await note({ use: COPY, before: n.use && n.proved === n.use ? n.use : n.before || null, tries: 0, wentBack: null });
+  return true;
+}
+
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    const n = await note();
-    if (n.use !== COPY) await note({ use: COPY, before: n.use && n.proved === n.use ? n.use : n.before || null, tries: 0, wentBack: null });
+    await takeOver();
     const { use, before } = await note();
     for (const k of await caches.keys()) if (![use, before, NOTES].includes(k)) await caches.delete(k);
     await self.clients.claim();
@@ -99,6 +107,7 @@ async function goBack(why) {
 self.addEventListener('message', (e) => {
   const say = (x) => e.ports[0]?.postMessage(x);
   if (e.data === 'switch') e.waitUntil(self.skipWaiting());
+  if (e.data === 'take') e.waitUntil(takeOver().then((taken) => say({ taken })));
   if (e.data?.started) e.waitUntil(note().then((n) => (n.use === `solace-r-${e.data.started}` && n.proved !== n.use ? note({ proved: n.use, tries: 0 }) : null)));
   if (e.data?.broken) e.waitUntil(goBack(e.data.broken).then((went) => say({ went })));
   if (e.data === 'which') e.waitUntil(note().then((n) => say({ release: RELEASE, ...n })));

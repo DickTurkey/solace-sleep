@@ -333,3 +333,14 @@ test('the download for a Mac holds the same program as Windows gets, with every 
   const number = (text, name) => new RegExp(`${name} = (\\d+)`).exec(text)[1];
   assert.equal(number(read('public/js/settings.js'), 'LATEST_HUB_BUILD'), number(read('hub/solace_hub.py'), 'HUB_BUILD'), 'the app offers the version that was built');
 });
+
+test('a bedtime for one night is kept, and nonsense is not', async () => {
+  const good = { bedtime: '23:45', forDate: '2026-12-29', at: 1798500000000 };
+  await ask('PUT', '/api/settings', { change: { tonightBedOverride: good } });
+  const kept = (await ask('GET', '/api/settings')).data.settings;
+  assert.deepEqual(kept.tonightBedOverride, good);
+  await ask('PUT', '/api/settings', { change: { tonightBedOverride: { bedtime: '99:00', forDate: 'soon' } } });
+  const after = (await ask('GET', '/api/settings')).data.settings;
+  assert.equal(after.tonightBedOverride, null);
+  assert.deepEqual(after.weeklySchedule, kept.weeklySchedule);
+});

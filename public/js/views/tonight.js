@@ -1,6 +1,6 @@
 /** Tonight: start the night, see what it is doing, change something, go back to the schedule, stop the wake sound. */
-import { h, button, slider, sheet, ask, clock, clockOf, say, chips } from '../ui.js';
-import { planForNow, timesForDate } from '../night-plan.js';
+import { h, button, slider, sheet, ask, clock, clockOf, say, chips, timeField } from '../ui.js';
+import { planForNow, timesForDate, fitsTogether, parseClock, bedPick } from '../night-plan.js';
 import { HOLD_LABELS, holdName } from '../night-engine.js';
 import { SOUNDS, soundName } from '../night-sound.js';
 import { remPlan } from '../science.js';
@@ -58,7 +58,8 @@ function idle(app) {
       h('div', null, h('dt', null, 'Wake'), h('dd', null, clock(plan.wakeAt)))),
     missing(app).map(([what, how, act]) => h('div', { class: 'note', key: what }, h('div', null, what, how && h('small', null, how)), act)),
     button('Begin sleep', () => begin(app, plan), { kind: 'main', big: true }),
-    wakeTime(app, plan),
+    bedTime(app, plan.key),
+    wakeTime(app, plan.key),
     mostRem(app),
     app.morning && h('div', { class: 'note', key: 'morning' }, h('div', null, 'Last night is ready.', h('small', null, 'How long you slept, how fast you fell asleep, tossing and turning.')), button('Show my night', () => app.go('nights'))));
 }
@@ -107,20 +108,50 @@ async function begin(app, plan) {
   return app.beginNight({ early: start === 'early', acLedOff: ledOff });
 }
 
-/** Tonight's wake time only. The week in Settings stays as it is. */
-function wakeTime(app, plan) {
-  const s = app.link.settings;
-  const key = plan.key;
-  const t = timesForDate(s, key);
-  const hhmm = (m) => `${String(Math.floor(((m + 1440) % 1440) / 60)).padStart(2, '0')}:${String((m + 1440) % 60).padStart(2, '0')}`;
-  const set = (v) => app.link.change({ tonightWakeOverride: v === hhmm(t.plannedWakeMin) ? null : { wakeTime: v, forDate: key } });
-  return h('section', { class: 'card', key: 'wake' },
-    h('header', null, h('h2', null, 'Wake me at'), h('p', { class: 'state' }, t.isOverride ? 'this night only' : 'as usual')),
+const hhmm = (min) => {
+  const m = (min + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+};
+
+/** One time for this night only. The week in Settings stays as it is. */
+function thisNight({ key, title, label, min, usual, set }) {
+  return h('section', { class: 'card', key },
+    h('header', null, h('h2', null, title), h('p', { class: 'state' }, min !== usual ? 'this night only' : 'as usual')),
     h('div', { class: 'wake' },
-      h('button', { type: 'button', class: 'btn', 'aria-label': '15 minutes earlier', onclick: () => set(hhmm(t.wakeMin - 15)) }, '−15'),
-      h('input', { type: 'time', value: hhmm(t.wakeMin), 'aria-label': 'Wake time for this night', onchange: (e) => e.currentTarget.value && set(e.currentTarget.value) }),
-      h('button', { type: 'button', class: 'btn', 'aria-label': '15 minutes later', onclick: () => set(hhmm(t.wakeMin + 15)) }, '+15')),
-    t.isOverride && button(`Back to ${clockOf(hhmm(t.plannedWakeMin))}`, () => void app.link.change({ tonightWakeOverride: null }), { kind: 'plain' }));
+      h('button', { type: 'button', class: 'btn', 'aria-label': `${label}, 15 minutes earlier`, onclick: () => set(hhmm(min - 15)) }, '−15'),
+      timeField({ value: hhmm(min), label: `${label} for this night`, set }),
+      h('button', { type: 'button', class: 'btn', 'aria-label': `${label}, 15 minutes later`, onclick: () => set(hhmm(min + 15)) }, '+15')),
+    min !== usual && button(`Back to ${clockOf(hhmm(usual))}`, () => void set(hhmm(usual)), { kind: 'plain' }));
+}
+
+/**
+ * A running night has its own bedtime, earlier than planned after "Start dimming now".
+ * What he just picked counts at once, also when the PC has not answered yet, so quick taps add up.
+ */
+function bedTime(app, key, night = null) {
+  const s = app.link.settings;
+  const t = timesForDate(s, key);
+  const at = night && bedPick(s, key) === (night.bedPick ?? null) ? new Date(night.bedAt) : null;
+  const set = (v) => {
+    if (!fitsTogether(parseClock(v), t.wakeMin)) {
+      say(`Bed at ${clockOf(v)} does not fit with waking up at ${clockOf(hhmm(t.wakeMin))}. Check AM and PM.`, 'bad');
+      return false;
+    }
+    app.link.change({ tonightBedOverride: !night && v === hhmm(t.plannedBedMin) ? null : { bedtime: v, forDate: key, at: Date.now() } });
+  };
+  return thisNight({ key: 'bed', title: 'Bed at', label: 'Bedtime', min: at ? at.getHours() * 60 + at.getMinutes() : t.bedMin, usual: t.plannedBedMin, set });
+}
+
+function wakeTime(app, key) {
+  const t = timesForDate(app.link.settings, key);
+  const set = (v) => {
+    if (!fitsTogether(t.bedMin, parseClock(v))) {
+      say(`Waking up at ${clockOf(v)} does not fit with bed at ${clockOf(hhmm(t.bedMin))}. Check AM and PM.`, 'bad');
+      return false;
+    }
+    app.link.change({ tonightWakeOverride: v === hhmm(t.plannedWakeMin) ? null : { wakeTime: v, forDate: key } });
+  };
+  return thisNight({ key: 'wake', title: 'Wake me at', label: 'Wake time', min: t.wakeMin, usual: t.plannedWakeMin, set });
 }
 
 // ---------- while it runs ----------
@@ -169,7 +200,8 @@ function running(app, n) {
         button('1% red', () => app.act('light_barely_visible_red', {}, 'light')),
         evening ? button('Bathroom', () => app.steer({ op: 'path' }), { title: 'Soft red light for ten minutes' }) : button('Bright', () => app.act('light_hsbk', { hue: 38, saturation: 0, brightnessPct: 100, kelvin: 5000 }, 'light'))),
       slider({ label: 'Brightness', value: light.on ? Math.round(light.bri) : 0, move: (v) => app.setLight({ bri: v }) })),
-    wakeTime(app, { key: n.key }),
+    ['waiting', 'winddown', 'settling'].includes(n.state) && bedTime(app, n.key, n),
+    wakeTime(app, n.key),
     evening && button('Black screen', () => app.steer({ op: 'dark', on: true })),
     button('End the night', async () => {
       const left = Date.now() < n.wakeAt;

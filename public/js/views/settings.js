@@ -1,5 +1,5 @@
 /** Settings: one table for the week, then everything else folded away. */
-import { h, button, slider, toggle, choose, timeRow, sheet, ask, say, clockOf } from '../ui.js';
+import { h, button, slider, toggle, choose, timeRow, timeField, sheet, ask, say, clockOf } from '../ui.js';
 import { WEEK, LATEST_HUB_BUILD } from '../settings.js';
 import { RELEASE } from '../updates.js';
 import { SOUNDS, PROOF, soundName } from '../night-sound.js';
@@ -29,8 +29,8 @@ export function settings(app) {
         h('div', { class: 'week' }, h('span', null, ''), h('small', null, 'Bed'), h('small', null, 'Wake'),
           WEEK.map((d) => [
             h('span', { key: `${d.key}n` }, d.wake, h('small', null, `bed on ${d.night.replace(' night', '')}`)),
-            h('input', { key: `${d.key}b`, type: 'time', 'aria-label': `Bedtime ${d.night}`, value: s.weeklySchedule[d.key].bedtime, onchange: (e) => e.currentTarget.value && set({ weeklySchedule: { [d.key]: { bedtime: e.currentTarget.value } } }) }),
-            h('input', { key: `${d.key}w`, type: 'time', 'aria-label': `Wake time ${d.wake}`, value: s.weeklySchedule[d.key].wakeTime, onchange: (e) => e.currentTarget.value && set({ weeklySchedule: { [d.key]: { wakeTime: e.currentTarget.value } } }) }),
+            timeField({ key: `${d.key}b`, label: `Bedtime ${d.night}`, value: s.weeklySchedule[d.key].bedtime, set: (v) => void set({ weeklySchedule: { [d.key]: { bedtime: v } } }) }),
+            timeField({ key: `${d.key}w`, label: `Wake time ${d.wake}`, value: s.weeklySchedule[d.key].wakeTime, set: (v) => void set({ weeklySchedule: { [d.key]: { wakeTime: v } } }) }),
           ])),
         h('p', { class: 'ontrack' }, 'One night different? Change it on Tonight. This week stays.')),
 

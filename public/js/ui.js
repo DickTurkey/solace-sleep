@@ -129,6 +129,31 @@ export function slider({ value, min = 0, max = 100, step = 1, label, show = (v) 
     }));
 }
 
+/**
+ * A time he types or picks. Typing 10 passes through 1, and that must never count as one o'clock,
+ * so it counts when he is done: Enter, leaving the field, or a moment without another key.
+ * `set` may return false when the time can not be used. Then the old one is back.
+ */
+export function timeField({ value, label, set, key }) {
+  const finish = (el) => {
+    clearTimeout(el._later);
+    if (!el._typed) return;
+    el._typed = false;
+    if (!el.value || set(el.value) === false) el.value = el._v.props.value;
+  };
+  return h('input', {
+    type: 'time', value, key, 'aria-label': label,
+    onchange: (e) => {
+      const el = e.currentTarget;
+      el._typed = true;
+      clearTimeout(el._later);
+      el._later = setTimeout(() => finish(el), 2500);
+    },
+    onblur: (e) => finish(e.currentTarget),
+    onkeydown: (e) => e.key === 'Enter' && finish(e.currentTarget),
+  });
+}
+
 export const toggle = (label, on, change, { note, key } = {}) =>
   h('label', { class: 'row', key },
     h('span', null, label, note && h('small', null, note)),
@@ -142,7 +167,7 @@ export const choose = (label, value, options, change, { note, key } = {}) =>
 export const timeRow = (label, value, change, { note, key } = {}) =>
   h('label', { class: 'row', key },
     h('span', null, label, note && h('small', null, note)),
-    h('input', { type: 'time', value, onchange: (e) => e.currentTarget.value && change(e.currentTarget.value) }));
+    timeField({ value, label, set: (v) => void change(v) }));
 
 /** A few choices next to each other, one picked. */
 export const chips = (label, value, options, pick) =>

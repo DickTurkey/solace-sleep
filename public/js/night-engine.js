@@ -16,6 +16,7 @@
 
 import {
   buildPlan,
+  bedPick,
   planForNow,
   partOfNight,
   scheduledLight,
@@ -96,6 +97,7 @@ export class NightEngine {
       id: `night_${plan.key}_${now.toString(36)}`,
       key: plan.key,
       startedAt: now,
+      bedPick: bedPick(this.settings, plan.key),
       early: early ? { winddownAt: plan.winddownAt, bedAt: plan.bedAt } : null,
       preview,
       plan,
@@ -139,6 +141,7 @@ export class NightEngine {
     // The room may have changed while the page was gone, so say everything again.
     this.night.lightKey = null;
     this.lastSoundKey = '';
+    this._newTimes(this.io.now()); // the times may have been changed from the phone meanwhile
     const gapMin = Math.round((this.io.now() - (saved.savedAt || this.io.now())) / MIN);
     this._say(gapMin >= 2 ? `Carried on with the night after ${gapMin} minutes without the page.` : 'Carried on with the night.');
     const a = this.night.alarm;
@@ -651,11 +654,28 @@ export class NightEngine {
     this.settings = { ...settings };
     const n = this.night;
     if (!n) return;
-    const now = this.io.now();
+    this._newTimes(this.io.now());
+    this.tick();
+    this._save(true);
+  }
+
+  _newTimes(now) {
+    const n = this.night;
     const before = n.plan;
     const plan = buildPlan(this.settings, n.key);
+    const pick = bedPick(this.settings, n.key);
+    const picked = pick !== (n.bedPick ?? null);
+    n.bedPick = pick;
+    if (picked || (!n.early && plan.bedAt !== before.bedAt)) n.early = this._newEvening(before, plan, now);
     if (n.early) Object.assign(plan, n.early);
     n.plan = plan;
+    if (plan.bedAt !== before.bedAt) {
+      this._say(`Bedtime is now ${formatTime(plan.bedAt)}.`);
+      if (plan.bedAt > now) {
+        delete n.done.bedtime;
+        n.lampGivenUp = false;
+      }
+    }
     if (plan.wakeAt !== before.wakeAt) {
       this._say(`Wake time is now ${formatTime(plan.wakeAt)}.`);
       if (n.alarm && !n.alarm.stoppedAt && plan.wakeSoundAt > now) this._endAlarm('moved');
@@ -673,8 +693,17 @@ export class NightEngine {
         delete n.done.downstairsOff;
       }
     }
-    this.tick();
-    this._save(true);
+  }
+
+  /**
+   * Another bedtime while the night runs. Light and sound go to where they belong for the new time.
+   * An evening that has begun stays begun: when the new time is far off, the dimming starts over from now.
+   * Once he sleeps, or in the morning, the evening is over and stays as it was.
+   */
+  _newEvening(before, plan, now) {
+    if (this.night.asleepAt || now >= before.sunriseAt) return { winddownAt: before.winddownAt, bedAt: before.bedAt };
+    if (now < before.winddownAt || now >= plan.winddownAt) return null;
+    return { winddownAt: now, bedAt: plan.bedAt };
   }
 
   // ---------- out to the page ----------
@@ -707,6 +736,7 @@ export class NightEngine {
       ringsAgainAt: n.alarm?.again || null,
       wakeAt: n.plan.wakeAt,
       bedAt: n.plan.bedAt,
+      bedPick: n.bedPick,
       winddownAt: n.plan.winddownAt,
       allOffAt: n.plan.allOffAt,
       finishAt: n.plan.finishAt,

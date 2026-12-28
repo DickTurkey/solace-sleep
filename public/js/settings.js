@@ -48,6 +48,7 @@ export const DEFAULT_SETTINGS = {
   weekendSleepInEnabled: true,
   weekendWakeStart: '08:00',
   weekendExtraHours: 1.5,
+  tonightBedOverride: null, // { bedtime: 'HH:MM', forDate: 'YYYY-MM-DD', at: when it was picked }, one night only, forDate is the morning after
   tonightWakeOverride: null, // { wakeTime: 'HH:MM', forDate: 'YYYY-MM-DD' }, one night only
   weeklySchedule: Object.fromEntries(WEEK.map((d) => [d.key, { bedtime: '22:30', wakeTime: d.weekend ? '08:00' : '06:30' }])),
   timeZone: '',
@@ -232,6 +233,11 @@ export function complete(raw) {
   out.tonightWakeOverride =
     isObject(once) && CLOCK.test(String(once.wakeTime ?? '')) && DATE.test(String(once.forDate ?? ''))
       ? { wakeTime: String(once.wakeTime), forDate: String(once.forDate) }
+      : null;
+  const bedOnce = out.tonightBedOverride;
+  out.tonightBedOverride =
+    isObject(bedOnce) && CLOCK.test(String(bedOnce.bedtime ?? '')) && DATE.test(String(bedOnce.forDate ?? ''))
+      ? { bedtime: String(bedOnce.bedtime), forDate: String(bedOnce.forDate), at: Number(bedOnce.at) || 0 }
       : null;
   if (!Array.isArray(out.scenes)) out.scenes = [];
   out.settingsRev = SETTINGS_REV;

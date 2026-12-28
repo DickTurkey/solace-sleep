@@ -21,51 +21,76 @@ export class Updates {
     this.app = app;
     this.touchedAt = 0; // nobody has touched a page that was just opened, so a waiting version goes in right away
     this.reg = null;
+    this.next = null; // number of the version that waits, null when there is none
+    this.windows = new BroadcastChannel('solace-updates');
+    this.windows.onmessage = () => this.follow();
     for (const what of ['pointerdown', 'keydown']) addEventListener(what, () => (this.touchedAt = Date.now()), { passive: true });
   }
 
   async start() {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.controller?.postMessage({ started: RELEASE });
-    navigator.serviceWorker.addEventListener('controllerchange', async () => {
-      if (this.switching) return location.reload(); // this page asked for it
-      // Another window switched. This one still shows the version before, so it follows as soon as nothing is going on here.
-      const use = await this.inUse();
-      this.behind = !!use && use !== `solace-r-${RELEASE}`;
-      this.maybe();
-    });
+    navigator.serviceWorker.addEventListener('controllerchange', () => (this.switching ? location.reload() : this.follow()));
     this.reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => null);
     if (!this.reg) return;
     this.reg.addEventListener('updatefound', () => {
       const coming = this.reg.installing;
-      coming?.addEventListener('statechange', () => coming.state === 'installed' && setTimeout(() => {
+      coming?.addEventListener('statechange', () => coming.state === 'installed' && setTimeout(async () => {
+        await this.see();
         this.app.redraw();
         this.maybe();
       }, 500));
     });
     setInterval(() => this.look(), LOOK_EVERY);
-    setInterval(() => this.maybe(), 20000);
+    setInterval(() => this.see().then(() => this.maybe()), 20000);
     document.addEventListener('visibilitychange', () => this.look());
     addEventListener('online', () => this.look());
+    await this.see();
     this.maybe();
   }
 
   look() {
-    return this.reg?.update().then(() => this.maybe()).catch(() => {});
+    return this.reg?.update().then(() => this.see()).then(() => this.maybe()).catch(() => {});
   }
 
-  /** Which copy the browser opens this page from now. */
-  inUse() {
+  async see() {
+    const w = this.reg?.waiting;
+    this.next = w ? (await this.ask(w, 'which'))?.release || null : null;
+  }
+
+  /** Another window switched. This one still shows the version before, so it follows as soon as nothing is going on here. */
+  async follow() {
+    const use = (await this.ask(navigator.serviceWorker.controller, 'which'))?.use;
+    this.behind = !!use && use !== `solace-r-${RELEASE}`;
+    this.maybe();
+  }
+
+  /** A question to one of the two workers, answered within five seconds or not at all. */
+  ask(worker, what) {
     return new Promise((ok) => {
       const line = new MessageChannel();
-      line.port1.onmessage = (e) => ok(e.data?.use);
+      line.port1.onmessage = (e) => ok(e.data);
       setTimeout(ok, 5000);
-      navigator.serviceWorker.controller?.postMessage('which', [line.port2]);
+      worker?.postMessage(what, [line.port2]);
     });
   }
 
+  /** After take() the new worker may still wait while this page is already its version. Then there is nothing left to do. */
   get waiting() {
-    return !!this.reg?.waiting;
+    return !!this.reg?.waiting && !!this.next && this.next !== RELEASE;
+  }
+
+  /**
+   * Normally the browser swaps the workers within a second and this page reloads (controllerchange).
+   * Sometimes it lets the old one go on for minutes. The new copy is complete by then, so it is used without waiting for that.
+   */
+  switchTo(worker) {
+    worker.postMessage('switch');
+    setTimeout(async () => {
+      if (!(await this.ask(worker, 'take'))?.taken || !this.switching) return;
+      this.windows.postMessage('took');
+      location.reload();
+    }, 4000);
   }
 
   maybe(asked = false) {
@@ -76,7 +101,7 @@ export class Updates {
     });
     if (!go) return false;
     this.switching = true;
-    if (this.waiting) this.reg.waiting.postMessage('switch');
+    if (this.waiting) this.switchTo(this.reg.waiting);
     else location.reload();
     setTimeout(() => (this.switching = false), 30000);
     return true;
