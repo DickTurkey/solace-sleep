@@ -7,25 +7,25 @@
  *
  * RELEASE and FILES are written by scripts/release.mjs. Do not edit them by hand.
  */
-const RELEASE = '2026122904';
+const RELEASE = '2026122905';
 const FILES = {
   '/': '',
   '/css/app.css': '6fabfb1cfd81f08bca7ac443eaf91928fad141daf6d1b07d3804a751a403cd4c',
   '/manifest.json': '33b0f3de4bde8341fd0e5d57601a4aa0b0dcac892f445d81eec0b60dcf84404d',
   '/icons/icon.svg': 'ec77a429a37c8fc1b6a26fd2ac47fc3ddb94e5cfc8a92863502bbbad897d43ca',
   '/audio/solace-bedtime-calm.m4a': '417904569e0df82437c89e154769dbe7266a29d5d13ed16ea5fe4bf03d4e3743',
-  '/js/audio-engine.js': '4724973498aaaaaf8054d90bff5d966d1b9a85ee70e802bc52e02a68ba72bf01',
+  '/js/audio-engine.js': 'bce1190220ecd8171f57d7bc81fcb2ef08a69701fb35f6ef0595db474c3dd000',
   '/js/learning.js': '7781ce0c589cd347c2377334f9efb1f61c8b594fb55605922aa123a535dcea57',
   '/js/link.js': '41597b01e3ed362f3cfe78a52ed7009b8984cf56b4670db0f6f5165896f541af',
   '/js/main.js': 'a48eb721929a056bff4d4c46e2b80e0b6fa3dbf357b069afcd253ee443aeb7a9',
   '/js/night-engine.js': 'c1f74d0aca812d453fae261f8f4fb79eb120c1a2cd19d02f1770822af7245d6f',
   '/js/night-plan.js': '2eae2b6b003c98e97f021248f4d01b1d22d1a1035c07e783b75f46a5c780104c',
   '/js/night-runner.js': '9c75503edfe4a3b712b3da60ca55e8143739cce2dad92f7f66ba84142937c983',
-  '/js/night-sound.js': '2fe371958bf8e8ba40aef7a6cc6f59d8a950931962f5f5d758f252a0e9fc83aa',
+  '/js/night-sound.js': '10b92c7228c76e027e56a555e7048bef5e227cefd50a85e91bf9a3698e73ba4a',
   '/js/results.js': '0891456acf070176d0fa78c594f9caf0c23f9a6f0f37649cdf4f2eeff3222282',
   '/js/room.js': '1cac558bc611d728af13e94c6a45be333c43f10a1303293e9b8cd67377425896',
   '/js/science.js': '1c5a228c7c4d66112a90749c936d152f5f88554c863842f6ff6dfaf49d14edbc',
-  '/js/settings.js': 'c75044468ced33f788c957d1d5a319c268fc581b7a54d4c6b788544215775d52',
+  '/js/settings.js': '850674ef65457c6c099c65cfe14375744fc094bbf8320298962fe5e003faa1d1',
   '/js/shopping.js': 'd3573b7ab7382f4c97d73dd7b2dc8b3c977a9ee9d257bbacad494f971a1cb0f6',
   '/js/sleep-detector.js': '4ae0676ef0278bb6776f5ab1135efd7db9723eebcfbda239a55c3ab3d6d2da12',
   '/js/start-check.js': '7b00a50c46dbb66b57820cb124a0b0ae2a7634a9846be65123faafc1cfabde84',
@@ -35,7 +35,7 @@ const FILES = {
   '/js/views/nights.js': 'a7b61952050565e43385a40c55f6a587adef86f8f2d7071c1142b2bb5585ced8',
   '/js/views/settings.js': '62aea6797804454001113ee8c7b0a23a674d2e9fcfc6f2ac9a6ac83cc6106793',
   '/js/views/setup.js': 'd24006ce02e147a2f16651507ba9ce65e8046308520638730ab1a05b00768d47',
-  '/js/views/tonight.js': 'c4d45fc86af0199950e9e915ca8ff1d7bf5b308c38efaf6e96ff0e8d4f89e9cf',
+  '/js/views/tonight.js': 'b90a9afcf22414920322fb3097757e6823e6fdff01be6e10df74aa52f0c6ee34',
 };
 
 const COPY = `solace-r-${RELEASE}`;

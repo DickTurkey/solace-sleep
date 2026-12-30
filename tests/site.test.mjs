@@ -120,6 +120,8 @@ test('a new release keeps his choices', () => {
   assert.equal(out.weeklySchedule.mon.wakeTime, '06:40');
   assert.equal(out.onsetFadeOutSec, 480);
   assert.equal(withChange(out, { onsetFadeOutSec: 45 }).onsetFadeOutSec, 45, 'once he picks it, it stays');
+  assert.equal(complete({ settingsRev: 202612270, has: {}, deepSoundMode: 'pink_masking' }).deepSoundMode, 'steady_rain', 'rain while asleep, unless something else is picked');
+  assert.equal(withChange(out, { deepSoundMode: 'pink_masking' }).deepSoundMode, 'pink_masking', 'and a pick stays');
   assert.equal(complete('not json').bedtime, '22:30');
   assert.equal(complete({ heatLeadTimeMin: 'x' }).heatLeadTimeMin, 20);
 });

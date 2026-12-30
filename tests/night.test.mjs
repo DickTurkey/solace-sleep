@@ -464,7 +464,7 @@ test('times changed from the phone while the window was closed count when it is 
 
 // ---------- sound all night ----------
 
-const ALL = { ...SETTINGS, onsetSoundMode: 'studio_hypnotic_master', allNightAudioEnabled: true, deepSoundMode: 'pink_masking' };
+const ALL = { ...SETTINGS, onsetSoundMode: 'studio_hypnotic_master', allNightAudioEnabled: true, deepSoundMode: 'steady_rain' };
 const silentFrom = (n, from) => n.sound.filter((x) => x.t >= from && !x.on).map((x) => x.t);
 
 test('sound all night: never silent from the wind-down to the wake sound, with the deep-sleep sound while he sleeps', () => {
@@ -473,8 +473,8 @@ test('sound all night: never silent from the wind-down to the wake sound, with t
   n.until('2026-12-28T22:45:00');
   assert.equal(n.sound.at(-1).deep, undefined, 'falling asleep: his own sound');
   n.until('2026-12-28T23:30:00');
-  assert.equal(n.sound.at(-1).deep, 'pink_masking');
-  assert.equal(n.engine.view().playing, 'pink_masking');
+  assert.equal(n.sound.at(-1).deep, 'steady_rain');
+  assert.equal(n.engine.view().playing, 'steady_rain');
   n.until('2026-12-29T07:00:00');
   const rang = n.alarms.find((a) => a.ring).t;
   assert.equal(rang, at('2026-12-29T06:18:00'));
@@ -495,7 +495,7 @@ test('sound all night: a touch in the night brings the bedtime sound back at onc
   assert.ok(n.sound.at(-1).levelPct > quiet, 'at the level he fell asleep with');
   assert.equal(n.engine.view().state, 'awake');
   n.until('2026-12-29T04:00:00');
-  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  assert.equal(n.sound.at(-1).deep, 'steady_rain');
   assert.equal(n.sound.at(-1).levelPct, quiet);
   assert.equal(silentFrom(n, at('2026-12-28T22:00:00')).length, 0);
 });
@@ -511,7 +511,7 @@ test('sound all night: a pulse that only looks awake changes the sound at the sa
   assert.equal(n.sound.at(-1).deep, undefined, 'the bedtime sound');
   assert.equal(n.sound.at(-1).levelPct, quiet, 'not louder');
   n.until('2026-12-29T03:50:00');
-  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  assert.equal(n.sound.at(-1).deep, 'steady_rain');
   assert.ok(n.sound.filter((x) => x.t > from).every((x) => x.on && x.levelPct === quiet));
   assert.equal(n.room.slice(rooms).filter((x) => LIGHT.includes(x.c) || /heat/.test(x.c)).length, 0);
 });
@@ -520,7 +520,7 @@ test('sound all night without the armband, and with only one sound picked', () =
   const n = new Night('2026-12-28T22:00:00', ALL).begin();
   n.band = null;
   n.until('2026-12-29T03:00:00');
-  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  assert.equal(n.sound.at(-1).deep, 'steady_rain');
   n.until('2026-12-29T06:17:00');
   assert.equal(silentFrom(n, at('2026-12-28T22:00:00')).length, 0);
   const one = new Night('2026-12-28T22:00:00', { ...ALL, deepSoundMode: 'same' }).begin();
@@ -543,7 +543,7 @@ test('sound all night: "Sound off" stays off for this night, turning it on in th
   late.until('2026-12-29T02:00:00');
   assert.equal(late.sound.at(-1).on, false);
   late.engine.updateSettings(ALL);
-  assert.equal(late.sound.at(-1).deep, 'pink_masking');
+  assert.equal(late.sound.at(-1).deep, 'steady_rain');
 
   const still = new Night('2026-12-28T22:00:00', { ...ALL, wakeChimeEnabled: false, dawnChorusEnabled: false }).begin();
   still.sleepFrom = at('2026-12-28T22:50:00');

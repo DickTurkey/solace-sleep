@@ -22,6 +22,7 @@ const LOUDNESS_DB = {
   steady_rain: 8.7,
   pink_masking: 2.3,
   brown_masking: 7.9,
+  airplane_cabin: 8.4,
   custom_track: 6,
 };
 // The darker night filter takes more away from some sounds than from others.
@@ -33,8 +34,31 @@ const NIGHT_EXTRA_DB = {
   steady_rain: 2.4,
   pink_masking: 3,
   brown_masking: -1,
+  airplane_cabin: 0,
 };
+// The same for the layer that plays while he sleeps, measured with the ear's own weighting against the slow chords.
+const BED_DB = { steady_rain: 5, airplane_cabin: 9.5, pink_masking: 7.3 };
 const dbToGain = (db) => Math.pow(10, db / 20);
+
+/**
+ * A jet at cruising height, from a seat over the wing: the roar of the air along the hull (even up to about 400 Hz, then falling),
+ * a low engine note made of narrow noise instead of tones (two tones would beat, like a pulse), and a little cabin air.
+ * [noise, level, filters...]
+ */
+const cabin = (air) => [
+  ['pink', 0.6, ['highpass', 60], ['lowpass', 400, -6]],
+  ['brown', 0.3, ['highpass', 70], ['lowpass', 260]],
+  ['pink', 1.1, ['bandpass', 112, 5]],
+  ['pink', 0.6, ['bandpass', 224, 6]],
+  ['pink', air, ['highpass', 350], ['lowpass', 1300]],
+];
+const CABIN = cabin(0.2);
+/** What can play under everything else while he sleeps. */
+const BED_LAYERS = {
+  steady_rain: [['pink', 0.7, ['highpass', 75], ['lowpass', 860], ['lowpass', 860]], ['brown', 0.4, ['lowpass', 340]]],
+  pink_masking: [['pink', 1, ['highpass', 65], ['lowpass', 420], ['lowpass', 420]]],
+  airplane_cabin: cabin(0.1),
+};
 
 const MARKOV_CHORDS_HZ = [
   [73.42, 110.0, 146.83, 185.0],   // D add9 open (D2, A2, D3, F#3)
@@ -1130,6 +1154,10 @@ export class SolaceAudioEngine {
 
       this.onsetNodes = [pinkSrc, brownSrc, rainHpf, rainLpf1, rainLpf2, rainGain, underLpf, underGain, driftLfo, driftDepth, trackBus];
       this.overnightLpfNodes = [rainLpf1, rainLpf2];
+    } else if (resolvedMode === 'airplane_cabin') {
+      const { nodes, tops } = this._steadyLayers(CABIN, trackBus, now);
+      this.onsetNodes = [...nodes, trackBus];
+      this.overnightLpfNodes = tops.filter((f) => f.frequency.value > 420);
     } else if (resolvedMode === 'stereo_sleep_tones') {
       // THETA-TO-DELTA MONAURAL DRIFT PAD + SOFT RAIN (Orozco Perez et al. 2020 eNeuro; Jirakittayakorn & Wongsawat 2018):
       //  - Physical 18% sinusoidal monaural amplitude modulation inside a warm 110/165 Hz pad (no grating pure-sine split carriers!)
@@ -1553,9 +1581,33 @@ export class SolaceAudioEngine {
 
   // ---- THE DEEP-SLEEP SOUND: soft, even noise without its bright part, under everything else until the wake sound ----
 
+  /** Endless noise through filters, layer by layer. No loop, no timer and no single drops or tones, so nothing in it can jump out. */
+  _steadyLayers(layers, out, now) {
+    const nodes = [];
+    const tops = [];
+    for (const [color, level, ...filters] of layers) {
+      let last = this._createContinuousNoiseNode(color, now);
+      nodes.push(last);
+      for (const [type, hz, q] of filters) {
+        const f = this.ctx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = hz;
+        f.Q.value = q ?? FLAT_Q;
+        last.connect(f);
+        nodes.push((last = f));
+        if (type === 'lowpass') tops.push(f);
+      }
+      const g = this.ctx.createGain();
+      g.gain.value = level;
+      last.connect(g);
+      g.connect(out);
+      nodes.push(g);
+    }
+    return { nodes, tops };
+  }
+
   _bedLevel(b) {
-    // 2 dB on top: measured with the ear's own weighting, so it is as loud as the slow chords were at this level.
-    return this._percentToLinear(b.levelPct) * this._matchGain(b.mode, true) * dbToGain(2);
+    return this._percentToLinear(b.levelPct) * dbToGain(BED_DB[b.mode] || 0);
   }
 
   async startBed(mode, levelPct, fadeSec = 30) {
@@ -1563,23 +1615,9 @@ export class SolaceAudioEngine {
     if (this.bed?.mode === mode) return this.setBedLevel(levelPct);
     this.stopBed(fadeSec);
     const now = this.ctx.currentTime;
-    const src = this._createContinuousNoiseNode(mode === 'brown_masking' ? 'brown' : 'pink', now);
-    const nodes = [src];
-    const filter = (type, hz) => {
-      const f = this.ctx.createBiquadFilter();
-      f.type = type;
-      f.frequency.value = hz;
-      if (type === 'lowpass') f.Q.value = FLAT_Q;
-      nodes[nodes.length - 1].connect(f);
-      nodes.push(f);
-    };
-    filter('highpass', 65);
-    filter('lowpass', 420);
-    filter('lowpass', 420);
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0, now);
-    nodes[nodes.length - 1].connect(gain);
-    nodes.push(gain);
+    const nodes = [...this._steadyLayers(BED_LAYERS[mode] || BED_LAYERS.steady_rain, gain, now).nodes, gain];
     gain.connect(this.masterIn);
     this.bed = { mode, levelPct, nodes, gain, readyAt: now + fadeSec };
     gain.gain.linearRampToValueAtTime(this._bedLevel(this.bed), now + fadeSec);

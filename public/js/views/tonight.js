@@ -1,8 +1,8 @@
 /** Tonight: start the night, see what it is doing, change something, go back to the schedule, stop the wake sound. */
-import { h, button, slider, sheet, ask, clock, clockOf, say, chips, timeField } from '../ui.js';
+import { h, button, slider, sheet, ask, clock, clockOf, say, chips, choose, timeField } from '../ui.js';
 import { planForNow, timesForDate, fitsTogether, parseClock, bedPick } from '../night-plan.js';
 import { HOLD_LABELS, holdName } from '../night-engine.js';
-import { SOUNDS, soundName } from '../night-sound.js';
+import { SOUNDS, DEEP_SOUNDS, soundName } from '../night-sound.js';
 import { remPlan } from '../science.js';
 import { room } from '../room.js';
 import { lampsOn } from './home.js';
@@ -120,7 +120,9 @@ function allNight(app) {
       say(on ? 'The sound fades out once you are asleep.' : 'It plays every night until your wake sound.');
       return r;
     }, { kind: on ? 'on' : '' }),
-    h('p', { class: 'ontrack' }, on ? 'Never silent until your wake sound. Tap to turn it off.' : 'Now the sound fades out once you are asleep. Tap to keep it on.'));
+    h('p', { class: 'ontrack' }, on ? `${soundName(s.onsetSoundMode)} first${s.deepSoundMode === 'same' ? '' : `, then ${soundName(s.deepSoundMode).toLowerCase()} once you are asleep`}. Never silent until your wake sound.` : 'Now the sound fades out once you are asleep. Tap to keep it on.'),
+    on && !app.night && choose('Falling asleep', s.onsetSoundMode, SOUNDS.filter((x) => ['studio_hypnotic_master', 'steady_rain', 'airplane_cabin', s.onsetSoundMode].includes(x.id)).map((x) => [x.id, x.proof === 'music' ? `${x.name} (best studied)` : x.name]), (v) => app.link.change({ onsetSoundMode: v }), { key: 'first' }),
+    on && choose('While you sleep', s.deepSoundMode, DEEP_SOUNDS, (v) => app.link.change({ deepSoundMode: v }), { key: 'then' }));
 }
 
 const hhmm = (min) => {
@@ -178,7 +180,7 @@ function running(app, n) {
   const evening = ['winddown', 'settling', 'awake', 'asleep'].includes(n.state);
   const level = n.holds?.volume?.pct ?? n.levelPct ?? s.onsetVolumePct;
   const sub =
-    n.state === 'awake' ? (s.allNightAudioEnabled !== false ? 'Dark, with the deep-sleep sound, again by itself once you are calm for ten minutes.' : 'Dark and quiet again by itself once you are calm for ten minutes.')
+    n.state === 'awake' ? (s.allNightAudioEnabled !== false ? `Dark again by itself once you are calm for ten minutes${s.deepSoundMode === 'same' ? '' : `, with ${soundName(s.deepSoundMode).toLowerCase()}`}.` : 'Dark and quiet again by itself once you are calm for ten minutes.')
     : n.state === 'asleep' ? `Since ${clock(n.asleepAt)}. Waking you at ${clock(n.wakeAt)}.`
     : n.next ? `Next: ${n.next.title}, ${clock(n.next.at)}.`
     : `Finishes at ${clock(n.finishAt || n.wakeAt)}.`;
@@ -202,7 +204,7 @@ function running(app, n) {
           held.length > 1 && h('div', { class: 'chips' }, held.map((k) => h('button', { type: 'button', class: 'chip', key: k, onclick: () => app.steer({ op: 'back_to_schedule', what: k }) }, `Only ${holdName(k)}`))))
       : h('p', { class: 'ontrack', key: 'ok' }, 'Everything is on schedule.'),
     evening && h('section', { class: 'card', key: 'sound' },
-      h('header', null, h('h2', null, 'Sleep sound'), h('p', { class: 'state' }, n.sound === 'off' || n.playing === 'off' ? 'off' : n.playing && n.playing !== n.sound ? `${soundName(n.playing)}, for deep sleep` : soundName(n.sound))),
+      h('header', null, h('h2', null, 'Sleep sound'), h('p', { class: 'state' }, n.sound === 'off' || n.playing === 'off' ? 'off' : n.playing && n.playing !== n.sound ? `${soundName(n.playing)} while you sleep` : soundName(n.sound))),
       n.sound !== 'off' && allNight(app),
       n.sound !== 'off' && slider({ label: 'Volume', value: level, min: 1, move: (v) => app.steer({ op: 'volume', pct: v }, true) }),
       h('div', { class: 'two' },

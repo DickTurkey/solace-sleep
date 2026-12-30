@@ -12,7 +12,7 @@
  */
 
 export const LATEST_HUB_BUILD = 2026122505;
-export const SETTINGS_REV = 202612270;
+export const SETTINGS_REV = 202612291;
 
 export const WEEK = [
   { key: 'mon', night: 'Sunday night', wake: 'Monday', weekend: false },
@@ -59,7 +59,7 @@ export const DEFAULT_SETTINGS = {
   onsetSoundMode: 'studio_hypnotic_master',
   onsetVolumePct: 24,
   allNightAudioEnabled: false, // false: fades to silence once he is asleep, because sound all night can cost REM
-  deepSoundMode: 'pink_masking', // plays while he sleeps when allNightAudioEnabled is on: 'pink_masking', 'brown_masking' or 'same'
+  deepSoundMode: 'steady_rain', // plays while he sleeps when allNightAudioEnabled is on: one of DEEP_MODES
   allNightWhisperFloorPct: 55,
   onsetFadeOutSec: 480,
   syncedPacerEnabled: true,
@@ -190,6 +190,7 @@ const LIMITS = {
   sunriseStartPct: [1, 30], sunriseMaxPct: [20, 100], heatLeadTimeMin: [3, 90], downstairsHeatLeadTimeMin: [3, 90],
   heatAutoOffAfterWakeMin: [10, 180], weekendExtraHours: [0.5, 6], pcSpeakerVolumePct: [0, 100], catMusicVolumePct: [1, 100],
 };
+export const DEEP_MODES = ['steady_rain', 'airplane_cabin', 'pink_masking', 'same'];
 const OLD_SOUNDS = { cat_purr: 'biometric_rem_hum', hypnotic_drift: 'cello_harmonic_drone', breathing_ocean: 'steady_rain' };
 
 /** Settings as they came from storage, made complete and safe to use. */
@@ -208,7 +209,9 @@ export function complete(raw) {
   // The old fade of 45 seconds was a fixed value, not a choice he saw.
   if (Number(given.settingsRev || 0) < SETTINGS_REV && Number(given.onsetFadeOutSec) === 45) out.onsetFadeOutSec = DEFAULT_SETTINGS.onsetFadeOutSec;
   out.onsetSoundMode = OLD_SOUNDS[out.onsetSoundMode] || out.onsetSoundMode;
-  if (!['pink_masking', 'brown_masking', 'same'].includes(out.deepSoundMode)) out.deepSoundMode = DEFAULT_SETTINGS.deepSoundMode;
+  // For its first half hour the sound for the hours of sleep was pink noise and rain could not be picked.
+  if (Number(given.settingsRev || 0) < 202612291) out.deepSoundMode = DEFAULT_SETTINGS.deepSoundMode;
+  if (!DEEP_MODES.includes(out.deepSoundMode)) out.deepSoundMode = DEFAULT_SETTINGS.deepSoundMode;
   if (out.syncedPacerStyle === 'cardiac_pendulum') out.syncedPacerStyle = 'singing_bowl_halo';
 
   // Accounts from before devices could be picked: all of it is there, and there is nothing to set up.

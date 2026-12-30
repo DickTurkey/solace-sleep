@@ -15,6 +15,7 @@ export const SOUNDS = [
   { id: 'studio_file_master', name: 'Studio recording', what: 'The recorded bedtime piece, on repeat', proof: 'music' },
   { id: 'cello_harmonic_drone', name: 'Cello', what: 'Long, low notes', proof: 'none' },
   { id: 'steady_rain', name: 'Rain', what: 'Steady, without thunder', proof: 'none' },
+  { id: 'airplane_cabin', name: 'Airplane cabin', what: 'The even roar inside a plane at night', proof: 'none' },
   { id: 'biometric_rem_hum', name: 'Warm hum', what: 'Deep and even', proof: 'none' },
   { id: 'brown_masking', name: 'Brown noise', what: 'Deep noise that covers other sounds', proof: 'none' },
   { id: 'pink_masking', name: 'Pink noise', what: 'Even noise that covers other sounds', proof: 'against' },
@@ -24,8 +25,9 @@ export const SOUNDS = [
 ];
 /** The sound for the hours of sleep, for "Sound all night". */
 export const DEEP_SOUNDS = [
-  ['pink_masking', 'Soft pink noise'],
-  ['brown_masking', 'Brown noise, deeper'],
+  ['steady_rain', 'Rain'],
+  ['airplane_cabin', 'Airplane cabin'],
+  ['pink_masking', 'Pink noise'],
   ['same', 'The same as at bedtime'],
 ];
 /** From one sound to the other takes twice this long. Both play in the middle. */
