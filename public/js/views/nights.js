@@ -94,7 +94,7 @@ function picture(app, timeline, s) {
       timeline.filter((b) => b.s === 'asleep').map((b) => h('rect', { key: `a${b.t}`, x: x(b.t).toFixed(1), y: 6, width: Math.max(2, x(b.until) - x(b.t)).toFixed(1), height: 18, rx: 4, fill: 'var(--light)' })),
       has(s.turns) && [h('text', { key: 'tl', x: 0, y: 45 }, 'Turns'), h('line', { key: 'tb', x1: L, x2: W - R, y1: 50, y2: 50, stroke: 'var(--line)' }),
         turns.map((b) => h('rect', { key: `t${b.t}`, x: (x(b.t) - 1.5).toFixed(1), y: 34, width: 3, height: 16, rx: 1.5, fill: 'var(--awake)' }))],
-      hours.map((t) => h('text', { key: `h${t}`, x: x(t), y: H - 6, 'text-anchor': 'middle' }, new Date(t).toLocaleTimeString([], { hour: 'numeric' }))),
+      hours.map((t) => h('text', { key: `h${t}`, x: x(t), y: H - 6, 'text-anchor': 'middle' }, clock(t, { hour: 'numeric' }))),
       at && h('line', { key: 'cursor', x1: x(at), x2: x(at), y1: 0, y2: 52, stroke: 'var(--ink)' })),
     h('figcaption', null, at ? `Around ${clock(at)}: ${off ? `${sees(s)} saw nothing` : has(s.turns) ? `${hour} ${hour === 1 ? 'turn' : 'turns'} in that hour` : 'asleep'}` : `${clock(from)} to ${clock(to)}. Touch the picture for details.`));
 }

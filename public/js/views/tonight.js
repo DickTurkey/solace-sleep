@@ -1,6 +1,8 @@
 /** Tonight: start the night, see what it is doing, change something, go back to the schedule, stop the wake sound. */
-import { h, button, slider, sheet, ask, clock, clockOf, say, choose, timeField } from '../ui.js';
-import { planForNow, timesForDate, fitsTogether, parseClock, bedPick } from '../night-plan.js';
+import { h, button, slider, sheet, ask, clock, clockOf, say, choose, timeField, useZone } from '../ui.js';
+import { planForNow, timesForDate, fitsTogether, parseClock, bedPick, buildPlan, shiftWords, hoursWords, farOff, wakeNeedsYes } from '../night-plan.js';
+import { aheadMin, deviceZone, placeOf, realZone, wall } from '../zone.js';
+import { deviceClock } from '../link.js';
 import { HOLD_LABELS, holdName } from '../night-engine.js';
 import { SOUNDS, DEEP_SOUNDS, soundName } from '../night-sound.js';
 import { remPlan } from '../science.js';
@@ -57,6 +59,7 @@ function idle(app) {
       h('div', null, h('dt', null, 'Bed'), h('dd', null, clock(plan.bedAt))),
       h('div', null, h('dt', null, 'Wake'), h('dd', null, clock(plan.wakeAt)))),
     app.updates.ready && h('div', { class: 'note', key: 'newer' }, h('div', null, 'A newer version of Solace is ready.'), button('Update now', () => app.updates.now())),
+    clockNotes(app),
     missing(app).map(([what, how, act]) => h('div', { class: 'note', key: what }, h('div', null, what, how && h('small', null, how)), act)),
     button('Begin sleep', () => begin(app, plan), { kind: 'main', big: true }),
     h('section', { class: 'card', key: 'sound', 'aria-label': 'Sound' }, sounds(app)),
@@ -80,7 +83,55 @@ function mostRem(app) {
       button('Keep mine', () => app.link.change({ remPlanSeen: true }))));
 }
 
+/** This device shows another time than home does. The alarm stays right, but he should know, and only he can say that he moved. */
+export function clockNotes(app, done = () => {}) {
+  const home = app.link.settings.timeZone;
+  const it = app.phone ? 'This phone' : 'This computer';
+  const ahead = aheadMin(home);
+  const fast = app.phone ? 0 : deviceClock.fastMin;
+  return [
+    ahead !== 0 && h('div', { class: 'note', key: 'zone' },
+      h('div', null, `${it} is set to ${placeOf(deviceZone())} time, ${hoursWords(ahead)} ${ahead > 0 ? 'ahead' : 'behind'}.`, h('small', null, `Solace goes by ${placeOf(home)} time, where it is ${clock(Date.now())} now. So does your alarm.`)),
+      h('button', { type: 'button', class: 'btn', onclick: () => {
+        app.link.change({ timeZone: deviceZone() });
+        done();
+      } }, `Switch Solace to ${placeOf(deviceZone())} time`)),
+    Math.abs(fast) >= 3 && h('div', { class: 'note bad', key: 'fast' },
+      h('div', null, `The clock of this computer is ${hoursWords(fast)} ${fast > 0 ? 'fast' : 'slow'}.`, h('small', null, 'Solace wakes you by it. In Windows: Settings, Time and language, Date and time, Sync now.'))),
+  ];
+}
+
+/** Two clocks, two answers. Asked once, and only when this device and the website do not agree. */
+function whichTime(seen) {
+  const at = (zone) => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: zone });
+  return sheet('What time is it right now?', (close) => [
+    h('p', null, 'This device and the internet say different things. Your alarm goes by the one you pick.'),
+    [deviceZone(), seen].map((zone) => h('button', { type: 'button', class: 'btn main big', key: zone, onclick: () => close(zone) }, `${at(zone)}  (${placeOf(zone)} time)`)),
+    h('button', { type: 'button', class: 'btn plain', onclick: () => close() }, 'Not now'),
+  ]);
+}
+
+/** The night that runs says another time than the box below it. A window with an older version can do that. */
+function disagrees(app, n) {
+  const right = buildPlan(app.link.settings, n.key).wakeAt;
+  if (!n.key || !n.wakeAt || Math.abs(right - n.wakeAt) < 60000) return void (app.wrongSince = 0);
+  app.wrongSince ||= Date.now();
+  if (Date.now() - app.wrongSince < 20000) return null; // a change needs a moment to get to the bedroom
+  return h('div', { class: 'note bad', key: 'disagrees' }, h('div', null, `The night that is running would wake you at ${clock(n.wakeAt)}, not at ${clock(right)}.`,
+    h('small', null, 'End the night, close every Solace window on the bedroom PC, open it again and press Begin sleep.')));
+}
+
 async function begin(app, plan) {
+  // From the first night on the time zone is fixed, so a computer that changes its own can not move the alarm.
+  // It is only taken from this device when the website sees the same time here. Otherwise he says which one is right.
+  if (!realZone(app.link.settings.timeZone)) {
+    const seen = realZone(app.link.seenZone);
+    const zone = !seen || aheadMin(seen) === 0 ? deviceZone() : await whichTime(seen);
+    if (!zone) return;
+    app.link.change({ timeZone: zone });
+    useZone(zone);
+    plan = planForNow(app.link.settings, Date.now());
+  }
   const s = app.link.settings;
   const st = app.link.status;
   const waitFor = Date.now() < plan.winddownAt - 5 * 60000;
@@ -89,6 +140,8 @@ async function begin(app, plan) {
   let tvOn = st.tvRemote?.on === true;
   const askTv = r.tv === 'remote' && s.rokuTvEnabled && !st.tvRemote?.certain;
   const start = await sheet('Before you lie down', (close, again) => [
+    wakeLine(app, again),
+    clockNotes(app, again),
     h('div', null,
       s.acEnabled && s.acDisplayLightOff && !st.acLedSilenced &&
         h('label', { class: 'row' }, h('span', null, 'The AC display is already dark', h('small', null, 'Tick this if so. Otherwise I press its button, and that would turn it on.')),
@@ -108,6 +161,22 @@ async function begin(app, plan) {
   if (!start) return;
   if (askTv && app.link.online) app.link.command('tv_confirm', { on: tvOn });
   return app.beginNight({ early: start === 'early', acLedOff: ledOff });
+}
+
+/** The last look at the alarm before the night. Another time than usual stands out, with the way back next to it. */
+function wakeLine(app, again) {
+  const now = Date.now();
+  const { key, wakeAt } = planForNow(app.link.settings, now);
+  const t = timesForDate(app.link.settings, key);
+  const off = t.wakeMin !== t.plannedWakeMin;
+  const usual = clockOf(hhmm(t.plannedWakeMin));
+  return h('div', { class: off ? 'note bad' : 'note', key: `wake${off}` },
+    h('div', null, `Waking you at ${clock(wakeAt)}, in ${hoursWords((wakeAt - now) / 60000)}`,
+      h('small', null, off ? `${shiftWords(t.plannedWakeMin, t.wakeMin)} (${usual}), for this night only. ` : '', `It is ${clock(now)} now.`)),
+    off && h('button', { type: 'button', class: 'btn', onclick: () => {
+      app.link.change({ tonightWakeOverride: null });
+      again();
+    } }, `Back to ${usual}`));
 }
 
 /** The sound for each part of the night, and whether it plays all night. For every night, until it is changed here. */
@@ -135,7 +204,7 @@ const hhmm = (min) => {
 /** One time for this night only. The week in Settings stays as it is. */
 function thisNight({ key, title, label, min, usual, set }) {
   return h('section', { class: 'card', key },
-    h('header', null, h('h2', null, title), h('p', { class: 'state' }, min !== usual ? 'this night only' : 'as usual')),
+    h('header', null, h('h2', null, title), h('p', { class: farOff(usual, min) ? 'state wrong' : 'state' }, min !== usual ? `${shiftWords(usual, min)}, this night only` : 'as usual')),
     h('div', { class: 'wake' },
       h('button', { type: 'button', class: 'btn', 'aria-label': `${label}, 15 minutes earlier`, onclick: () => set(hhmm(min - 15)) }, '−15'),
       timeField({ value: hhmm(min), label: `${label} for this night`, set }),
@@ -150,7 +219,7 @@ function thisNight({ key, title, label, min, usual, set }) {
 function bedTime(app, key, night = null) {
   const s = app.link.settings;
   const t = timesForDate(s, key);
-  const at = night && bedPick(s, key) === (night.bedPick ?? null) ? new Date(night.bedAt) : null;
+  const at = night && bedPick(s, key) === (night.bedPick ?? null) ? wall(night.bedAt, realZone(s.timeZone)) : null;
   const set = (v) => {
     if (!fitsTogether(parseClock(v), t.wakeMin)) {
       say(`Bed at ${clockOf(v)} does not fit with waking up at ${clockOf(hhmm(t.wakeMin))}. Check AM and PM.`, 'bad');
@@ -158,16 +227,19 @@ function bedTime(app, key, night = null) {
     }
     app.link.change({ tonightBedOverride: !night && v === hhmm(t.plannedBedMin) ? null : { bedtime: v, forDate: key, at: Date.now() } });
   };
-  return thisNight({ key: 'bed', title: 'Bed at', label: 'Bedtime', min: at ? at.getHours() * 60 + at.getMinutes() : t.bedMin, usual: t.plannedBedMin, set });
+  return thisNight({ key: 'bed', title: 'Bed at', label: 'Bedtime', min: at ? at.h * 60 + at.min : t.bedMin, usual: t.plannedBedMin, set });
 }
 
 function wakeTime(app, key) {
   const t = timesForDate(app.link.settings, key);
-  const set = (v) => {
+  const usual = clockOf(hhmm(t.plannedWakeMin));
+  const set = async (v) => {
     if (!fitsTogether(t.bedMin, parseClock(v))) {
       say(`Waking up at ${clockOf(v)} does not fit with bed at ${clockOf(hhmm(t.bedMin))}. Check AM and PM.`, 'bad');
       return false;
     }
+    if (wakeNeedsYes(t.plannedWakeMin, t.wakeMin, parseClock(v))
+      && !(await ask(`Wake you at ${clockOf(v)}?`, `That is ${shiftWords(t.plannedWakeMin, parseClock(v))} (${usual}), for this night only.`, `Yes, ${clockOf(v)}`, 'No'))) return false;
     app.link.change({ tonightWakeOverride: v === hhmm(t.plannedWakeMin) ? null : { wakeTime: v, forDate: key } });
   };
   return thisNight({ key: 'wake', title: 'Wake me at', label: 'Wake time', min: t.wakeMin, usual: t.plannedWakeMin, set });
@@ -187,6 +259,7 @@ function running(app, n) {
     : n.next ? `Next: ${n.next.title}, ${clock(n.next.at)}.`
     : `Finishes at ${clock(n.finishAt || n.wakeAt)}.`;
   return h('main', { id: 'page', key: 'running' },
+    disagrees(app, n),
     n.ringing && h('section', { class: 'held', key: 'ring' },
       h('h1', null, 'Good morning'),
       button('Stop the sound', () => app.steer({ op: 'stop_alarm', id: n.alarmId }), { kind: 'main', big: true }),

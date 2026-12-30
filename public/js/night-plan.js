@@ -5,11 +5,12 @@
  * The night runner asks "what should the light be doing right now?" and gets the full answer,
  * which is what makes "Back to schedule" possible from any point in the night.
  *
- * All times are real clock times (ms), built from calendar dates, so nights with a
- * daylight saving change still wake at the right time.
+ * All times are real clock times (ms), built from calendar dates in the time zone of the settings, so nights with a
+ * daylight saving change still wake at the right time, and so does a PC that is set to another time zone.
  */
 
 import { room } from './room.js';
+import { realZone, wall, momentOf } from './zone.js';
 
 export const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MIN = 60000;
@@ -36,28 +37,56 @@ export function formatClock(minutes) {
   return `${h12}:${String(m % 60).padStart(2, '0')} ${h24 >= 12 ? 'PM' : 'AM'}`;
 }
 
-export function formatTime(ms) {
-  const d = new Date(ms);
-  return formatClock(d.getHours() * 60 + d.getMinutes());
+export function formatTime(ms, zone = '') {
+  const w = wall(ms, zone);
+  return formatClock(w.h * 60 + w.min);
 }
 
-export function dateKey(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const partsOf = (key) => String(key).split('-').map(Number);
+
+/** The calendar date, some days on. Counted in UTC, where every day has 24 hours. */
+function dateKey({ y, m, d }, daysOn = 0) {
+  return new Date(Date.UTC(y, m - 1, d + daysOn)).toISOString().slice(0, 10);
 }
 
-function dateFromKey(key) {
-  const [y, m, d] = String(key).split('-').map(Number);
-  return new Date(y, m - 1, d);
-}
-
-function atMinutes(day, minutes, dayOffset = 0) {
-  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + dayOffset, 0, minutes, 0, 0).getTime();
+function atMinutes(key, minutes, dayOffset, zone) {
+  const [y, m, d] = partsOf(key);
+  return momentOf(y, m, d + dayOffset, minutes, zone);
 }
 
 /** Bed one to sixteen hours before waking. Anything else is a slip, like AM instead of PM. */
 export function fitsTogether(bedMin, wakeMin) {
   const gap = (wakeMin - bedMin + 2880) % 1440;
   return gap >= 60 && gap <= 960;
+}
+
+/** Minutes later (or earlier, below zero) than the usual time, the short way around midnight. */
+export const shiftOf = (usualMin, min) => ((min - usualMin + 2160) % 1440) - 720;
+
+/** "2 hours earlier than usual" */
+export function shiftWords(usualMin, min) {
+  const shift = shiftOf(usualMin, min);
+  if (!shift) return 'as usual';
+  return `${hoursWords(shift)} ${shift < 0 ? 'earlier' : 'later'} than usual`;
+}
+
+/** 469 is "7 hours 49 minutes" */
+export function hoursWords(min) {
+  const n = Math.abs(Math.round(min));
+  const part = (v, word) => (v ? `${v} ${word}${v === 1 ? '' : 's'}` : '');
+  return [part(Math.floor(n / 60), 'hour'), part(n % 60, 'minute')].filter(Boolean).join(' ') || '0 minutes';
+}
+
+export const farOff = (usualMin, min) => Math.abs(shiftOf(usualMin, min)) > 60;
+
+/**
+ * A slip on the clock must never wake anybody. More than an hour from the usual wake time is asked about,
+ * and after a yes only small steps further go without asking again.
+ */
+export function wakeNeedsYes(usualMin, beforeMin, min) {
+  if (!farOff(usualMin, min)) return false;
+  const saidYes = farOff(usualMin, beforeMin) && shiftOf(usualMin, beforeMin) * shiftOf(usualMin, min) > 0;
+  return !(saidYes && Math.abs(shiftOf(beforeMin, min)) <= 15);
 }
 
 /** Which bedtime he picked for this one night, or null. Picking the same time again counts as a new pick. */
@@ -69,8 +98,7 @@ export function bedPick(settings, key) {
 /** Bedtime and wake time for the night that ends on this calendar date. */
 export function timesForDate(settings, key) {
   const s = settings || {};
-  const day = dateFromKey(key);
-  const dayKey = DAY_KEYS[day.getDay()];
+  const dayKey = DAY_KEYS[new Date(`${key}T12:00:00Z`).getUTCDay()];
   const weekend = dayKey === 'sat' || dayKey === 'sun';
   const row = (s.weeklySchedule && s.weeklySchedule[dayKey]) || {};
   const usualWake =
@@ -100,11 +128,11 @@ export function timesForDate(settings, key) {
  */
 export function buildPlan(settings, key) {
   const s = settings || {};
-  const day = dateFromKey(key);
+  const zone = realZone(s.timeZone);
   const t = timesForDate(s, key);
-  const wakeAt = atMinutes(day, t.wakeMin);
+  const wakeAt = atMinutes(key, t.wakeMin, 0, zone);
   // A bedtime later on the clock than the wake time belongs to the evening before.
-  const bedAt = atMinutes(day, t.bedMin, t.bedMin > t.wakeMin ? -1 : 0);
+  const bedAt = atMinutes(key, t.bedMin, t.bedMin > t.wakeMin ? -1 : 0, zone);
 
   const sunsetMin = clamp(num(s.sunsetDurationMin, 90), 15, 240);
   const sunriseMin = clamp(num(s.sunriseDurationMin, 15), 5, 60);
@@ -148,13 +176,12 @@ export function buildPlan(settings, key) {
 
 /** The night we are in, or the next one coming up. Past the wake time it is always the next night. */
 export function planForNow(settings, nowMs = Date.now()) {
-  const today = new Date(nowMs);
+  const today = wall(nowMs, realZone(settings?.timeZone));
   for (let i = 0; i < 3; i++) {
-    const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
-    const plan = buildPlan(settings, dateKey(day));
+    const plan = buildPlan(settings, dateKey(today, i));
     if (plan.wakeAt > nowMs) return plan;
   }
-  return buildPlan(settings, dateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)));
+  return buildPlan(settings, dateKey(today, 1));
 }
 
 /** 'before' | 'winddown' | 'night' | 'sunrise' | 'morning' | 'over' */

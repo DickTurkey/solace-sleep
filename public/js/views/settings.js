@@ -1,4 +1,6 @@
 /** Settings: one table for the week, then everything else folded away. */
+import { placeOf } from '../zone.js';
+import { clockNotes } from './tonight.js';
 import { h, button, slider, toggle, choose, timeRow, timeField, sheet, ask, say, clockOf } from '../ui.js';
 import { WEEK, LATEST_HUB_BUILD } from '../settings.js';
 import { RELEASE } from '../updates.js';
@@ -32,7 +34,8 @@ export function settings(app) {
             timeField({ key: `${d.key}b`, label: `Bedtime ${d.night}`, value: s.weeklySchedule[d.key].bedtime, set: (v) => void set({ weeklySchedule: { [d.key]: { bedtime: v } } }) }),
             timeField({ key: `${d.key}w`, label: `Wake time ${d.wake}`, value: s.weeklySchedule[d.key].wakeTime, set: (v) => void set({ weeklySchedule: { [d.key]: { wakeTime: v } } }) }),
           ])),
-        h('p', { class: 'ontrack' }, 'One night different? Change it on Tonight. This week stays.')),
+        h('p', { class: 'ontrack' }, `One night different? Change it on Tonight. This week stays.${s.timeZone ? ` All times are ${placeOf(s.timeZone)} time, whatever a computer or phone is set to.` : ''}`),
+        clockNotes(app)),
 
       part('sound', 'Sleep sound', soundName(s.onsetSoundMode),
         h('div', { role: 'radiogroup', 'aria-label': 'Sleep sound' }, SOUNDS.map((x) => h('div', { class: 'sound', key: x.id },

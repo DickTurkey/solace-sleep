@@ -176,6 +176,9 @@ export class NightRunner {
 
   tick() {
     if (!this.running) return;
+    // The night must never go by other bed and wake times than the ones on the screen, however that came about.
+    const times = (s) => JSON.stringify([s.weeklySchedule, s.tonightWakeOverride, s.tonightBedOverride, s.wakeWindowStart, s.weekendWakeStart, s.bedtime, s.masterAllOffTime]);
+    if (times(this.engine.settings) !== times(this._tonight())) this.engine.updateSettings(this._tonight());
     this.engine.tick();
     this.sound.engine.keepContextAwake();
     this.sound.check();

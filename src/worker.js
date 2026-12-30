@@ -607,7 +607,7 @@ async function api(request, env, ctx, url) {
   if (route === 'GET /api/auth/me') {
     if (!user) return json({ user: null });
     const { settings, updatedAt } = await readSettings(env, user.id);
-    return withCookies(json({ user: await publicUser(env, user), settings, settingsUpdatedAt: updatedAt }), user.via === 'session' && (await knownCookie(request, env, user.id)));
+    return withCookies(json({ user: await publicUser(env, user), settings, settingsUpdatedAt: updatedAt, seenZone: String(request.cf?.timezone || '').slice(0, 60) }), user.via === 'session' && (await knownCookie(request, env, user.id)));
   }
   if (route === 'POST /api/auth/logout') {
     const token = parseCookies(request)[SESSION_COOKIE];

@@ -25,6 +25,7 @@ import {
   formatTime,
   planSteps,
 } from './night-plan.js';
+import { realZone, deviceZone, aheadMin, placeOf } from './zone.js';
 import { SleepDetector } from './sleep-detector.js';
 import { room } from './room.js';
 
@@ -91,7 +92,8 @@ export class NightEngine {
   start(settings, { early = false, preview = false } = {}) {
     if (this.night) this.stop({ save: false });
     const now = this.io.now();
-    this.settings = { ...settings };
+    this.zone = '';
+    this._take(settings);
     const plan = planForNow(this.settings, now);
     if (early && now < plan.winddownAt) {
       const length = plan.bedAt - plan.winddownAt;
@@ -107,6 +109,7 @@ export class NightEngine {
       bedPick: bedPick(this.settings, plan.key),
       early: early ? { winddownAt: plan.winddownAt, bedAt: plan.bedAt } : null,
       preview,
+      zone: this.zone,
       plan,
       done: {},
       holds: {},
@@ -125,10 +128,10 @@ export class NightEngine {
       diary: [],
     };
     const part = partOfNight(plan, now);
-    if (part === 'before') this._say(`Ready. Nothing changes until ${formatTime(plan.winddownAt)}.`);
-    else if (part === 'winddown') this._say(`Wind-down started. Bedtime is ${formatTime(plan.bedAt)}.`);
-    else if (part === 'night') this._say(`Past bedtime, so straight to ${this.settings.lightEnabled !== false ? '1% red and ' : ''}your sleep sound. Waking you at ${formatTime(plan.wakeAt)}.`);
-    else this._say(`Picked up during the sunrise. Waking you at ${formatTime(plan.wakeAt)}.`);
+    if (part === 'before') this._say(`Ready. Nothing changes until ${this._time(plan.winddownAt)}.`);
+    else if (part === 'winddown') this._say(`Wind-down started. Bedtime is ${this._time(plan.bedAt)}.`);
+    else if (part === 'night') this._say(`Past bedtime, so straight to ${this.settings.lightEnabled !== false ? '1% red and ' : ''}your sleep sound. Waking you at ${this._time(plan.wakeAt)}.`);
+    else this._say(`Picked up during the sunrise. Waking you at ${this._time(plan.wakeAt)}.`);
     this.tick();
     this._save(true);
     return this.night.id;
@@ -142,7 +145,8 @@ export class NightEngine {
 
   resume(saved, settings) {
     if (!NightEngine.canResume(saved, this.io.now())) return false;
-    this.settings = { ...settings };
+    this.zone = saved.night.zone || '';
+    this._take(settings);
     this.night = JSON.parse(JSON.stringify(saved.night));
     this.detector = new SleepDetector(saved.detector);
     // The room may have changed while the page was gone, so say everything again.
@@ -206,6 +210,21 @@ export class NightEngine {
     const n = this.night;
     if (!n) return;
     const now = this.io.now();
+    // The plan has to say what the wake time in the settings says, at every moment. Whatever moved it: put right before anything rings.
+    if (!n.preview && buildPlan(this.settings, n.key).wakeAt !== n.plan.wakeAt) {
+      this._say(`The plan of this night had the wake-up at ${this._time(n.plan.wakeAt)}. Put right.`);
+      this._newTimes(now);
+    }
+    // Written down every night, so a morning that went wrong can be explained afterwards.
+    const ahead = aheadMin(this.zone, now);
+    if (!n.preview && ahead !== n.ahead) {
+      const first = n.ahead === undefined;
+      n.ahead = ahead;
+      const by = Math.abs(ahead);
+      const off = `${by % 60 ? `${by} minutes` : `${by / 60} ${by === 60 ? 'hour' : 'hours'}`} ${ahead > 0 ? 'ahead' : 'behind'}`;
+      if (ahead) this._say(`This computer ${first ? 'is on' : 'changed to'} ${placeOf(deviceZone())} time, ${off}. The night goes by ${placeOf(this.zone)} time.`);
+      else this._say(first ? `Times are ${placeOf(this.zone)} time. This computer shows the same.` : `This computer is back on ${placeOf(this.zone)} time.`);
+    }
     const { plan, done } = n;
     const s = this.settings;
     const part = partOfNight(plan, now);
@@ -431,7 +450,7 @@ export class NightEngine {
       this._room('downstairs_heat_on', {})
     );
     if (part === 'sunrise' || part === 'morning') {
-      this._once('sunrise', true, () => this._say(`Sunrise started. Full light at ${formatTime(p.wakeAt)}.`));
+      this._once('sunrise', true, () => this._say(`Sunrise started. Full light at ${this._time(p.wakeAt)}.`));
     }
 
     // The alarm. Nothing done by hand during the night can take it away.
@@ -520,7 +539,7 @@ export class NightEngine {
     this._endAlarm(by);
     if (againInMin > 0) {
       n.alarm.again = this.io.now() + againInMin * MIN;
-      this._say(`Wake sound off. It rings again at ${formatTime(n.alarm.again)}.`);
+      this._say(`Wake sound off. It rings again at ${this._time(n.alarm.again)}.`);
     } else {
       this._say('Wake sound off. Lights, heat and the rest keep going.');
     }
@@ -722,12 +741,22 @@ export class NightEngine {
 
   /** Settings changed while the night runs: same night, new times. Finished steps are not repeated. */
   updateSettings(settings) {
-    this.settings = { ...settings };
+    this._take(settings);
     const n = this.night;
     if (!n) return;
     this._newTimes(this.io.now());
     this.tick();
     this._save(true);
+  }
+
+  /** A night keeps the time zone it began in, unless he picks another one himself. The computer may change its mind, the night does not. */
+  _take(settings) {
+    this.zone = realZone(settings.timeZone) || this.zone || deviceZone();
+    this.settings = { ...settings, timeZone: this.zone };
+    if (this.night) this.night.zone = this.zone;
+  }
+  _time(ms) {
+    return formatTime(ms, this.zone);
   }
 
   _newTimes(now) {
@@ -741,14 +770,14 @@ export class NightEngine {
     if (n.early) Object.assign(plan, n.early);
     n.plan = plan;
     if (plan.bedAt !== before.bedAt) {
-      this._say(`Bedtime is now ${formatTime(plan.bedAt)}.`);
+      this._say(`Bedtime is now ${this._time(plan.bedAt)}.`);
       if (plan.bedAt > now) {
         delete n.done.bedtime;
         n.lampGivenUp = false;
       }
     }
     if (plan.wakeAt !== before.wakeAt) {
-      this._say(`Wake time is now ${formatTime(plan.wakeAt)}.`);
+      this._say(`Wake time is now ${this._time(plan.wakeAt)}.`);
       if (n.alarm && !n.alarm.stoppedAt && plan.wakeSoundAt > now) this._endAlarm('moved');
       // Moved later after a step already ran: that step belongs to the new time again.
       if (plan.wakeSoundAt > now) delete n.done.wakeSound;

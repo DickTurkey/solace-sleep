@@ -3,6 +3,8 @@
  * draw() changes only what is different, so a slider in his hand or an open menu is left alone.
  */
 
+import { realZone } from './zone.js';
+
 const SVG = new Set(['svg', 'g', 'rect', 'path', 'line', 'circle', 'text', 'title']);
 
 export const h = (tag, props, ...kids) => ({
@@ -34,7 +36,8 @@ function setProps(el, old, now) {
       el.setAttribute('value', v ?? ''); // without it an empty choice would count as its own text
     } else if (k === 'value') {
       // Not while he is moving it, and not in the moment before his change comes back around.
-      if (el === document.activeElement && !['range', 'button'].includes(el.type)) continue;
+      // A time that is only selected and not being typed always shows what really counts, or the box could say 6:20 while the alarm is set to 5:05.
+      if (el === document.activeElement && !['range', 'button'].includes(el.type) && (el.type !== 'time' || el._typed)) continue;
       if (el._heldUntil > Date.now()) continue;
       if (String(el.value) !== String(v ?? '')) el.value = v ?? '';
       if (el.type === 'range') fill(el);
@@ -135,11 +138,15 @@ export function slider({ value, min = 0, max = 100, step = 1, label, show = (v) 
  * `set` may return false when the time can not be used. Then the old one is back.
  */
 export function timeField({ value, label, set, key }) {
+  const back = (el) => (el.value = el._v.props.value);
   const finish = (el) => {
     clearTimeout(el._later);
     if (!el._typed) return;
     el._typed = false;
-    if (!el.value || set(el.value) === false) el.value = el._v.props.value;
+    if (!el.value) return void back(el);
+    const took = set(el.value); // false: not taken. It may also ask first and answer later.
+    if (took === false) back(el);
+    else took?.then?.((yes) => yes === false && back(el));
   };
   return h('input', {
     type: 'time', value, key, 'aria-label': label,
@@ -150,7 +157,11 @@ export function timeField({ value, label, set, key }) {
       el._later = setTimeout(() => finish(el), 2500);
     },
     onblur: (e) => finish(e.currentTarget),
-    onkeydown: (e) => e.key === 'Enter' && finish(e.currentTarget),
+    onkeydown: (e) => {
+      if (e.key === 'Enter') finish(e.currentTarget);
+      // Somebody who scrolls with the arrow keys after a tap here would move the hour: two presses, two hours, without a word.
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) e.preventDefault();
+    },
   });
 }
 
@@ -218,7 +229,10 @@ export const ask = (title, text, yes, no = 'Cancel') =>
 
 // ---------- time ----------
 
-export const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+/** Every time on the screen is the time at home. */
+let zone;
+export const useZone = (name) => (zone = realZone(name) || undefined);
+export const clock = (ms, opts = { hour: 'numeric', minute: '2-digit' }) => new Date(ms).toLocaleTimeString([], { ...opts, timeZone: zone });
 export const clockOf = (hhmm) => {
   const [a, b] = String(hhmm).split(':').map(Number);
   return new Date(2000, 0, 1, a, b).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });

@@ -74,7 +74,13 @@ createServer(async (req, res) => {
     return res.writeHead(200).end(dir);
   }
   if (req.url === '/enter') return res.writeHead(302, { 'set-cookie': `${cookie}; Path=/`, location: '/' }).end();
-  const r = await worker.fetch(new Request(`http://localhost:8799${req.url}`, { method: req.method, headers: { ...req.headers, 'cf-connecting-ip': '1.1.1.1' }, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) }), env, ctx).catch((e) => new Response(String(e.stack), { status: 500 }));
+  const asked = new Request(`http://localhost:8799${req.url}`, { method: req.method, headers: { ...req.headers, 'cf-connecting-ip': '1.1.1.1' }, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) });
+  if (process.env.SEEN_ZONE) Object.defineProperty(asked, 'cf', { value: { timezone: process.env.SEEN_ZONE } }); // where the website sees this device
+  const r = await worker.fetch(asked, env, ctx).catch((e) => new Response(String(e.stack), { status: 500 }));
+  if (req.url.startsWith('/api/')) {
+    const { clock: c } = await fetch('http://localhost:8765/pretend').then((x) => x.json()).catch(() => ({ clock: { base: Date.now() / 1000, real: Date.now() / 1000, speed: 1 } }));
+    res.setHeader('date', new Date((c.base + (Date.now() / 1000 - c.real) * c.speed) * 1000).toUTCString());
+  }
   res.writeHead(r.status, { ...Object.fromEntries(r.headers), ...(r.headers.getSetCookie().length ? { 'set-cookie': r.headers.getSetCookie() } : {}) });
   res.end(Buffer.from(await r.arrayBuffer()));
 }).listen(8799, '127.0.0.1', () => console.log('pretend site on 8799'));

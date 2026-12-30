@@ -28,6 +28,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const isPhone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 export const isApple = /iPhone|iPad/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
+/** Minutes this device's clock is fast (or slow, below zero), told by the website. */
+export const deviceClock = { fastMin: 0 };
+
 async function getJson(url, { timeout = 8000, ...opts } = {}) {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -35,6 +38,8 @@ async function getJson(url, { timeout = 8000, ...opts } = {}) {
     headers: opts.body ? { 'content-type': 'application/json' } : undefined,
     signal: AbortSignal.timeout(timeout),
   });
+  const told = url.startsWith('/') && Date.parse(res.headers.get('date'));
+  if (told) deviceClock.fastMin = Math.round((Date.now() - told) / 60000);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { status: res.status });
   return data;
@@ -75,6 +80,7 @@ export class Link {
     try {
       const me = await getJson('/api/auth/me');
       this.user = me.user;
+      this.seenZone = me.seenZone || ''; // the time zone the website sees this device in
       this.signedOut = !me.user;
       this._sameBrowser(me.user);
       if (me.settings) this._takeSettings(me.settings, me.settingsUpdatedAt);

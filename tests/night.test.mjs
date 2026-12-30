@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Night, SETTINGS, at } from './helpers.mjs';
 import { NightEngine } from '../public/js/night-engine.js';
-import { buildPlan, planForNow } from '../public/js/night-plan.js';
+import { buildPlan, planForNow, timesForDate, shiftWords, wakeNeedsYes } from '../public/js/night-plan.js';
+import { realZone, wall, momentOf, aheadMin } from '../public/js/zone.js';
+import { complete, SETTINGS_REV } from '../public/js/settings.js';
 
 const near = (a, b, sec = 10) => assert.ok(Math.abs(a - b) <= sec * 1000, `${new Date(a)} is not close to ${new Date(b)}`);
 const LIGHT = ['sunset_start', 'light_barely_visible_red', 'light_off', 'sunrise_start', 'light_set'];
@@ -460,6 +462,125 @@ test('times changed from the phone while the window was closed count when it is 
   n.engine = n.make();
   n.engine.resume(saved, SETTINGS);
   near(n.engine.view().bedAt, at('2026-12-28T22:30:00'), 0);
+});
+
+// ---------- the alarm time ----------
+
+test('the alarm time survives an update and a reload in the middle of the night', () => {
+  const week = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, { bedtime: '22:30', wakeTime: d === 'sat' || d === 'sun' ? '09:30' : '06:20' }]));
+  for (const [once, wake, sound] of [[null, '06:20', '06:18'], [{ wakeTime: '05:45', forDate: '2026-12-30' }, '05:45', '05:43']]) {
+    // Settings as a version from before the last few left them.
+    const old = { ...SETTINGS, settingsRev: 202612240, bedtime: '22:30', wakeWindowStart: '06:20', weekendWakeStart: '09:30', weeklySchedule: week, tonightWakeOverride: once };
+    const n = new Night('2026-12-29T22:44:00', old).begin();
+    n.sleepFrom = at('2026-12-29T23:00:00');
+    let settings = old;
+    for (const when of ['2026-12-29T22:46:00', '2026-12-30T01:30:00', '2026-12-30T04:19:00']) {
+      n.until(when);
+      const saved = JSON.parse(JSON.stringify(n.saved));
+      settings = complete(JSON.parse(JSON.stringify(settings))); // what the server and the page do with them after an update
+      assert.equal(settings.settingsRev, SETTINGS_REV);
+      assert.deepEqual(settings.weeklySchedule, week);
+      assert.deepEqual(settings.tonightWakeOverride ?? null, once);
+      n.engine = n.make();
+      assert.ok(n.engine.resume(saved, settings));
+      near(n.engine.view().wakeAt, at(`2026-12-30T${wake}:00`), 0);
+    }
+    n.until('2026-12-30T07:00:00');
+    assert.equal(n.alarms.filter((a) => a.ring).length, 1, 'one wake sound');
+    near(n.alarms.find((a) => a.ring).t, at(`2026-12-30T${sound}:00`));
+    // and a time for one night is gone the night after
+    assert.equal(timesForDate(settings, '2026-12-31').wakeMin, 6 * 60 + 20);
+    near(planForNow(settings, at('2026-12-30T08:00:00')).wakeAt, at('2026-12-31T06:20:00'), 0);
+  }
+});
+
+/** Runs `what` on a computer that is set to this time zone. */
+function computerIn(zone, what) {
+  const was = process.env.TZ;
+  process.env.TZ = zone;
+  try { return what(); } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+}
+const utc = (str) => Date.parse(`${str}Z`);
+const DENVER = { ...SETTINGS, timeZone: 'America/Denver' };
+
+test('a PC set to another time zone wakes at the time at home, also when it changes in the night', () => {
+  const run = (settings, started, later) => {
+    const n = computerIn(started, () => new Night(utc('2026-12-30T05:44:00'), settings).begin()); // 10:44 PM in Denver
+    n.sleepFrom = utc('2026-12-30T06:00:00');
+    computerIn(started, () => n.until(utc('2026-12-30T09:00:00')));
+    computerIn(later, () => n.until(utc('2026-12-30T14:30:00')));
+    return n;
+  };
+  for (const [started, later] of [['America/New_York', 'America/Denver'], ['America/New_York', 'America/New_York'], ['America/Denver', 'America/New_York'], ['America/Denver', 'America/Denver'], ['UTC', 'Asia/Tokyo']]) {
+    const n = run(DENVER, started, later);
+    const what = `${started}, then ${later}`;
+    assert.equal(n.alarms.filter((a) => a.ring).length, 1, what);
+    near(n.alarms.find((a) => a.ring).t, utc('2026-12-30T13:18:00')); // 6:18 AM in Denver
+    near(n.first('sunrise_start').t, utc('2026-12-30T13:05:00'));
+    near(n.first('master_all_off').t, utc('2026-12-30T14:20:00'));
+    assert.match(n.log[0].text, /Waking you at 6:20 AM/, what);
+    if (started !== later) assert.ok(n.log.some((e) => /^This computer (changed to|is back on) /.test(e.text)), `${what}: written down`);
+  }
+  // No time zone saved yet: the night keeps the one it began in.
+  const n = run({ ...SETTINGS, timeZone: '' }, 'America/Denver', 'America/New_York');
+  near(n.alarms.find((a) => a.ring).t, utc('2026-12-30T13:18:00'));
+});
+
+test('a night that carries a wrong plan is put right before anything rings', () => {
+  const n = new Night(utc('2026-12-30T05:44:00'), DENVER).begin();
+  n.sleepFrom = utc('2026-12-30T06:00:00');
+  n.until(utc('2026-12-30T08:00:00'));
+  // As the version before left it: made on a clock two hours ahead, no time zone in it.
+  const saved = JSON.parse(JSON.stringify(n.saved));
+  delete saved.night.zone;
+  for (const k of Object.keys(saved.night.plan)) if (/At$/.test(k) && saved.night.plan[k]) saved.night.plan[k] -= 2 * 3600000;
+  n.engine = n.make();
+  assert.ok(n.engine.resume(saved, DENVER));
+  assert.equal(n.engine.view().wakeAt, utc('2026-12-30T13:20:00'));
+  // And when something moves it while the night runs.
+  n.engine.night.plan.wakeAt -= 2 * 3600000;
+  n.engine.night.plan.wakeSoundAt -= 2 * 3600000;
+  n.until(utc('2026-12-30T08:01:00'));
+  assert.equal(n.engine.view().wakeAt, utc('2026-12-30T13:20:00'));
+  assert.ok(n.log.some((e) => /4:20 AM. Put right/.test(e.text)));
+  n.until(utc('2026-12-30T14:30:00'));
+  assert.equal(n.alarms.filter((a) => a.ring).length, 1);
+  near(n.alarms.find((a) => a.ring).t, utc('2026-12-30T13:18:00'));
+});
+
+test('the clock at home: names, daylight saving and another time zone on the device', () => {
+  assert.equal(realZone('America/Denver'), 'America/Denver');
+  for (const bad of ['', null, undefined, 'Nowhere/Town', 5]) assert.equal(realZone(bad), '');
+  for (const zone of ['America/Denver', 'America/New_York', 'Europe/Berlin', 'Asia/Kolkata', 'Australia/Adelaide']) {
+    for (let i = 0; i < 400; i++) {
+      const [y, m, d] = [2026, 11, 1 + i];
+      const t = momentOf(y, m, d, 6 * 60 + 20, zone);
+      const w = wall(t, zone);
+      assert.deepEqual([w.h, w.min, w.s], [6, 20, 0], `${zone} ${i}`);
+    }
+  }
+  const night = buildPlan({ ...DENVER, weeklySchedule: { sun: { bedtime: '22:30', wakeTime: '06:20' } } }, '2027-03-14');
+  assert.equal((night.wakeAt - night.bedAt) / 60000, 7 * 60 + 50 - 60, 'the short night in March');
+  assert.equal(aheadMin('America/Denver', utc('2026-12-30T05:44:00'), 'America/New_York'), 120);
+  assert.equal(aheadMin('America/Denver', utc('2026-12-30T05:44:00'), 'America/Phoenix'), 0, 'the same time under another name is no news');
+  assert.equal(aheadMin('', utc('2026-12-30T05:44:00'), 'America/New_York'), 0);
+});
+
+test('a wake time more than an hour from the usual one is asked about first', () => {
+  const m = (text) => Number(text.split(':')[0]) * 60 + Number(text.split(':')[1]);
+  const asks = (before, now, usual = '06:20') => wakeNeedsYes(m(usual), m(before), m(now));
+  assert.equal(asks('06:20', '04:20'), true, 'two hours too early');
+  assert.equal(asks('06:20', '05:20'), false);
+  assert.equal(asks('05:20', '05:05'), true, 'eight presses on the minus button do not get to 4:20 unasked');
+  assert.equal(asks('05:05', '04:50'), false, 'he said yes, so small steps go on');
+  assert.equal(asks('05:05', '03:05'), true);
+  assert.equal(asks('05:05', '06:20'), false);
+  assert.equal(asks('06:20', '08:30'), true);
+  assert.equal(asks('05:05', '07:35'), true, 'a yes to earlier is no yes to later');
+  assert.equal(asks('00:30', '23:15', '00:30'), true, 'around midnight');
+  assert.equal(shiftWords(m('06:20'), m('04:20')), '2 hours earlier than usual');
+  assert.equal(shiftWords(m('06:20'), m('07:35')), '1 hour 15 minutes later than usual');
+  assert.equal(shiftWords(m('06:20'), m('06:20')), 'as usual');
 });
 
 // ---------- sound all night ----------

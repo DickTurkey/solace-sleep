@@ -258,6 +258,7 @@ test('a friend comes in with an invite that works once, starts empty, and nobody
   assert.equal(seen.openInvites, 0);
   assert.deepEqual(Object.keys(seen.people[0]), ['name', 'since'], 'names only');
   assert.equal((await ask('GET', '/api/auth/me')).data.user.owner, true);
+  assert.equal((await ask('GET', '/api/auth/me')).data.seenZone, '', 'no guess where the website does not know');
 
   // Leaving takes everything along, and only what is theirs.
   assert.equal((await ask('DELETE', '/api/account', { pin: PIN })).status, 403, 'the owner stays');

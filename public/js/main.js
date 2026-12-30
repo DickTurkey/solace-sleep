@@ -1,7 +1,7 @@
 /**
  * main.js - Puts it together: the four tabs, the line to the bedroom, and the night when it runs here.
  */
-import { h, draw, say, ask, sheet, clock } from './ui.js';
+import { h, draw, say, ask, sheet, clock, useZone } from './ui.js';
 import { Link, isPhone } from './link.js';
 import { LATEST_HUB_BUILD } from './settings.js';
 import { planForNow } from './night-plan.js';
@@ -332,6 +332,7 @@ class App {
     if (this._drawing) return;
     this._drawing = requestAnimationFrame(() => {
       this._drawing = null;
+      useZone(this.link.settings.timeZone);
       const plan = planForNow(this.link.settings, Date.now());
       const now = Date.now();
       const state = this.night?.state;
