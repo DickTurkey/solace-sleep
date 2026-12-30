@@ -246,8 +246,8 @@ function account(app) {
   const st = app.link.status;
   return [
     app.link.online && h('div', { class: 'row' }, h('span', null, 'Bedroom PC program', h('small', null, app.oldPc ? 'There is a newer one.' : st.hubBuild >= LATEST_HUB_BUILD ? 'Up to date.' : '')), app.oldPc && button('Update', () => app.updatePc(), { kind: 'main' })),
-    h('div', { class: 'row' }, h('span', null, 'This app', h('small', null, app.updates.waiting ? 'A newer version is ready. It goes in by itself when no night is running.' : `Version ${RELEASE || 'in the making'}. New versions go in by themselves, never during a night.`)),
-      app.updates.waiting && !app.night && button('Use it now', () => app.updates.maybe(true) || { ok: false, message: 'Not while a night is running.' })),
+    h('div', { class: 'row' }, h('span', null, 'This app', h('small', null, app.updates.ready ? `Version ${RELEASE}. A newer one is ready.` : `Version ${RELEASE || 'in the making'}. New versions go in by themselves, never during a night.`)),
+      button('Update now', () => app.updates.now())),
     h('div', { class: 'row' }, h('span', null, 'Solace on another computer'), h('a', { class: 'btn', href: '/download' }, 'Get it')),
     h('div', { class: 'row' }, h('span', null, 'Signed in', h('small', null, app.link.name)), button('Sign out', async () => { if (await ask('Sign out here?', 'The bedroom PC keeps running. You need your PIN to come back in.', 'Sign out')) await app.link.signOut(); })),
     app.link.user && !app.link.user.owner && h('div', { class: 'row' }, h('span', null, 'Delete my account', h('small', null, 'All your nights, settings and remote buttons, for good.')), button('Delete', () => leave(app))),

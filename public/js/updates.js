@@ -3,6 +3,7 @@
  * Switching happens only when nothing is going on: no night, no sound, nobody touching the screen.
  */
 import { planForNow } from './night-plan.js';
+import { say } from './ui.js';
 
 const LOOK_EVERY = 20 * 60000;
 const QUIET_MS = 3 * 60000;
@@ -94,6 +95,33 @@ export class Updates {
       this.windows.postMessage('took');
       location.reload();
     }, 4000);
+  }
+
+  get ready() {
+    return this.waiting || !!this.behind;
+  }
+
+  /** The button: looks for a newer version and puts it in right away. Never while a night runs. */
+  async now() {
+    if (this.app.night) return { ok: false, message: 'Not while a night is running. It goes in by itself afterwards.' };
+    if (!this.reg) return { ok: false, message: 'Close Solace and open it again.' };
+    if (!this.ready) {
+      try {
+        await this.reg.update();
+      } catch {
+        return { ok: false, message: 'I could not look for one. Is the internet there?' };
+      }
+      for (let i = 0; i < 60 && (this.reg.installing || (this.reg.waiting && !this.next)); i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        await this.see();
+      }
+      await this.see();
+    }
+    if (this.switching) return { ok: true };
+    if (!this.ready) say(`This is the newest version, ${RELEASE}.`);
+    else if (this.maybe(true)) say('Updating. Solace opens again by itself.');
+    else return { ok: false, message: 'Stop the sound first, then try again.' };
+    return { ok: true };
   }
 
   maybe(asked = false) {

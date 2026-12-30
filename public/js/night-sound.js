@@ -28,7 +28,7 @@ export const DEEP_SOUNDS = [
   ['steady_rain', 'Rain'],
   ['airplane_cabin', 'Airplane cabin'],
   ['pink_masking', 'Pink noise'],
-  ['same', 'The same as at bedtime'],
+  ['same', 'Same as falling asleep'],
 ];
 /** From one sound to the other takes twice this long. Both play in the middle. */
 export const CHANGE_SEC = 30;

@@ -159,10 +159,10 @@ export const toggle = (label, on, change, { note, key } = {}) =>
     h('span', null, label, note && h('small', null, note)),
     h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: !!on, onchange: (e) => change(e.currentTarget.checked) }));
 
-export const choose = (label, value, options, change, { note, key } = {}) =>
+export const choose = (label, value, options, change, { note, key, disabled = false } = {}) =>
   h('label', { class: 'row', key },
     h('span', null, label, note && h('small', null, note)),
-    h('select', { value, onchange: (e) => change(e.currentTarget.value) }, options.map(([v, text]) => h('option', { value: v, selected: String(v) === String(value) }, text))));
+    h('select', { value, disabled, onchange: (e) => change(e.currentTarget.value) }, options.map(([v, text]) => h('option', { value: v, selected: String(v) === String(value) }, text))));
 
 export const timeRow = (label, value, change, { note, key } = {}) =>
   h('label', { class: 'row', key },

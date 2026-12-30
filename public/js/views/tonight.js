@@ -1,5 +1,5 @@
 /** Tonight: start the night, see what it is doing, change something, go back to the schedule, stop the wake sound. */
-import { h, button, slider, sheet, ask, clock, clockOf, say, chips, choose, timeField } from '../ui.js';
+import { h, button, slider, sheet, ask, clock, clockOf, say, choose, timeField } from '../ui.js';
 import { planForNow, timesForDate, fitsTogether, parseClock, bedPick } from '../night-plan.js';
 import { HOLD_LABELS, holdName } from '../night-engine.js';
 import { SOUNDS, DEEP_SOUNDS, soundName } from '../night-sound.js';
@@ -56,9 +56,10 @@ function idle(app) {
       h('div', null, h('dt', null, 'Lights dim'), h('dd', null, clock(plan.winddownAt))),
       h('div', null, h('dt', null, 'Bed'), h('dd', null, clock(plan.bedAt))),
       h('div', null, h('dt', null, 'Wake'), h('dd', null, clock(plan.wakeAt)))),
+    app.updates.ready && h('div', { class: 'note', key: 'newer' }, h('div', null, 'A newer version of Solace is ready.'), button('Update now', () => app.updates.now())),
     missing(app).map(([what, how, act]) => h('div', { class: 'note', key: what }, h('div', null, what, how && h('small', null, how)), act)),
     button('Begin sleep', () => begin(app, plan), { kind: 'main', big: true }),
-    s.onsetSoundMode !== 'off' && h('section', { class: 'card', key: 'allnight' }, allNight(app)),
+    h('section', { class: 'card', key: 'sound', 'aria-label': 'Sound' }, sounds(app)),
     bedTime(app, plan.key),
     wakeTime(app, plan.key),
     mostRem(app),
@@ -109,20 +110,21 @@ async function begin(app, plan) {
   return app.beginNight({ early: start === 'early', acLedOff: ledOff });
 }
 
-/** One press, for every night, until it is pressed again. */
-function allNight(app) {
+/** The sound for each part of the night, and whether it plays all night. For every night, until it is changed here. */
+function sounds(app) {
   const s = app.link.settings;
-  const on = s.allNightAudioEnabled !== false;
-  return h('div', { key: 'all', class: 'allnight' },
-    button(on ? 'Sound all night is on' : 'Sound all night', async () => {
+  const all = s.allNightAudioEnabled !== false;
+  const list = SOUNDS.filter((x) => !['off', 'custom_track'].includes(x.id) || x.id === s.onsetSoundMode);
+  return h('div', { key: 'sounds' },
+    choose('Falling asleep', s.onsetSoundMode, list.map((x) => [x.id, x.id === 'studio_hypnotic_master' ? `${x.name} (best)` : x.name]), (v) => app.link.change({ onsetSoundMode: v }), { key: 'first' }),
+    choose('While you sleep', all ? s.deepSoundMode : 'none', all ? DEEP_SOUNDS : [['none', 'Fades to silence']], (v) => app.link.change({ deepSoundMode: v }), { key: `then${all}`, disabled: !all }),
+    h('label', { class: 'row', key: 'all' },
+      h('span', null, 'Sound all night'),
       // A sound test that is about this would switch it off again on some nights.
-      const r = await app.link.change({ allNightAudioEnabled: !on, ...(!on && s.soundTest?.kind === 'silence' ? { soundTest: null } : {}) });
-      say(on ? 'The sound fades out once you are asleep.' : 'It plays every night until your wake sound.');
-      return r;
-    }, { kind: on ? 'on' : '' }),
-    h('p', { class: 'ontrack' }, on ? `${soundName(s.onsetSoundMode)} first${s.deepSoundMode === 'same' ? '' : `, then ${soundName(s.deepSoundMode).toLowerCase()} once you are asleep`}. Never silent until your wake sound.` : 'Now the sound fades out once you are asleep. Tap to keep it on.'),
-    on && !app.night && choose('Falling asleep', s.onsetSoundMode, SOUNDS.filter((x) => ['studio_hypnotic_master', 'steady_rain', 'airplane_cabin', s.onsetSoundMode].includes(x.id)).map((x) => [x.id, x.proof === 'music' ? `${x.name} (best studied)` : x.name]), (v) => app.link.change({ onsetSoundMode: v }), { key: 'first' }),
-    on && choose('While you sleep', s.deepSoundMode, DEEP_SOUNDS, (v) => app.link.change({ deepSoundMode: v }), { key: 'then' }));
+      h('input', { type: 'checkbox', class: 'tick', checked: all, onchange: (e) => {
+        const v = e.currentTarget.checked;
+        app.link.change({ allNightAudioEnabled: v, ...(v && s.soundTest?.kind === 'silence' ? { soundTest: null } : {}) });
+      } })));
 }
 
 const hhmm = (min) => {
@@ -205,12 +207,11 @@ function running(app, n) {
       : h('p', { class: 'ontrack', key: 'ok' }, 'Everything is on schedule.'),
     evening && h('section', { class: 'card', key: 'sound' },
       h('header', null, h('h2', null, 'Sleep sound'), h('p', { class: 'state' }, n.sound === 'off' || n.playing === 'off' ? 'off' : n.playing && n.playing !== n.sound ? `${soundName(n.playing)} while you sleep` : soundName(n.sound))),
-      n.sound !== 'off' && allNight(app),
+      sounds(app),
       n.sound !== 'off' && slider({ label: 'Volume', value: level, min: 1, move: (v) => app.steer({ op: 'volume', pct: v }, true) }),
       h('div', { class: 'two' },
-        button('Other sound', () => pickSound(app, n)),
-        n.sound === 'off' ? button('Sound on', () => app.steer({ op: 'back_to_schedule', what: 'sound' })) : button('Sound off', () => app.steer({ op: 'sound', mode: 'off' }))),
-      button(n.calm ? 'Stop the calming sound' : 'Help me calm down', () => app.steer({ op: 'calm', on: !n.calm }), { kind: n.calm ? 'on' : '' })),
+        n.sound === 'off' ? button('Sound on', () => app.steer({ op: 'back_to_schedule', what: 'sound' })) : button('Sound off', () => app.steer({ op: 'sound', mode: 'off' })),
+        button(n.calm ? 'Stop the calming sound' : 'Help me calm down', () => app.steer({ op: 'calm', on: !n.calm }), { kind: n.calm ? 'on' : '' }))),
     h('section', { class: 'card', key: 'light' },
       h('header', null, h('h2', null, 'Light'), h('p', { class: 'state' }, light.on ? `${Math.round(light.bri)}%` : light.on === false ? 'off' : '')),
       h('div', { class: 'three' },
@@ -227,11 +228,3 @@ function running(app, n) {
     }, { kind: 'plain' }));
 }
 
-async function pickSound(app, n) {
-  const pick = await sheet('Sleep sound for tonight', (close) => [
-    chips('Sleep sound', n.sound, SOUNDS.filter((x) => x.id !== 'off').map((x) => [x.id, x.name]), close),
-    h('p', { class: 'ontrack' }, 'Only for tonight. Your usual sound is in Settings.'),
-  ]);
-  if (pick) return app.steer({ op: 'sound', mode: pick });
-  say('Nothing changed.');
-}

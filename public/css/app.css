@@ -60,6 +60,10 @@ select, input[type="time"], input[type="text"], input[type="url"], input[type="p
 .wideInput { max-width: none !important; width: 100%; }
 .switch { appearance: none; flex: none; width: 60px; height: 34px; margin: 0; border-radius: 999px; background: var(--well); border: 1px solid var(--line); position: relative; cursor: pointer; transition: background 0.15s; }
 .switch::after { content: ""; position: absolute; inset: 3px auto 3px 3px; width: 26px; border-radius: 50%; background: var(--soft); transition: transform 0.15s; }
+select:disabled { opacity: 0.6; }
+.tick { appearance: none; flex: none; width: 34px; height: 34px; margin: 0; border-radius: 10px; background: var(--well); border: 2px solid var(--soft); cursor: pointer; display: grid; place-items: center; }
+.tick:checked { background: var(--main); border-color: var(--main); }
+.tick:checked::after { content: ""; width: 9px; height: 17px; margin-top: -4px; border: solid var(--on-main); border-width: 0 3px 3px 0; transform: rotate(45deg); }
 .switch:checked { background: var(--main); border-color: var(--main); }
 .switch:checked::after { transform: translateX(26px); background: var(--on-main); }
 .slider { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 12px; }
@@ -93,7 +97,6 @@ input[type="color"].color::-webkit-color-swatch { opacity: 0; }
 .note.bad { border-color: var(--bad); }
 .held { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid var(--main); border-radius: 20px; }
 .ontrack { color: var(--soft); }
-.allnight { display: grid; gap: 8px; }
 
 /* nights */
 .score { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; align-items: center; }
