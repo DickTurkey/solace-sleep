@@ -2,7 +2,7 @@
 import { h, button, slider, toggle, choose, timeRow, timeField, sheet, ask, say, clockOf } from '../ui.js';
 import { WEEK, LATEST_HUB_BUILD } from '../settings.js';
 import { RELEASE } from '../updates.js';
-import { SOUNDS, PROOF, soundName } from '../night-sound.js';
+import { SOUNDS, DEEP_SOUNDS, PROOF, soundName } from '../night-sound.js';
 import { STUDIES } from '../science.js';
 import { isPhone, isApple } from '../link.js';
 import { room, remotes, devicesOf } from '../room.js';
@@ -46,9 +46,10 @@ export function settings(app) {
           say(app.link.here ? 'Saved on this PC.' : 'Saved on this device. For the bedroom, pick it on the bedroom PC.');
         } })),
         pct('onsetVolumePct', 'Volume at bedtime', 1, 100),
-        choose('Once you are asleep', s.allNightAudioEnabled !== false ? 'on' : 'off', [['off', 'Fade to silence'], ['on', 'Keep playing, quieter']], (v) => set({ allNightAudioEnabled: v === 'on' }), { note: 'Studies lean toward silence, for REM.', key: 'allnight' }),
+        toggle('Sound all night', s.allNightAudioEnabled !== false, (v) => set({ allNightAudioEnabled: v, ...(v && s.soundTest?.kind === 'silence' ? { soundTest: null } : {}) }), { note: s.allNightAudioEnabled !== false ? 'Never silent until your wake sound. Awake in the night, the bedtime sound comes back.' : 'Now it fades out once you are asleep.', key: 'allnight' }),
+        s.allNightAudioEnabled !== false && choose('While you sleep', s.deepSoundMode, DEEP_SOUNDS, (v) => set({ deepSoundMode: v }), { note: 'Even noise covers sounds that could wake you. Keep it just loud enough to hear: loud noise can cost REM.', key: 'deep' }),
         s.allNightAudioEnabled !== false && pct('allNightWhisperFloorPct', 'How loud all night', 25, 85, (v) => `${v}% of bedtime`),
-        slider({ label: 'Fade takes', value: Math.round(s.onsetFadeOutSec / 60), min: 1, max: 20, show: minutes, key: 'fade', move: () => {}, end: (v) => set({ onsetFadeOutSec: v * 60 }) }),
+        s.allNightAudioEnabled === false && slider({ label: 'Fade takes', value: Math.round(s.onsetFadeOutSec / 60), min: 1, max: 20, show: minutes, key: 'fade', move: () => {}, end: (v) => set({ onsetFadeOutSec: v * 60 }) }),
         on('syncedPacerEnabled', 'Slow breathing layer', 'A soft swell to breathe along with. Fades out as you fall asleep.'),
         choose('Speaker', s.audioOutputDevice, [['bose_speaker', 'Bose speaker'], ['headphones', 'Headphones']], (v) => set({ audioOutputDevice: v }), { key: 'out' })),
 
@@ -246,7 +247,7 @@ function account(app) {
   return [
     app.link.online && h('div', { class: 'row' }, h('span', null, 'Bedroom PC program', h('small', null, app.oldPc ? 'There is a newer one.' : st.hubBuild >= LATEST_HUB_BUILD ? 'Up to date.' : '')), app.oldPc && button('Update', () => app.updatePc(), { kind: 'main' })),
     h('div', { class: 'row' }, h('span', null, 'This app', h('small', null, app.updates.waiting ? 'A newer version is ready. It goes in by itself when no night is running.' : `Version ${RELEASE || 'in the making'}. New versions go in by themselves, never during a night.`)),
-      app.updates.waiting && !app.night && button('Use it now', () => app.updates.maybe(true) || { ok: false, message: 'Not between wind-down and morning.' })),
+      app.updates.waiting && !app.night && button('Use it now', () => app.updates.maybe(true) || { ok: false, message: 'Not while a night is running.' })),
     h('div', { class: 'row' }, h('span', null, 'Solace on another computer'), h('a', { class: 'btn', href: '/download' }, 'Get it')),
     h('div', { class: 'row' }, h('span', null, 'Signed in', h('small', null, app.link.name)), button('Sign out', async () => { if (await ask('Sign out here?', 'The bedroom PC keeps running. You need your PIN to come back in.', 'Sign out')) await app.link.signOut(); })),
     app.link.user && !app.link.user.owner && h('div', { class: 'row' }, h('span', null, 'Delete my account', h('small', null, 'All your nights, settings and remote buttons, for good.')), button('Delete', () => leave(app))),

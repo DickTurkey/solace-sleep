@@ -58,6 +58,7 @@ function idle(app) {
       h('div', null, h('dt', null, 'Wake'), h('dd', null, clock(plan.wakeAt)))),
     missing(app).map(([what, how, act]) => h('div', { class: 'note', key: what }, h('div', null, what, how && h('small', null, how)), act)),
     button('Begin sleep', () => begin(app, plan), { kind: 'main', big: true }),
+    s.onsetSoundMode !== 'off' && h('section', { class: 'card', key: 'allnight' }, allNight(app)),
     bedTime(app, plan.key),
     wakeTime(app, plan.key),
     mostRem(app),
@@ -71,7 +72,7 @@ function mostRem(app) {
   if (s.remPlanSeen || !todo.length) return null;
   return h('section', { class: 'card', key: 'rem' },
     h('header', null, h('h2', null, 'The night for most REM')),
-    h('p', null, 'Going by the studies, these work better for you than what is set now:'),
+    h('p', null, 'These settings could be kinder to your REM than what is set now:'),
     h('ul', { class: 'list' }, todo.map(([what, why]) => h('li', { key: what }, h('div', null, what, h('small', null, why))))),
     h('div', { class: 'two' },
       button('Use these', async () => { await app.link.change({ ...change, remPlanSeen: true }); say('Set. You can change each one in Settings.'); }, { kind: 'main' }),
@@ -106,6 +107,20 @@ async function begin(app, plan) {
   if (!start) return;
   if (askTv && app.link.online) app.link.command('tv_confirm', { on: tvOn });
   return app.beginNight({ early: start === 'early', acLedOff: ledOff });
+}
+
+/** One press, for every night, until it is pressed again. */
+function allNight(app) {
+  const s = app.link.settings;
+  const on = s.allNightAudioEnabled !== false;
+  return h('div', { key: 'all', class: 'allnight' },
+    button(on ? 'Sound all night is on' : 'Sound all night', async () => {
+      // A sound test that is about this would switch it off again on some nights.
+      const r = await app.link.change({ allNightAudioEnabled: !on, ...(!on && s.soundTest?.kind === 'silence' ? { soundTest: null } : {}) });
+      say(on ? 'The sound fades out once you are asleep.' : 'It plays every night until your wake sound.');
+      return r;
+    }, { kind: on ? 'on' : '' }),
+    h('p', { class: 'ontrack' }, on ? 'Never silent until your wake sound. Tap to turn it off.' : 'Now the sound fades out once you are asleep. Tap to keep it on.'));
 }
 
 const hhmm = (min) => {
@@ -163,7 +178,7 @@ function running(app, n) {
   const evening = ['winddown', 'settling', 'awake', 'asleep'].includes(n.state);
   const level = n.holds?.volume?.pct ?? n.levelPct ?? s.onsetVolumePct;
   const sub =
-    n.state === 'awake' ? 'Dark and quiet again by itself once you are calm for ten minutes.'
+    n.state === 'awake' ? (s.allNightAudioEnabled !== false ? 'Dark, with the deep-sleep sound, again by itself once you are calm for ten minutes.' : 'Dark and quiet again by itself once you are calm for ten minutes.')
     : n.state === 'asleep' ? `Since ${clock(n.asleepAt)}. Waking you at ${clock(n.wakeAt)}.`
     : n.next ? `Next: ${n.next.title}, ${clock(n.next.at)}.`
     : `Finishes at ${clock(n.finishAt || n.wakeAt)}.`;
@@ -187,7 +202,8 @@ function running(app, n) {
           held.length > 1 && h('div', { class: 'chips' }, held.map((k) => h('button', { type: 'button', class: 'chip', key: k, onclick: () => app.steer({ op: 'back_to_schedule', what: k }) }, `Only ${holdName(k)}`))))
       : h('p', { class: 'ontrack', key: 'ok' }, 'Everything is on schedule.'),
     evening && h('section', { class: 'card', key: 'sound' },
-      h('header', null, h('h2', null, 'Sleep sound'), h('p', { class: 'state' }, n.sound === 'off' ? 'off' : soundName(n.sound))),
+      h('header', null, h('h2', null, 'Sleep sound'), h('p', { class: 'state' }, n.sound === 'off' || n.playing === 'off' ? 'off' : n.playing && n.playing !== n.sound ? `${soundName(n.playing)}, for deep sleep` : soundName(n.sound))),
+      n.sound !== 'off' && allNight(app),
       n.sound !== 'off' && slider({ label: 'Volume', value: level, min: 1, move: (v) => app.steer({ op: 'volume', pct: v }, true) }),
       h('div', { class: 'two' },
         button('Other sound', () => pickSound(app, n)),

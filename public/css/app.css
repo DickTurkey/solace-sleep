@@ -93,6 +93,7 @@ input[type="color"].color::-webkit-color-swatch { opacity: 0; }
 .note.bad { border-color: var(--bad); }
 .held { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid var(--main); border-radius: 20px; }
 .ontrack { color: var(--soft); }
+.allnight { display: grid; gap: 8px; }
 
 /* nights */
 .score { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; align-items: center; }

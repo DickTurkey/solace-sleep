@@ -67,8 +67,10 @@ class App {
       this.lookedAt = 0;
       this.pulse();
       this.runner.seenAgain();
+      this._touchedAtNight();
       if (Date.now() - (this.nightsAt || 0) > 10 * 60000) this._loadNights();
     });
+    for (const what of ['pointerdown', 'keydown']) addEventListener(what, () => this._touchedAtNight(), { passive: true });
     addEventListener('online', () => this.link.sendWaiting());
     navigator.serviceWorker?.addEventListener('message', (e) => e.data?.alarm && this.stopAlarm(e.data.alarm));
     this.redraw();
@@ -181,6 +183,13 @@ class App {
     if (!r.ok) this.guess = null;
     this.redraw();
     return r;
+  }
+
+  /** Somebody who touches a screen is awake. With "Sound all night" the sound to fall asleep with comes back then. */
+  _touchedAtNight() {
+    if (this.night?.state !== 'asleep' || this.link.settings.allNightAudioEnabled === false || Date.now() - (this.touchedAt || 0) < 60000) return;
+    this.touchedAt = Date.now();
+    this.steer({ op: 'awake' });
   }
 
   /** From the popup. Tries until the PC says it is done. */

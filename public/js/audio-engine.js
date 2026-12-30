@@ -96,6 +96,8 @@ export class SolaceAudioEngine {
     this.keepAliveSource = null;
     this.keepAliveRunning = false;
 
+    this.bed = null; // the deep-sleep sound: its own even layer, so nothing in the other sounds can stop it
+
     this.nightGuardOn = false;
 
     this.dawnNodes = [];
@@ -233,7 +235,7 @@ export class SolaceAudioEngine {
   }
 
   get anythingPlaying() {
-    return !!(this.isOnsetPlaying || this.pacerRunning || this.dawnRunning || this.wakeChimeRunning || this.rescueRunning || this.catSpaRunning);
+    return !!(this.isOnsetPlaying || this.bed || this.pacerRunning || this.dawnRunning || this.wakeChimeRunning || this.rescueRunning || this.catSpaRunning);
   }
 
   setOutputDevice(device) {
@@ -1509,7 +1511,7 @@ export class SolaceAudioEngine {
   }
 
   /** Smoothly crossfades falling-asleep sound OFF once sleep is detected (protects REM; Basner 2026). */
-  fadeOutOnset(durationSec = 45) {
+  fadeOutOnset(durationSec = 45, holdSec = 0) {
     if (!this.onsetModeRunning || !this.ctx || !this.onsetGain || this._onsetFadingOut) return;
     this._onsetFadingOut = true;
     const now = this.ctx.currentTime;
@@ -1519,7 +1521,8 @@ export class SolaceAudioEngine {
     const from = Math.max(0.0002, Number(g.value) || 0.0002);
     g.cancelScheduledValues(now);
     g.setValueAtTime(from, now);
-    g.exponentialRampToValueAtTime(0.0001, now + dur);
+    if (holdSec > 0) g.setValueAtTime(from, now + holdSec);
+    g.exponentialRampToValueAtTime(0.0001, now + holdSec + dur);
 
     if (this._fadeOutTimer) {
       clearTimeout(this._fadeOutTimer);
@@ -1545,7 +1548,68 @@ export class SolaceAudioEngine {
           this.stopKeepAlive();
         }
       }
-    }, Math.round(dur * 1000) + 250);
+    }, Math.round((holdSec + dur) * 1000) + 250);
+  }
+
+  // ---- THE DEEP-SLEEP SOUND: soft, even noise without its bright part, under everything else until the wake sound ----
+
+  _bedLevel(b) {
+    // 2 dB on top: measured with the ear's own weighting, so it is as loud as the slow chords were at this level.
+    return this._percentToLinear(b.levelPct) * this._matchGain(b.mode, true) * dbToGain(2);
+  }
+
+  async startBed(mode, levelPct, fadeSec = 30) {
+    await this.ensureContext();
+    if (this.bed?.mode === mode) return this.setBedLevel(levelPct);
+    this.stopBed(fadeSec);
+    const now = this.ctx.currentTime;
+    const src = this._createContinuousNoiseNode(mode === 'brown_masking' ? 'brown' : 'pink', now);
+    const nodes = [src];
+    const filter = (type, hz) => {
+      const f = this.ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = hz;
+      if (type === 'lowpass') f.Q.value = FLAT_Q;
+      nodes[nodes.length - 1].connect(f);
+      nodes.push(f);
+    };
+    filter('highpass', 65);
+    filter('lowpass', 420);
+    filter('lowpass', 420);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    nodes[nodes.length - 1].connect(gain);
+    nodes.push(gain);
+    gain.connect(this.masterIn);
+    this.bed = { mode, levelPct, nodes, gain, readyAt: now + fadeSec };
+    gain.gain.linearRampToValueAtTime(this._bedLevel(this.bed), now + fadeSec);
+  }
+
+  setBedLevel(levelPct) {
+    const b = this.bed;
+    if (!b || b.levelPct === levelPct) return;
+    b.levelPct = levelPct;
+    const now = this.ctx.currentTime;
+    const g = b.gain.gain;
+    const from = g.value;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(from, now);
+    g.linearRampToValueAtTime(this._bedLevel(b), Math.max(b.readyAt, now + 4));
+  }
+
+  /** `holdSec`: stays at full level that long first, so the next sound is there before this one goes. */
+  stopBed(fadeSec = 30, holdSec = 0) {
+    const b = this.bed;
+    if (!b) return;
+    this.bed = null;
+    const now = this.ctx.currentTime;
+    const g = b.gain.gain;
+    const from = g.value;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(from, now);
+    if (holdSec > 0) g.setValueAtTime(from, now + holdSec);
+    g.linearRampToValueAtTime(0, now + holdSec + fadeSec);
+    setTimeout(() => this._cleanupOnsetNodes(b.nodes), (holdSec + fadeSec) * 1000 + 300);
   }
 
   stopOnsetSound(rampSec = 0.4) {
@@ -2148,6 +2212,7 @@ export class SolaceAudioEngine {
 
   stopAll() {
     this.stopOnsetSound(0.3);
+    this.stopBed(0.3);
     this.stopSyncedPacer(0.3);
     this.stopDawnChorus(0.3);
     this.stopWakeChime(0.3);

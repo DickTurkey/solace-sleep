@@ -9,8 +9,10 @@ const QUIET_MS = 3 * 60000;
 export const RELEASE = document.querySelector('meta[name="release"]')?.content || '';
 
 /** May the page reload right now without anybody noticing? */
-export function mayReload({ night, sounding, settings, now, hidden, touchedAt }) {
+export function mayReload({ night, sounding, settings, now, hidden, touchedAt, asked = false, openedAt = 0 }) {
   if (night || sounding) return false;
+  // He asked for it, or the page was opened a moment ago and nobody has touched it: also in the evening, as long as no night runs.
+  if (asked || (!touchedAt && now - openedAt < 60000)) return true;
   const plan = planForNow(settings, now);
   if (now >= plan.winddownAt - 30 * 60000 && now < plan.finishAt) return false;
   return hidden || now - touchedAt > QUIET_MS;
@@ -20,6 +22,7 @@ export class Updates {
   constructor(app) {
     this.app = app;
     this.touchedAt = 0; // nobody has touched a page that was just opened, so a waiting version goes in right away
+    this.openedAt = Date.now();
     this.reg = null;
     this.next = null; // number of the version that waits, null when there is none
     this.windows = new BroadcastChannel('solace-updates');
@@ -97,7 +100,7 @@ export class Updates {
     if (!(this.waiting || this.behind) || this.switching) return false;
     const { night, sound, link } = this.app;
     const go = mayReload({
-      night, sounding: !!sound.trying, settings: link.settings, now: Date.now(), hidden: document.hidden, touchedAt: asked ? 0 : this.touchedAt,
+      night, sounding: !!sound.trying, settings: link.settings, now: Date.now(), hidden: document.hidden, touchedAt: this.touchedAt, asked, openedAt: this.openedAt,
     });
     if (!go) return false;
     this.switching = true;

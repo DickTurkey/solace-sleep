@@ -59,6 +59,7 @@ export const DEFAULT_SETTINGS = {
   onsetSoundMode: 'studio_hypnotic_master',
   onsetVolumePct: 24,
   allNightAudioEnabled: false, // false: fades to silence once he is asleep, because sound all night can cost REM
+  deepSoundMode: 'pink_masking', // plays while he sleeps when allNightAudioEnabled is on: 'pink_masking', 'brown_masking' or 'same'
   allNightWhisperFloorPct: 55,
   onsetFadeOutSec: 480,
   syncedPacerEnabled: true,
@@ -207,6 +208,7 @@ export function complete(raw) {
   // The old fade of 45 seconds was a fixed value, not a choice he saw.
   if (Number(given.settingsRev || 0) < SETTINGS_REV && Number(given.onsetFadeOutSec) === 45) out.onsetFadeOutSec = DEFAULT_SETTINGS.onsetFadeOutSec;
   out.onsetSoundMode = OLD_SOUNDS[out.onsetSoundMode] || out.onsetSoundMode;
+  if (!['pink_masking', 'brown_masking', 'same'].includes(out.deepSoundMode)) out.deepSoundMode = DEFAULT_SETTINGS.deepSoundMode;
   if (out.syncedPacerStyle === 'cardiac_pendulum') out.syncedPacerStyle = 'singing_bowl_halo';
 
   // Accounts from before devices could be picked: all of it is there, and there is nothing to set up.

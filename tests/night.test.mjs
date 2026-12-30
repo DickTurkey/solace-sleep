@@ -461,3 +461,94 @@ test('times changed from the phone while the window was closed count when it is 
   n.engine.resume(saved, SETTINGS);
   near(n.engine.view().bedAt, at('2026-12-28T22:30:00'), 0);
 });
+
+// ---------- sound all night ----------
+
+const ALL = { ...SETTINGS, onsetSoundMode: 'studio_hypnotic_master', allNightAudioEnabled: true, deepSoundMode: 'pink_masking' };
+const silentFrom = (n, from) => n.sound.filter((x) => x.t >= from && !x.on).map((x) => x.t);
+
+test('sound all night: never silent from the wind-down to the wake sound, with the deep-sleep sound while he sleeps', () => {
+  const n = new Night('2026-12-28T20:50:00', ALL).begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  n.until('2026-12-28T22:45:00');
+  assert.equal(n.sound.at(-1).deep, undefined, 'falling asleep: his own sound');
+  n.until('2026-12-28T23:30:00');
+  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  assert.equal(n.engine.view().playing, 'pink_masking');
+  n.until('2026-12-29T07:00:00');
+  const rang = n.alarms.find((a) => a.ring).t;
+  assert.equal(rang, at('2026-12-29T06:18:00'));
+  const off = silentFrom(n, at('2026-12-28T21:00:00'));
+  assert.equal(off.length, 1, 'goes off once');
+  assert.ok(off[0] >= rang && off[0] - rang < 10000, 'and only when the wake sound starts');
+});
+
+test('sound all night: a touch in the night brings the bedtime sound back at once, and then it goes deep again', () => {
+  const n = new Night('2026-12-28T22:00:00', ALL).begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  n.until('2026-12-29T03:00:00');
+  const quiet = n.sound.at(-1).levelPct;
+  n.awakeSpells.push([n.t, n.t + 10 * 60000]);
+  assert.equal(n.engine.awakeForSure(), true);
+  assert.equal(n.sound.at(-1).deep, undefined);
+  assert.equal(n.sound.at(-1).mode, 'studio_hypnotic_master');
+  assert.ok(n.sound.at(-1).levelPct > quiet, 'at the level he fell asleep with');
+  assert.equal(n.engine.view().state, 'awake');
+  n.until('2026-12-29T04:00:00');
+  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  assert.equal(n.sound.at(-1).levelPct, quiet);
+  assert.equal(silentFrom(n, at('2026-12-28T22:00:00')).length, 0);
+});
+
+test('sound all night: a pulse that only looks awake changes the sound at the same low level, and nothing else', () => {
+  const n = new Night('2026-12-28T22:00:00', { ...ALL, acColdGuardOnRestless: false }).begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  n.until('2026-12-29T03:00:00');
+  const quiet = n.sound.at(-1).levelPct;
+  const [from, rooms] = [n.t, n.room.length];
+  n.awakeSpells.push([n.t, n.t + 8 * 60000]);
+  n.until('2026-12-29T03:07:00');
+  assert.equal(n.sound.at(-1).deep, undefined, 'the bedtime sound');
+  assert.equal(n.sound.at(-1).levelPct, quiet, 'not louder');
+  n.until('2026-12-29T03:50:00');
+  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  assert.ok(n.sound.filter((x) => x.t > from).every((x) => x.on && x.levelPct === quiet));
+  assert.equal(n.room.slice(rooms).filter((x) => LIGHT.includes(x.c) || /heat/.test(x.c)).length, 0);
+});
+
+test('sound all night without the armband, and with only one sound picked', () => {
+  const n = new Night('2026-12-28T22:00:00', ALL).begin();
+  n.band = null;
+  n.until('2026-12-29T03:00:00');
+  assert.equal(n.sound.at(-1).deep, 'pink_masking');
+  n.until('2026-12-29T06:17:00');
+  assert.equal(silentFrom(n, at('2026-12-28T22:00:00')).length, 0);
+  const one = new Night('2026-12-28T22:00:00', { ...ALL, deepSoundMode: 'same' }).begin();
+  one.sleepFrom = at('2026-12-28T22:50:00');
+  one.until('2026-12-29T06:17:00');
+  assert.ok(one.sound.every((x) => x.on && !x.deep));
+});
+
+test('sound all night: "Sound off" stays off for this night, turning it on in the night works, no wake sound ends it at wake time', () => {
+  const n = new Night('2026-12-28T22:00:00', ALL).begin();
+  n.sleepFrom = at('2026-12-28T22:50:00');
+  n.until('2026-12-29T03:00:00');
+  n.engine.hold('sound', { mode: 'off' });
+  const from = n.t;
+  n.until('2026-12-29T06:17:00');
+  assert.equal(n.sound.filter((x) => x.t >= from && x.on).length, 0);
+
+  const late = new Night('2026-12-28T22:00:00', { ...ALL, allNightAudioEnabled: false }).begin();
+  late.sleepFrom = at('2026-12-28T22:50:00');
+  late.until('2026-12-29T02:00:00');
+  assert.equal(late.sound.at(-1).on, false);
+  late.engine.updateSettings(ALL);
+  assert.equal(late.sound.at(-1).deep, 'pink_masking');
+
+  const still = new Night('2026-12-28T22:00:00', { ...ALL, wakeChimeEnabled: false, dawnChorusEnabled: false }).begin();
+  still.sleepFrom = at('2026-12-28T22:50:00');
+  still.until('2026-12-29T06:19:50');
+  assert.equal(still.sound.at(-1).on, true);
+  still.until('2026-12-29T06:21:00');
+  assert.equal(still.sound.at(-1).on, false);
+});

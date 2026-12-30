@@ -22,6 +22,14 @@ export const SOUNDS = [
   { id: 'custom_track', name: 'Your own track', what: 'A file you pick on the bedroom PC', proof: 'own' },
   { id: 'off', name: 'No sound', what: 'Silence', proof: null },
 ];
+/** The sound for the hours of sleep, for "Sound all night". */
+export const DEEP_SOUNDS = [
+  ['pink_masking', 'Soft pink noise'],
+  ['brown_masking', 'Brown noise, deeper'],
+  ['same', 'The same as at bedtime'],
+];
+/** From one sound to the other takes twice this long. Both play in the middle. */
+export const CHANGE_SEC = 30;
 export const soundName = (id) => SOUNDS.find((s) => s.id === id)?.name || (id ? 'Another sound' : 'No sound');
 
 export class NightSound {
@@ -57,6 +65,17 @@ export class NightSound {
     this._line(() => this._follow(want));
   }
 
+  /** Called every few seconds in a night: when there should be a sound and none is playing, start it again. */
+  check() {
+    const e = this.engine;
+    const gone = this.want?.on && !this.trying && !e.bed && !(e.isOnsetPlaying && !e._onsetFadingOut);
+    if (!gone) return void (this._gone = 0);
+    this._gone = (this._gone || 0) + 1;
+    if (this._gone < 4) return; // it may just be starting
+    this._gone = 0;
+    this._line(() => this._follow(this.want));
+  }
+
   async _follow(want) {
     if (want !== this.want) return; // something newer is waiting
     const e = this.engine;
@@ -64,9 +83,18 @@ export class NightSound {
     if (!want.on) {
       e.stopSyncedPacer(Math.min(6, want.fadeSec));
       if (e.isOnsetPlaying) e.fadeOutOnset(want.fadeSec);
+      e.stopBed(want.fadeSec);
       return;
     }
     e.setNightGuard(true);
+    if (want.deep) {
+      // The deep-sleep sound comes up first. Only when it is there does the other one go, so it is never silent in between.
+      e.setOnsetVolume(want.levelPct, 12);
+      await e.startBed(want.deep, want.levelPct, e.isOnsetPlaying ? CHANGE_SEC : 4);
+      if (e.isOnsetPlaying) e.fadeOutOnset(CHANGE_SEC, CHANGE_SEC);
+      if (e.pacerRunning) e.stopSyncedPacer(20);
+      return e.startKeepAlive(true);
+    }
     const night = want.asleep && !want.up;
     const same = e.onsetModeRunning === want.mode && !e._onsetFadingOut;
     if (!same) {
@@ -75,9 +103,11 @@ export class NightSound {
         bioStage: night ? 'nrem_light' : 'onset',
         overnightHorizon: night,
         outputDevice: s.audioOutputDevice,
-        fadeInSec: want.resync ? 2 : 6,
+        fadeInSec: e.bed ? CHANGE_SEC : want.resync ? 2 : 6,
       });
+      e.stopBed(CHANGE_SEC, CHANGE_SEC);
     } else {
+      e.stopBed(CHANGE_SEC);
       e.setOnsetVolume(want.levelPct, want.resync ? 1 : night ? 12 : 3);
       if (night) e.settleForNight();
       else if (want.up) e.warmUpAgain();

@@ -32,11 +32,10 @@ export const STUDIES = [
     links: [pm(36000763, '13 trials, Cochrane 2022'), pm(34105416, 'Scullin 2021')],
   },
   {
-    title: 'Sound all night can cost REM',
-    strength: 'Fair evidence',
-    text: 'Pink noise at 50 dB all night took 19 minutes of REM in a sleep lab. A low hum at only 32 dB took 11. Nobody tested the sounds in this app, so the sound test under Nights can find out for you.',
-    links: [pm(41627391, 'Basner 2026'), pm(32211778, 'Smith 2020')],
-    use: { label: 'Fade to silence once you are asleep', on: (s) => s.allNightAudioEnabled === false, change: { allNightAudioEnabled: false } },
+    title: 'Sound all night: covers noises, but can cost REM',
+    strength: 'Weak to fair evidence, both ways',
+    text: 'Nothing is proven to keep people asleep. Even noise has the most behind it: in a sleep lab, pink noise made other sounds wake people less often, and reviews found people often felt they slept better. But pink noise at 50 dB took 19 minutes of REM, and a low hum at 32 dB took 11. So it is as quiet as you can still hear it, and without its bright part. Nobody tested the sounds in this app.',
+    links: [pm(42120238, 'Basner 2026, waking up'), pm(41627391, 'Basner 2026, REM'), pm(41151421, 'Ding 2025, review'), pm(34964434, 'Capezuti 2022, review'), pm(32211778, 'Smith 2020')],
   },
   {
     title: 'Rain, cello, hums, brown noise and drifting tones',
@@ -59,7 +58,7 @@ export const STUDIES = [
     use: { label: 'Sunrise over 15 minutes', on: (s) => s.sunriseDurationMin <= 15, change: { sunriseDurationMin: 15 } },
   },
   {
-    title: 'No heat or sound because you stirred',
+    title: 'A jump in your pulse should not change the room',
     strength: 'No study, plain caution',
     text: 'In REM your pulse jumps by itself, so a program that reacts to it can wake you out of a dream. Warmth at night costs REM and deep sleep more than cold does, as long as the covers are warm. So the room stays as it is until morning.',
     links: [pm(35243361, 'Ioannides 2022'), pm(22738673, 'Okamoto-Mizuno 2012')],
@@ -96,8 +95,7 @@ export const STUDIES = [
  * Only things that are on now and work against it are listed, and his own times stay his.
  */
 const REM_PLAN = [
-  ['Sound fades out once you are asleep', 'It comes back only when you ask for it.', (s) => s.allNightAudioEnabled === false, { allNightAudioEnabled: false }],
-  ['No heat or AC changes because you stirred', 'The room stays even until your morning heat.', (s) => !s.acColdGuardOnRestless, { acColdGuardOnRestless: false }],
+  ['Do not heat the room when your pulse jumps', 'That may be a dream, not you being cold. The room stays as it is until your morning heat.', (s) => !s.acColdGuardOnRestless, { acColdGuardOnRestless: false }],
   ['Sunrise in the last 15 minutes, not longer', 'The last half hour is when you dream most.', (s) => s.sunriseEnabled === false || s.sunriseDurationMin <= 15, { sunriseDurationMin: 15 }],
 ];
 export const remPlan = (s) => {

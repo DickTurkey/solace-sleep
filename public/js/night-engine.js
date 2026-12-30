@@ -43,6 +43,13 @@ export const HOLD_LABELS = {
 /** The same names inside a sentence. */
 export const holdName = (k) => (k === 'tv' ? 'TV' : HOLD_LABELS[k].toLowerCase());
 
+/**
+ * When the pulse looks like lying awake: this far above his calmest sleep, for this long. Tried on 31 nights from a sleep
+ * lab: about 3 such moments a night, 1 in 4 of them really awake (the others mostly dreams), and it found 18 of 34 real
+ * wake-ups of 3 minutes or more. So it may only do things that do not matter when they are wrong.
+ */
+const AWAKE = { above: 10, forMin: 2, stayMin: 10 };
+
 const nothing = () => {};
 
 export class NightEngine {
@@ -271,6 +278,34 @@ export class NightEngine {
 
   // ---------- asleep, awake in the night ----------
 
+  /** He touched a screen in the night, so he is awake for certain. The sound to fall asleep with comes back. */
+  awakeForSure() {
+    const n = this.night;
+    if (!n?.asleepAt || this.settings.allNightAudioEnabled === false) return false;
+    const now = this.io.now();
+    if (partOfNight(n.plan, now) !== 'night' || (n.upFrom !== null && now - n.upFrom < MIN)) return false;
+    n.upFrom = now;
+    this.detector.calmSec = 0;
+    this._syncSound('night', now);
+    this.io.change(this.view());
+    this._save(true);
+    return true;
+  }
+
+  /**
+   * A pulse that stays well above his sleeping pulse may be him lying awake, or a dream. Nothing can tell them apart
+   * for certain, so all it does is change the sound, slowly and at the same low level. A wrong guess wakes nobody.
+   */
+  _guessAwake(now) {
+    const n = this.night;
+    const d = this.detector;
+    const high = d.contact && d.lowHr !== null && d.mean60 - d.lowHr >= AWAKE.above;
+    if (high) n.highSince ??= now;
+    else n.highSince = null;
+    if (!n.maybeUp && high && now - n.highSince >= AWAKE.forMin * MIN && now - n.asleepAt >= 20 * MIN) n.maybeUp = now;
+    if (n.maybeUp && !high && now - n.maybeUp >= AWAKE.stayMin * MIN && d.calmSec >= 300) n.maybeUp = null;
+  }
+
   _followSleep(part, now) {
     const n = this.night;
     const s = this.settings;
@@ -290,6 +325,7 @@ export class NightEngine {
       this._once('bedPadNight', s.bedPadEnabled, () => this._room('bed_pad_night_level', { level: s.bedPadDeepLevel }));
     }
     if (!n.asleepAt || part !== 'night') return;
+    this._guessAwake(now);
 
     // He was up and is calm again: dark and quiet, without him asking. The pulse alone never turns anything on,
     // because a dream looks the same as being awake.
@@ -308,7 +344,7 @@ export class NightEngine {
       this._say(calm ? `Asleep again${lamp ? ', so the lamp is off again' : ''}.` : `An hour since you changed something${lamp ? ', so the lamp is off again' : ''}.`);
       n.upFrom = null;
       this._drop('light');
-      for (const k of ['sound', 'volume']) if (n.holds[k]?.at >= n.asleepAt) this._drop(k);
+      for (const k of ['sound', 'volume']) if (n.holds[k]?.at >= n.asleepAt && !this._offForGood(k)) this._drop(k);
       // The TV only goes off when he really sleeps, never by the clock.
       if (calm) {
         this._drop('tv');
@@ -518,6 +554,11 @@ export class NightEngine {
     return n.upFrom !== null && ['sound', 'volume'].some((k) => n.holds[k]?.at >= n.asleepAt);
   }
 
+  /** Awake in the night for certain, and he wants to hear it. */
+  _upNow() {
+    return !!this.night.asleepAt && (this._wantsSound() || (this.night.upFrom !== null && this.settings.allNightAudioEnabled !== false));
+  }
+
   /** Sound level right now: rises to bedtime, eases down as he settles, low while asleep. */
   _levelNow(part, now) {
     const n = this.night;
@@ -525,7 +566,7 @@ export class NightEngine {
     const top = n.holds.volume ? n.holds.volume.pct : bedtimeVolume(s, n.plan, now);
     if (part === 'winddown') return top;
     const floor = Math.max(1, top * nightFloor(s));
-    if (n.asleepAt) return this._wantsSound() ? top : floor;
+    if (n.asleepAt) return part === 'night' && this._upNow() ? top : floor;
     if (n.holds.volume) return top; // he picked this level while awake: leave it until he sleeps
     const byTime = Math.min(0.65, ((now - n.plan.bedAt) / (35 * MIN)) * 0.65);
     const byPulse = this.detector.confidence / 100;
@@ -534,16 +575,36 @@ export class NightEngine {
     return n.level !== null && n.levelTop === top ? Math.min(n.level, target) : target;
   }
 
+  /**
+   * "Sound all night": from the wind-down until the wake sound there is always one of the two sounds.
+   * Asleep, or no armband tonight: the deep-sleep sound. Awake again: the fall-asleep sound.
+   */
+  _allNight(part, now) {
+    const n = this.night;
+    if (this.settings.allNightAudioEnabled === false) return false;
+    if (part === 'sunrise') return !n.done.wakeSound && !n.alarm && !n.quietMorning;
+    return part === 'winddown' || part === 'night';
+  }
+  _deepNow(part) {
+    const n = this.night;
+    const deep = this.settings.deepSoundMode;
+    if (!deep || deep === 'same' || part === 'winddown' || n.holds.sound?.mode) return null;
+    if (!n.asleepAt) return n.lampGivenUp ? deep : null;
+    return part === 'night' && (n.upFrom !== null || n.maybeUp) ? null : deep;
+  }
+
   _syncSound(part, now, force = false) {
     const n = this.night;
     const s = this.settings;
     const mode = n.holds.sound ? n.holds.sound.mode : s.onsetSoundMode;
-    const awake = !!n.asleepAt && this._wantsSound();
-    const asleepQuiet = n.asleepAt && s.allNightAudioEnabled === false && !awake;
-    const on = !!mode && mode !== 'off' && (part === 'winddown' || part === 'night') && !asleepQuiet;
+    const awake = part === 'night' && this._upNow();
+    const allNight = this._allNight(part, now);
+    const asleepQuiet = n.asleepAt && !allNight && !awake;
+    const on = !!mode && mode !== 'off' && (part === 'winddown' || part === 'night' || allNight) && !asleepQuiet;
+    const deep = on && allNight ? this._deepNow(part) : null;
     let want;
     if (!on) {
-      want = { on: false, fadeSec: n.asleepAt ? num(s.onsetFadeOutSec, 45) : part === 'sunrise' ? 18 : 3 };
+      want = { on: false, fadeSec: part === 'sunrise' || part === 'morning' ? 18 : n.asleepAt && mode !== 'off' ? num(s.onsetFadeOutSec, 45) : 3 };
     } else {
       n.level = this._levelNow(part, now);
       n.levelTop = n.holds.volume ? n.holds.volume.pct : bedtimeVolume(s, n.plan, now);
@@ -553,13 +614,15 @@ export class NightEngine {
         levelPct: Math.max(1, Math.round(n.level)),
         asleep: !!n.asleepAt,
         up: awake,
+        ...(deep ? { deep } : {}),
       };
     }
-    const key = JSON.stringify([want.on, want.mode, want.levelPct, want.asleep, want.up]);
+    const key = JSON.stringify([want.on, want.mode, want.levelPct, want.asleep, want.up, want.deep]);
     if (!force && key === this.lastSoundKey) return;
     this.lastSoundKey = key;
     const last = n.soundLog[n.soundLog.length - 1];
-    const playing = want.on ? want.mode : 'off';
+    n.playing = want.on ? want.deep || want.mode : 'off';
+    const playing = want.on ? want.mode : 'off'; // the report is about the sound he fell asleep with
     if (!last || last.mode !== playing) n.soundLog.push({ t: now, mode: playing });
     this.io.sound({ ...want, resync: force });
   }
@@ -640,12 +703,20 @@ export class NightEngine {
     if (what === 'light') n.lightKey = null;
   }
 
+  /** With "Sound all night" on, "Sound off" means off for the rest of this night. Otherwise it would come back by itself. */
+  _offForGood(what) {
+    return what === 'sound' && this.night.holds.sound?.mode === 'off' && this.settings.allNightAudioEnabled !== false;
+  }
+
   _endOldHolds(part, now) {
     const n = this.night;
     if (part !== 'sunrise' && part !== 'morning') return;
     // Holds made before the sunrise end at the sunrise. Holds made after it are his morning, so they stay.
     for (const [what, h] of Object.entries(n.holds)) {
-      if (h.at < n.plan.sunriseAt) this._drop(what);
+      if (h.at < n.plan.sunriseAt) {
+        if (this._offForGood(what)) n.quietMorning = true;
+        this._drop(what);
+      }
     }
   }
 
@@ -741,6 +812,7 @@ export class NightEngine {
       allOffAt: n.plan.allOffAt,
       finishAt: n.plan.finishAt,
       sound: n.holds.sound ? n.holds.sound.mode : this.settings.onsetSoundMode,
+      playing: n.playing || null,
       levelPct: n.level === null ? null : Math.round(n.level),
       next: next ? { at: next.at, title: next.title } : null,
       bandOn: d.contact,

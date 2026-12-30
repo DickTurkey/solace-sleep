@@ -178,6 +178,7 @@ export class NightRunner {
     if (!this.running) return;
     this.engine.tick();
     this.sound.engine.keepContextAwake();
+    this.sound.check();
     if (Date.now() - this.toldAt > 10000) this._tell();
     if (this.view?.ringing && !this.sound.allowed && !this.pcRings && Date.now() - this.rangAt > 6000) {
       // The browser refuses to play. The bedroom program can.
@@ -277,6 +278,7 @@ export class NightRunner {
       this._tell();
       return true;
     }
+    if (op === 'awake') return void this.engine.awakeForSure() || true;
     if (op === 'dark') return this.dark(p.on !== false);
     if (op === 'stop') return this.end();
     return false;
