@@ -7,7 +7,7 @@
  *
  * RELEASE and FILES are written by scripts/release.mjs. Do not edit them by hand.
  */
-const RELEASE = '2026123005';
+const RELEASE = '2027010102';
 const FILES = {
   '/': '',
   '/css/app.css': 'b5c9636f72f45e26dc80c29462470f1592bb26ded35042fc3bb60ccefe91abdd',
@@ -25,7 +25,7 @@ const FILES = {
   '/js/results.js': '0891456acf070176d0fa78c594f9caf0c23f9a6f0f37649cdf4f2eeff3222282',
   '/js/room.js': '1cac558bc611d728af13e94c6a45be333c43f10a1303293e9b8cd67377425896',
   '/js/science.js': '1c5a228c7c4d66112a90749c936d152f5f88554c863842f6ff6dfaf49d14edbc',
-  '/js/settings.js': '850674ef65457c6c099c65cfe14375744fc094bbf8320298962fe5e003faa1d1',
+  '/js/settings.js': '69dbb158968cca960c275b5a2e2eeee23b7bb022f7353a99b4268c83f9ba8265',
   '/js/shopping.js': 'd3573b7ab7382f4c97d73dd7b2dc8b3c977a9ee9d257bbacad494f971a1cb0f6',
   '/js/sleep-detector.js': '4ae0676ef0278bb6776f5ab1135efd7db9723eebcfbda239a55c3ab3d6d2da12',
   '/js/start-check.js': '7b00a50c46dbb66b57820cb124a0b0ae2a7634a9846be65123faafc1cfabde84',

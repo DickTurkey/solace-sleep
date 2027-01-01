@@ -39,6 +39,7 @@ jobs:
         run: |
           python tests/test_update.py
           python tests/test_schedule.py
+          python tests/test_awake.py
           python tests/test_heat.py
           python tests/test_lamps.py
           python tests/test_radar.py

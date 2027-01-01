@@ -117,7 +117,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2026122505
+HUB_BUILD = 2027010101
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -128,47 +128,88 @@ def _get_ble_scan_lock() -> asyncio.Lock:
     return _BLE_SCAN_LOCK
 
 
-def _hold_windows_background_awake_allow_screen_off():
-    """Keeps CPU, Wi-Fi, Bluetooth Bose speaker, and Armband awake during screen-off Modern Standby while NEVER keeping the LCD screen lit."""
-    if not sys.platform.startswith("win"):
-        return
-    try:
-        import ctypes
-        # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001) | ES_AWAYMODE_REQUIRED (0x00000040)
-        # Deliberately omits ES_DISPLAY_REQUIRED (0x00000002) so the PC screen turns pitch-black!
-        ctypes.windll.kernel32.SetThreadExecutionState(0x80000041)
+class StayAwake:
+    """
+    This PC itself stays awake all the time, so the phone reaches the room and daily times are kept.
+    Its screen is only kept on during a night: a Surface can drop sound, Bluetooth and Wi-Fi when its screen goes off,
+    and the alarm hangs on those. The page shows black then. The rest of the day the screen goes off as set in Windows.
+    When in doubt the screen stays on: a missed alarm is worse than a lit screen.
+    """
 
-        class REASON_CONTEXT(ctypes.Structure):
-            _fields_ = [
-                ("Version", ctypes.c_ulong),
-                ("Flags", ctypes.c_ulong),
-                ("SimpleReasonString", ctypes.c_wchar_p),
-            ]
+    AFTER_SEC = 600  # a while longer, so the last switches of a morning get through
 
-        ctx = REASON_CONTEXT(0, 1, "Solace Sleep Overnight Bedroom Guardian")
-        k32 = ctypes.windll.kernel32
-        k32.PowerCreateRequest.argtypes = [ctypes.POINTER(REASON_CONTEXT)]
-        k32.PowerCreateRequest.restype = ctypes.c_void_p
-        k32.PowerSetRequest.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        k32.PowerSetRequest.restype = ctypes.c_int
-        handle = k32.PowerCreateRequest(ctypes.byref(ctx))
-        if handle and handle != ctypes.c_void_p(-1).value:
-            k32.PowerSetRequest(handle, 0)  # PowerRequestDisplayRequired: on purpose, this PC drops everything when its screen sleeps
-            k32.PowerSetRequest(handle, 3)  # PowerRequestExecutionRequired (Surface Pro Modern Standby S0ix)
-    except Exception:
-        pass
+    def __init__(self, night: Callable[[], bool], api=None, clock=time.monotonic):
+        self._night = night
+        self._clock = clock
+        self._api = api or (_WindowsPower() if sys.platform.startswith("win") else None)
+        self._last: Optional[float] = None
+        self.pc = False
+        self.screen: Optional[bool] = None
 
-
-def _turn_windows_display_off_sync(minimize_solace: bool = False) -> Dict[str, Any]:
-    """Safe no-op: keeps the PC & Surface Pro smoothly awake while the browser shows its pure #000000 dark sleep screen (never triggers Modern Standby S0ix)."""
-    if sys.platform.startswith("win"):
+    def check(self):
+        """Called every few seconds from the main loop, and right away when a night starts."""
         try:
-            import ctypes
-            # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001) | ES_DISPLAY_REQUIRED (0x00000002)
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
-        except Exception:
-            pass
-    return {"ok": True, "screenOff": False, "oledOverlayOnly": True, "minimizedSolace": False}
+            night = bool(self._night())
+        except Exception as exc:
+            print(f"[Awake] Not sure, so the screen stays on: {exc}")
+            night = True
+        now = self._clock()
+        if night:
+            self._last = now
+        want = night or (self._last is not None and now - self._last < self.AFTER_SEC)
+        if not self._api:
+            return
+        try:
+            if not self.pc:
+                self.pc = self._api.hold_pc()
+            if want != self.screen and self._api.hold_screen(want):
+                self.screen = want
+                print("[Awake] The screen stays on for the night." if want else "[Awake] No night, so the screen may go off. This PC stays awake.")
+        except Exception as exc:
+            print(f"[Awake] Windows did not answer: {exc}")  # asked again in a few seconds
+
+
+class _WindowsPower:
+    DISPLAY, SYSTEM, EXECUTION = 0, 1, 3  # PowerRequestDisplayRequired and so on
+
+    def __init__(self):
+        self._handle = None
+        self._screen = False
+
+    def _request(self):
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        if self._handle is None:
+            class REASON_CONTEXT(ctypes.Structure):
+                _fields_ = [("Version", ctypes.c_ulong), ("Flags", ctypes.c_ulong), ("SimpleReasonString", ctypes.c_wchar_p)]
+
+            k32.PowerCreateRequest.argtypes = [ctypes.POINTER(REASON_CONTEXT)]
+            k32.PowerCreateRequest.restype = ctypes.c_void_p
+            for call in (k32.PowerSetRequest, k32.PowerClearRequest):
+                call.argtypes, call.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+            handle = k32.PowerCreateRequest(ctypes.byref(REASON_CONTEXT(0, 1, "Solace Sleep bedroom program")))
+            if not handle or handle == ctypes.c_void_p(-1).value:
+                raise OSError("no power request")
+            self._handle = handle
+        return k32
+
+    def hold_pc(self) -> bool:
+        import ctypes
+        k32 = self._request()
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED: the PC, never the screen. Counts per thread, so main loop only.
+        k32.SetThreadExecutionState.argtypes = [ctypes.c_ulong]
+        k32.SetThreadExecutionState(0x80000041)
+        k32.PowerSetRequest(self._handle, self.EXECUTION)  # not every Windows knows this one
+        return bool(k32.PowerSetRequest(self._handle, self.SYSTEM))
+
+    def hold_screen(self, on: bool) -> bool:
+        k32 = self._request()
+        if on == self._screen:
+            return True  # Windows refuses to let go of something that was never held
+        done = bool((k32.PowerSetRequest if on else k32.PowerClearRequest)(self._handle, self.DISPLAY))
+        if done:
+            self._screen = on
+        return done
 
 
 def _get_local_lan_ip() -> Optional[str]:
@@ -3380,6 +3421,8 @@ class NightKeeper:
             self.hub.wake_sound.stop()  # the page is back and rings itself
         if changed or now - self._saved_at > 60:
             self._save()
+        if new:
+            self.hub.awake.check()
         return {"ok": True, "own": self.own}
 
     def is_this_alarm(self, alarm_id: Any) -> bool:
@@ -3496,6 +3539,7 @@ class SolaceBedroomHub:
         self.update_note = ""
         self.update_tried_at = 0.0
         self.night = NightKeeper(self)
+        self.awake = StayAwake(self.night_needs_screen)
         self.wake_sound = WakeSound(self.audio_ctrl)
         self._cloud_sync_task: Optional[asyncio.Task] = None
         self.start_wanted: Optional[Dict[str, Any]] = None  # "Begin sleep" was pressed on the phone
@@ -3561,8 +3605,13 @@ class SolaceBedroomHub:
             self._save_runtime_state()
         return res
 
+    def night_needs_screen(self) -> bool:
+        asked = self.start_wanted and time.time() * 1000 - self.start_wanted["at"] < 120000
+        return bool(self.night.running() or self.wake_sound.playing or asked)
+
     async def heat_guard_loop(self):
         while True:
+            self.awake.check()
             try:
                 await self.heat.check()
                 if self.ac_heat_off_at and time.time() >= self.ac_heat_off_at:
@@ -4494,18 +4543,8 @@ class SolaceBedroomHub:
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
 
         if command_type == "turn_screen_off":
-            delay_sec = max(0.4, min(60.0, float(payload.get("delaySec", 1.0))))
-            minimize_solace = bool(payload.get("minimizeSolace", False))
-
-            async def _delayed_off():
-                await asyncio.sleep(delay_sec)
-                await loop.run_in_executor(None, _turn_windows_display_off_sync, minimize_solace)
-
-            if delay_sec <= 1.5:
-                await asyncio.sleep(delay_sec)
-                return await loop.run_in_executor(None, _turn_windows_display_off_sync, minimize_solace)
-            asyncio.create_task(_delayed_off())
-            return {"ok": True, "scheduledScreenOffSec": delay_sec}
+            # The page shows its own black screen at night, and StayAwake holds it on. Kept for pages that still ask.
+            return {"ok": True, "screenOff": False, "oledOverlayOnly": True, "minimizedSolace": False}
 
         if command_type == "leave":
             # From the helper of an update. A night always goes first.
@@ -5087,7 +5126,7 @@ class SolaceBedroomHub:
                 print(f"[SleepGuardian] Note: {exc}")
 
     async def start(self):
-        _hold_windows_background_awake_allow_screen_off()
+        self.awake.check()
         loop = asyncio.get_running_loop()
         print("==================================================")
         print("  SOLACE BEDROOM HUB — Running Locally on Port", self.config["port"])
