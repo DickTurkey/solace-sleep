@@ -95,6 +95,7 @@ ROKU_CACHE_FILE = BASE_DIR / "roku_ip_cache.json"
 SETTINGS_CACHE_FILE = BASE_DIR / "hub_settings_cache.json"
 RUNTIME_STATE_FILE = BASE_DIR / "hub_runtime_state.json"
 NIGHT_FILE = BASE_DIR / "hub_night.json"
+SCREEN_FILE = BASE_DIR / "screen_try.json"
 WAKE_WAV_FILE = BASE_DIR / "wake_sound.wav"
 
 
@@ -146,6 +147,11 @@ class StayAwake:
         self.pc = False
         self.screen: Optional[bool] = None
 
+    @property
+    def dark(self) -> Optional[bool]:
+        """Is the screen off right now? None where Windows does not say."""
+        return self._api.dark if self._api else None
+
     def check(self):
         """Called every few seconds from the main loop, and right away when a night starts."""
         try:
@@ -175,6 +181,41 @@ class _WindowsPower:
     def __init__(self):
         self._handle = None
         self._screen = False
+        self.dark: Optional[bool] = None
+        try:
+            self._watch_screen()
+        except Exception as exc:
+            print(f"[Awake] Windows does not tell when the screen goes off: {exc}")
+
+    def _watch_screen(self):
+        import ctypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+        class SETTING(ctypes.Structure):
+            _fields_ = [("which", GUID), ("length", ctypes.c_uint32), ("value", ctypes.c_uint32)]
+
+        CALL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(SETTING))
+
+        class WHERE(ctypes.Structure):
+            _fields_ = [("call", CALL), ("context", ctypes.c_void_p)]
+
+        def told(_context, _kind, setting):
+            if setting:
+                self.dark = setting.contents.value == 0  # 0 off, 1 on, 2 dimmed
+            return 0
+
+        # GUID_CONSOLE_DISPLAY_STATE. Windows calls back at once with how it is now, and on every change.
+        which = GUID(0x6FE69556, 0x704A, 0x47A0, (ctypes.c_ubyte * 8)(0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47))
+        where, handle = WHERE(CALL(told), None), ctypes.c_void_p()
+        register = ctypes.windll.powrprof.PowerSettingRegisterNotification
+        register.argtypes = [ctypes.POINTER(GUID), ctypes.c_ulong, ctypes.POINTER(WHERE), ctypes.POINTER(ctypes.c_void_p)]
+        register.restype = ctypes.c_ulong
+        self._told = (which, where, handle)  # must live as long as Windows calls it
+        wrong = register(ctypes.byref(which), 2, ctypes.byref(where), ctypes.byref(handle))
+        if wrong:
+            raise OSError(f"error {wrong}")
 
     def _request(self):
         import ctypes
@@ -3540,6 +3581,7 @@ class SolaceBedroomHub:
         self.update_tried_at = 0.0
         self.night = NightKeeper(self)
         self.awake = StayAwake(self.night_needs_screen)
+        self.dark_nights = _read_json(SCREEN_FILE, {}).get("ok") is True  # only after the alarm was heard on this PC with its screen off
         self.wake_sound = WakeSound(self.audio_ctrl)
         self._cloud_sync_task: Optional[asyncio.Task] = None
         self.start_wanted: Optional[Dict[str, Any]] = None  # "Begin sleep" was pressed on the phone
@@ -3607,7 +3649,7 @@ class SolaceBedroomHub:
 
     def night_needs_screen(self) -> bool:
         asked = self.start_wanted and time.time() * 1000 - self.start_wanted["at"] < 120000
-        return bool(self.night.running() or self.wake_sound.playing or asked)
+        return bool((self.night.running() and not self.dark_nights) or self.wake_sound.playing or asked)
 
     async def heat_guard_loop(self):
         while True:
@@ -3894,6 +3936,7 @@ class SolaceBedroomHub:
             "light": self.light_out(),
             "night": self.night.out(),
             "pcAlarm": self.wake_sound.playing,
+            "screen": {"darkNights": self.dark_nights, "off": self.awake.dark},
             "startWanted": self.start_wanted if self.start_wanted and time.time() * 1000 - self.start_wanted["at"] < 120000 else None,
             "pageOpen": time.time() - self.page_seen_at < 12 or self.night.page_is_there(),
             "armbandSendsBeats": self.armband.sends_beats,

@@ -306,6 +306,7 @@ async def night_loop():
     while True:
         await asyncio.sleep(2)
         try:
+            app.awake.check()
             await app.night.stand_in()
             await app.run_due_timers()
             await app.heat.tick() if hasattr(app.heat, "tick") else None
@@ -315,7 +316,7 @@ async def night_loop():
 
 def show():
     return {"clock": {"base": clock.base, "real": clock.real, "speed": clock.speed}, "now": datetime.fromtimestamp(clock()).isoformat(timespec="seconds"),
-            "stage": who.stage(clock()), "heater": room.heater, "light": app.light_out(), "night": app.night.out(), "rows": len(app.armband.epochs), "log": room.log[-60:]}
+            "stage": who.stage(clock()), "heater": room.heater, "light": app.light_out(), "night": app.night.out(), "screen": {"off": app.awake.dark, "held": app.awake.screen, "pcRings": app.wake_sound.playing}, "rows": len(app.armband.epochs), "log": room.log[-60:]}
 
 
 async def answer(method, path, data):
@@ -327,6 +328,7 @@ async def answer(method, path, data):
             if "heater" in data: room.heater = data["heater"]
             if "puck" in data: room.puck = data["puck"]
             if "updates" in data: hub.HUB_BUILD, room.updates, app.update_note = 1 + 2026122500, data["updates"], ""  # an older program, and how each update goes: "ok" or the error
+            if "dark" in data: app.dark_nights = bool(data["dark"])
             if data.get("clear"): room.log.clear()
             to = stamp(data["to"]) if data.get("to") else None
             if to: feed(to)

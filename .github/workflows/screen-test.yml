@@ -1,0 +1,31 @@
+# Tries a night on real Windows machines that turn their own screen off. Builds and releases nothing.
+name: Dark screen
+
+on:
+  push:
+    branches: [ screen-test ]
+
+permissions:
+  contents: read
+
+jobs:
+  night:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ windows-11-arm, windows-latest ]
+        how: [ page, plain, alone, held ]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tests/windows_screen.mjs ${{ matrix.how }}
+        env:
+          PYTHONUNBUFFERED: '1'
+          PYTHONIOENCODING: utf-8
