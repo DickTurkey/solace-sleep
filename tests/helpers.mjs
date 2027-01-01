@@ -22,7 +22,7 @@ export function rand(seed = 1) {
 
 export class Night {
   constructor(start, settings = SETTINGS, seed = 7) {
-    this.t = at(start);
+    this.t = typeof start === 'number' ? start : at(start);
     this.settings = settings;
     this.room = []; this.sound = []; this.alarms = []; this.log = []; this.saved = null; this.finished = null;
     this.rnd = rand(seed);

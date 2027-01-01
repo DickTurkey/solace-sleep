@@ -120,6 +120,8 @@ test('a new release keeps his choices', () => {
   assert.equal(out.weeklySchedule.mon.wakeTime, '06:40');
   assert.equal(out.onsetFadeOutSec, 480);
   assert.equal(withChange(out, { onsetFadeOutSec: 45 }).onsetFadeOutSec, 45, 'once he picks it, it stays');
+  assert.equal(complete({ settingsRev: 202612270, has: {}, deepSoundMode: 'pink_masking' }).deepSoundMode, 'steady_rain', 'rain while asleep, unless something else is picked');
+  assert.equal(withChange(out, { deepSoundMode: 'pink_masking' }).deepSoundMode, 'pink_masking', 'and a pick stays');
   assert.equal(complete('not json').bedtime, '22:30');
   assert.equal(complete({ heatLeadTimeMin: 'x' }).heatLeadTimeMin, 20);
 });
@@ -256,6 +258,7 @@ test('a friend comes in with an invite that works once, starts empty, and nobody
   assert.equal(seen.openInvites, 0);
   assert.deepEqual(Object.keys(seen.people[0]), ['name', 'since'], 'names only');
   assert.equal((await ask('GET', '/api/auth/me')).data.user.owner, true);
+  assert.equal((await ask('GET', '/api/auth/me')).data.seenZone, '', 'no guess where the website does not know');
 
   // Leaving takes everything along, and only what is theirs.
   assert.equal((await ask('DELETE', '/api/account', { pin: PIN })).status, 403, 'the owner stays');
@@ -332,4 +335,15 @@ test('the download for a Mac holds the same program as Windows gets, with every 
   }
   const number = (text, name) => new RegExp(`${name} = (\\d+)`).exec(text)[1];
   assert.equal(number(read('public/js/settings.js'), 'LATEST_HUB_BUILD'), number(read('hub/solace_hub.py'), 'HUB_BUILD'), 'the app offers the version that was built');
+});
+
+test('a bedtime for one night is kept, and nonsense is not', async () => {
+  const good = { bedtime: '23:45', forDate: '2026-12-29', at: 1798500000000 };
+  await ask('PUT', '/api/settings', { change: { tonightBedOverride: good } });
+  const kept = (await ask('GET', '/api/settings')).data.settings;
+  assert.deepEqual(kept.tonightBedOverride, good);
+  await ask('PUT', '/api/settings', { change: { tonightBedOverride: { bedtime: '99:00', forDate: 'soon' } } });
+  const after = (await ask('GET', '/api/settings')).data.settings;
+  assert.equal(after.tonightBedOverride, null);
+  assert.deepEqual(after.weeklySchedule, kept.weeklySchedule);
 });

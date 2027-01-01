@@ -166,8 +166,8 @@ test('one thing at a time: light and heat tests change nothing else, and a sound
 test('the night for most REM lists only what is not set yet, and never touches his times', () => {
   const old = { allNightAudioEnabled: true, acColdGuardOnRestless: true, sunriseEnabled: true, sunriseDurationMin: 30 };
   const { todo, change } = remPlan(old);
-  assert.equal(todo.length, 3);
-  assert.deepEqual(Object.keys(change).sort(), ['acColdGuardOnRestless', 'allNightAudioEnabled', 'sunriseDurationMin']);
+  assert.equal(todo.length, 2);
+  assert.deepEqual(Object.keys(change).sort(), ['acColdGuardOnRestless', 'sunriseDurationMin'], 'and it never turns his sound all night off');
   assert.equal(remPlan({ ...old, ...change }).todo.length, 0);
 });
 
