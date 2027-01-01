@@ -205,6 +205,7 @@ class ScreenTry:
         self.since = self._stepped = self._clock()
         self.minutes: Optional[float] = None
         self._page_rings = self._band = False
+        self._was_dark: Optional[bool] = None
 
     def _settle(self, ok: bool, note: str):
         self.state, self.ok, self.note, self.at = "", ok, note, self._clock()
@@ -246,9 +247,10 @@ class ScreenTry:
         """Every five seconds."""
         now = self._clock()
         gap, self._stepped = now - self._stepped, now
+        was_dark, self._was_dark = self._was_dark, self.hub.awake.dark
         if self.hub.night.running():
             self.state = ""
-            if self.ok and gap > self.GAP_SEC:
+            if self.ok and was_dark and gap > self.GAP_SEC:
                 self._settle(False, f"This PC dropped off in the night for {round(gap / 60) or 1} min with its screen off, so the screen stays on again.")
                 self.hub.awake.check()
             return

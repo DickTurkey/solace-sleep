@@ -345,6 +345,7 @@ async def answer(method, path, data):
             to = stamp(data["to"]) if data.get("to") else None
             if to: feed(to)
             clock.set(to, data.get("speed"))
+            if to: app.screen_try._stepped = to  # a jump of the clock is no PC that fell asleep
         return show()
     if path == "/status":
         app.page_seen_at = clock()

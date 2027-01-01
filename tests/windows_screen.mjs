@@ -45,7 +45,7 @@ try {
   const night = (await pretend()).night;
   console.log(`rings by plan: wakes at ${new Date(night.wakeAt).toString().slice(0, 33)}, screen ${(await pretend()).screen.off ? 'off' : 'on'}`);
   execFileSync('powercfg', ['/change', 'monitor-timeout-ac', '1']);
-  await pretend({ to: '2026-12-30T06:05:20', speed: 1 });
+  await pretend({ to: '2026-12-30T06:04:30', speed: 1 });
   let dark = 0, lit = 0, rang = '', closed = false, darkAtRing = null, hidden = false;
   for (;;) {
     await wait(2000);
@@ -59,7 +59,7 @@ try {
       if (how === 'held') check(!dark, 'the screen stayed on all the time');
       else { check(dark > 60, `the screen was off for ${dark * 2} seconds`); check(darkAtRing === true, 'it was off when the alarm rang'); }
       check(rang >= '06:18:00' && rang <= '06:18:20', `the alarm rang at ${rang || 'no time'}`);
-      check(x.log.some((e) => e.what.includes('sunrise_start') && e.at <= '06:05:40'), 'the sunrise started on time');
+      check(x.log.some((e) => e.what.includes('sunrise_start') && e.at >= '06:04:58' && e.at <= '06:05:20'), 'the sunrise started on time');
       check(x.log.some((e) => e.what.includes('light_set') && e.at >= '06:19:55' && e.at <= '06:20:20'), 'full light on time');
       if (!closed) {
         const [gap, loud] = await js(`const r = window.__loud.filter((x) => x[0] >= '06:18:20' && x[0] < '06:19:20'); return [Math.round(window.__gap), r.filter((x) => x[1] > 0.0005 && x[2] === 'running').length / Math.max(1, r.length)]`);
