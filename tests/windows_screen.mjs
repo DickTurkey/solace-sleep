@@ -18,7 +18,11 @@ let bad = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok   ' : 'WRONG'} ${what}`); if (!ok) bad++; };
 
 try {
-  execFileSync('powercfg', ['/change', 'monitor-timeout-ac', '1']);
+  // The test account wakes by the time in Denver. The screen stays on until the night runs, as with somebody at the PC.
+  execFileSync('tzutil', ['/s', 'Mountain Standard Time']);
+  execFileSync('powercfg', ['/change', 'monitor-timeout-ac', '0']);
+  const touch = () => execFileSync('python', ['-c', 'import ctypes, time\nfor i in range(6): ctypes.windll.user32.mouse_event(1, 9 if i % 2 else -9, 0, 0, 0); time.sleep(.2)']);
+  touch();
   start('python', ['tests/pretend/room.py']); start('node', ['tests/pretend/site.mjs']);
   await until('servers', 40, async () => (await pretend()) && (await fetch('http://127.0.0.1:8799/')).ok);
   await pretend({ to: '2026-12-29T22:44', speed: 1, band: true, sleep: '2026-12-29T23:00', wake: '2026-12-30T06:30', dark: how !== 'held' });
@@ -37,7 +41,10 @@ try {
   await until('the night', 40, async () => (await pretend()).night?.running);
   await js(`const now = performance.now.bind(performance); let last = now(); window.__gap = 0; window.__loud = []; setInterval(() => { const t = now(); window.__gap = Math.max(window.__gap, t - last); last = t;
     const a = window.__ears, d = a && new Float32Array(a.fftSize); if (a) { a.getFloatTimeDomainData(d); window.__loud.push([new Date().toTimeString().slice(0, 8), +Math.sqrt(d.reduce((x, y) => x + y * y, 0) / d.length).toFixed(4), a.context.state]); } }, 1000)`);
-  await wait(30000);
+  await wait(20000); touch(); await wait(4000);
+  const night = (await pretend()).night;
+  console.log(`rings by plan: wakes at ${new Date(night.wakeAt).toString().slice(0, 33)}, screen ${(await pretend()).screen.off ? 'off' : 'on'}`);
+  execFileSync('powercfg', ['/change', 'monitor-timeout-ac', '1']);
   await pretend({ to: '2026-12-30T06:05:20', speed: 1 });
   let dark = 0, lit = 0, rang = '', closed = false, darkAtRing = null, hidden = false;
   for (;;) {
