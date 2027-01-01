@@ -31,7 +31,9 @@ try {
   let n = 0; const open = new Map(); ws.onmessage = (m) => { const d = JSON.parse(m.data); open.get(d.id)?.(d.result); };
   const js = (code) => new Promise((r) => { open.set(++n, (x) => r(x?.result?.value)); ws.send(JSON.stringify({ id: n, method: 'Runtime.evaluate', params: { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true, userGesture: true } })); });
   const press = (re) => until(String(re), 40, () => js(`const b = [...document.querySelectorAll('dialog button, button')].reverse().find((x) => ${re}.test(x.textContent)); b?.click(); return !!b`));
-  await press(/^Begin sleep/); await press(/^Start/);
+  // Without the switches Windows can count the window as hidden from the start here, and a hidden page draws no buttons.
+  if (how === 'plain') await until('the page', 60, () => js('if (!window.solace?.link?.here) return false; await window.solace.runner.start({}); return window.solace.runner.running'));
+  else { await press(/^Begin sleep/); await press(/^Start/); }
   await until('the night', 40, async () => (await pretend()).night?.running);
   await js(`const now = performance.now.bind(performance); let last = now(); window.__gap = 0; window.__loud = []; setInterval(() => { const t = now(); window.__gap = Math.max(window.__gap, t - last); last = t;
     const a = window.__ears, d = a && new Float32Array(a.fftSize); if (a) { a.getFloatTimeDomainData(d); window.__loud.push([new Date().toTimeString().slice(0, 8), +Math.sqrt(d.reduce((x, y) => x + y * y, 0) / d.length).toFixed(4), a.context.state]); } }, 1000)`);
@@ -43,7 +45,7 @@ try {
     const x = await pretend(), at = x.now.slice(11);
     if (x.screen.off) dark++; else if (dark) lit++;
     if (!closed && how !== 'alone') hidden ||= await js('return document.hidden');
-    if (how === 'alone' && !closed && dark > 20) { closed = true; browser.kill(); execFileSync('taskkill', ['/F', '/IM', 'msedge.exe']); console.log(`window closed at ${at}`); }
+    if (how === 'alone' && !closed && dark > 20) { closed = true; try { execFileSync('taskkill', ['/F', '/T', '/IM', 'msedge.exe'], { stdio: 'ignore' }); } catch {} console.log(`window closed at ${at}`); }
     if (!rang && (x.night?.ringing || x.screen.pcRings)) { rang = at; darkAtRing = x.screen.off; console.log(`rings at ${at}, screen ${x.screen.off ? 'off' : 'on'}, by ${x.screen.pcRings ? 'the program' : 'the page'}`); await wait(8000); if (!closed) console.log('heard in the page:', JSON.stringify(await js('return window.__loud.slice(-12)'))); }
     if (at > '06:21:30') {
       console.log(x.log.filter((e) => e.at > '06:04').map((e) => `${e.at} ${e.what}`).filter((e) => !/ lamp$/.test(e)).join('\n'));

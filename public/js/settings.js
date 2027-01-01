@@ -11,7 +11,7 @@
  * there also turns its own switch on (lightEnabled, acEnabled, ...). The night only goes by those switches.
  */
 
-export const LATEST_HUB_BUILD = 2027010101;
+export const LATEST_HUB_BUILD = 2027010103;
 export const SETTINGS_REV = 202612291;
 
 export const WEEK = [

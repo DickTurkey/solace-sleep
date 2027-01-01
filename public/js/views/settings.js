@@ -1,7 +1,7 @@
 /** Settings: one table for the week, then everything else folded away. */
 import { placeOf } from '../zone.js';
 import { clockNotes } from './tonight.js';
-import { h, button, slider, toggle, choose, timeRow, timeField, sheet, ask, say, clockOf } from '../ui.js';
+import { h, button, slider, toggle, choose, timeRow, timeField, sheet, ask, say, clock, clockOf } from '../ui.js';
 import { WEEK, LATEST_HUB_BUILD } from '../settings.js';
 import { RELEASE } from '../updates.js';
 import { SOUNDS, DEEP_SOUNDS, PROOF, soundName } from '../night-sound.js';
@@ -123,6 +123,7 @@ export function settings(app) {
       part('popups', 'Alarm popup', { on: 'on for this device', off: 'off', blocked: 'blocked', homescreen: 'not set up', no: 'not on this device' }[app.popups] || '', popups(app)),
       part('studies', 'What the studies say', null, h('div', null, STUDIES.map((x) => study(app, x)))),
       app.link.user?.owner && part('friends', 'Solace for a friend', null, friends(app)),
+      app.link.here && app.link.status.screen && part('screen', 'Screen at night', app.link.status.screen.darkNights ? 'goes off' : 'stays on, black', screen(app, app.link.status.screen)),
       part('account', 'This app', app.oldPc ? 'update waiting' : null, account(app))));
 }
 
@@ -243,6 +244,19 @@ export function puckWifi(app) {
     h('p', { class: 'ontrack' }, 'It goes straight from this PC to the puck and is not saved.'),
     h('div', { class: 'two' }, h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Close'), button('Connect', async () => { const r = await app.link.command('setup_puck_wifi', w, { timeout: 30000 }); if (r.ok) { close(); say('Sent. Go back to your own Wi-Fi now, then tap Find.'); } return r; }, { kind: 'main' })),
   ]);
+}
+
+/** May the screen of this PC go off during a night? Only after its alarm was heard that way. */
+function screen(app, t) {
+  const op = (o) => async () => { const r = await app.link.command('screen_try', { op: o }); if (r?.ok === false && r.message) say(r.message); app.redraw(); };
+  if (t.darkNights) return [h('p', { class: 'ontrack' }, `The screen goes off at night as set in Windows. You heard the alarm that way on ${new Date(t.at).toLocaleDateString([], { month: 'long', day: 'numeric' })}.`), button('Keep it on at night', op('stop'))];
+  return [
+    h('p', { class: 'ontrack' }, 'It can go off too, once your alarm has rung on this PC with the screen off. Some PCs cut the sound or the connection then, so try it once by day.'),
+    t.note && h('p', { class: 'note' }, t.note),
+    t.state === 'waiting' ? h('p', null, `Now leave the PC alone. Windows turns the screen off${t.minutes ? ` after ${Math.round(t.minutes)} minutes` : ''}, and 5 minutes later the alarm rings.`)
+      : t.state === 'dark' ? h('p', null, `The screen is off. It rings at ${clock(t.ringsAt)}.`) : null,
+    t.state ? button('Stop the try', op('stop')) : button('Try it now', op('start')),
+  ];
 }
 
 function account(app) {

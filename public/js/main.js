@@ -76,6 +76,28 @@ class App {
     this.redraw();
   }
 
+  /** The try of a dark night, by day: the bedroom program says when to ring. */
+  _screenTry(state) {
+    if (state !== 'ringing') {
+      if (this.tryRings) this.runner.sound.ring(false);
+      this.tryRings = false;
+      this.tryAsked?.();
+      return;
+    }
+    if (this.tryRings || this.runner.running) return;
+    this.tryRings = true;
+    this.runner.sound.unlock().then(() => this.runner.sound.ring(true)).then(() => this.link.command('screen_try', { op: 'rings' }));
+    sheet('Did this ring while the screen was off?', (close) => {
+      this.tryAsked = close;
+      const tell = (op) => () => (close(), this.link.command('screen_try', { op }));
+      return [
+        h('p', null, 'If you heard it, your screen may go off at night from now on.'),
+        h('button', { type: 'button', class: 'btn main big', onclick: tell('heard') }, 'Yes, I heard it'),
+        h('button', { type: 'button', class: 'btn', onclick: tell('not_heard') }, 'No, or only once I touched the PC'),
+      ];
+    });
+  }
+
   _loadNights() {
     this.nightsAt = Date.now();
     return this.link.loadNights();
@@ -97,6 +119,7 @@ class App {
     if (what === 'room') {
       const on = this.link.here;
       if (on) this.runner.heard(this.link.status);
+      if (on) this._screenTry(this.link.status.screen?.state);
       if (on && this.wasHere === false) this.runner.roomIsBack();
       this.wasHere = on;
       if (this.ready) this._startWanted();

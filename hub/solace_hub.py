@@ -118,7 +118,7 @@ VERIFIED_ROKU_NORMAL_MACRO = "Info,Wait1,Down,Select,Wait1,Select,Wait1,Down,Dow
 HR_SERVICE_UUID = "0000180d-0000-1000-8000-00805f9b34fb"
 HR_CHAR_UUID = "00002a37-0000-1000-8000-00805f9b34fb"
 LIFX_PORT = 56700
-HUB_BUILD = 2027010101
+HUB_BUILD = 2027010103
 _BLE_SCAN_LOCK: Optional[asyncio.Lock] = None
 
 
@@ -173,6 +173,116 @@ class StayAwake:
                 print("[Awake] The screen stays on for the night." if want else "[Awake] No night, so the screen may go off. This PC stays awake.")
         except Exception as exc:
             print(f"[Awake] Windows did not answer: {exc}")  # asked again in a few seconds
+
+
+def _windows_screen_minutes() -> Optional[float]:
+    """After how many minutes Windows turns the screen off. 0 is never, None when it does not say."""
+    try:
+        out = subprocess.run(["powercfg", "/query", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"], capture_output=True, text=True, timeout=10,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return int(re.findall(r"0x([0-9a-fA-F]{8})", out)[-2], 16) / 60  # the last two numbers: plugged in, on battery
+    except Exception:
+        return None
+
+
+class ScreenTry:
+    """
+    May the screen of this PC go off during a night too? Some PCs drop sound, Bluetooth or Wi-Fi then, and no other PC
+    can tell. So it is tried here, by day: the screen goes off by itself, five minutes pass, the alarm rings, and the
+    sleeper says whether it was heard. Only then is a night dark, and it is taken back when this PC ever drops off.
+    """
+
+    DARK_SEC, GAP_SEC, ANSWER_SEC = 300, 45, 300
+
+    def __init__(self, hub: "SolaceBedroomHub", clock=None):
+        self.hub = hub
+        self._clock = clock or (lambda: time.time())
+        d = _read_json(SCREEN_FILE, {}) or {}
+        self.ok: bool = d.get("ok") is True
+        self.note: str = str(d.get("note") or "")
+        self.at: Optional[float] = d.get("at")
+        self.state = ""  # waiting, dark, ringing
+        self.since = self._stepped = self._clock()
+        self.minutes: Optional[float] = None
+        self._page_rings = self._band = False
+
+    def _settle(self, ok: bool, note: str):
+        self.state, self.ok, self.note, self.at = "", ok, note, self._clock()
+        print(f"[Screen] {note}")
+        try:
+            _write_json(SCREEN_FILE, {"ok": self.ok, "note": self.note, "at": self.at})
+        except Exception as exc:
+            print(f"[Screen] Could not save it: {exc}")
+
+    def out(self) -> Dict[str, Any]:
+        return {"darkNights": self.ok, "note": self.note, "at": int(self.at * 1000) if self.at else None, "state": self.state, "off": self.hub.awake.dark,
+                "minutes": self.minutes, "ringsAt": int((self.since + self.DARK_SEC) * 1000) if self.state == "dark" else None}
+
+    def command(self, op: str, minutes: Optional[float] = None) -> Dict[str, Any]:
+        if op == "start":
+            if self.hub.night.running():
+                return {"ok": False, "message": "A night is running. Try this by day."}
+            if self.hub.awake.dark is None:
+                return {"ok": False, "message": "This PC does not say when its screen goes off, so it can't be tried here."}
+            if minutes == 0:
+                return {"ok": False, "message": "Windows never turns this screen off. In Windows open Settings, System, Power, and pick a time for the screen."}
+            self.state, self.minutes, self.note = "waiting", minutes, ""
+            self.since = self._stepped = self._clock()
+            self._page_rings, self._band = False, bool(self.hub.armband.connected)
+        elif op == "rings" and self.state == "ringing":
+            self._page_rings = True
+        elif op == "heard" and self.state == "ringing":
+            self._settle(True, "The alarm was heard with the screen off.")
+        elif op == "not_heard" and self.state == "ringing":
+            self._settle(False, "The alarm was not heard with the screen off.")
+        elif op == "stop":
+            if self.state:
+                self.state = ""
+            elif self.ok:
+                self._settle(False, "")
+        return {"ok": True}
+
+    def step(self):
+        """Every five seconds."""
+        now = self._clock()
+        gap, self._stepped = now - self._stepped, now
+        if self.hub.night.running():
+            self.state = ""
+            if self.ok and gap > self.GAP_SEC:
+                self._settle(False, f"This PC dropped off in the night for {round(gap / 60) or 1} min with its screen off, so the screen stays on again.")
+                self.hub.awake.check()
+            return
+        if not self.state:
+            return
+        dark, past = self.hub.awake.dark, now - self.since
+        if gap > self.GAP_SEC:
+            self._settle(False, "This PC went to sleep when its screen went off.")
+        elif self.state == "waiting":
+            if dark:
+                self.state, self.since = "dark", now
+            elif past > ((self.minutes or 30) + 10) * 60:
+                self._settle(False, "The screen did not go off. Somebody used the PC, or another program keeps it on.")
+        elif self.state == "dark":
+            if not dark:
+                self.state, self.since = "waiting", now  # somebody touched it
+            elif now - self.hub.page_seen_at > 30:
+                self._settle(False, "The Solace window stopped when the screen went off.")
+            elif self.hub.config.get("hub_token") and now - self.hub.cloud_at > 120:
+                self._settle(False, "This PC lost the internet when its screen went off.")
+            elif self._band and not self.hub.armband.connected:
+                self._settle(False, "The armband was lost when the screen went off.")
+            elif past >= self.DARK_SEC:
+                self.state, self.since = "ringing", now
+        elif self.state == "ringing":
+            if not self._page_rings and past > 30:
+                self._settle(False, "The Solace window did not ring with the screen off.")
+            elif past > self.ANSWER_SEC:
+                self._settle(False, "Nobody said whether the alarm was heard.")
+
+    async def run(self):
+        while True:
+            self.step()
+            await asyncio.sleep(5)
 
 
 class _WindowsPower:
@@ -3581,7 +3691,8 @@ class SolaceBedroomHub:
         self.update_tried_at = 0.0
         self.night = NightKeeper(self)
         self.awake = StayAwake(self.night_needs_screen)
-        self.dark_nights = _read_json(SCREEN_FILE, {}).get("ok") is True  # only after the alarm was heard on this PC with its screen off
+        self.screen_try = ScreenTry(self)
+        self.cloud_at: float = 0.0
         self.wake_sound = WakeSound(self.audio_ctrl)
         self._cloud_sync_task: Optional[asyncio.Task] = None
         self.start_wanted: Optional[Dict[str, Any]] = None  # "Begin sleep" was pressed on the phone
@@ -3649,7 +3760,7 @@ class SolaceBedroomHub:
 
     def night_needs_screen(self) -> bool:
         asked = self.start_wanted and time.time() * 1000 - self.start_wanted["at"] < 120000
-        return bool((self.night.running() and not self.dark_nights) or self.wake_sound.playing or asked)
+        return bool((self.night.running() and not self.screen_try.ok) or self.wake_sound.playing or asked)
 
     async def heat_guard_loop(self):
         while True:
@@ -3936,7 +4047,7 @@ class SolaceBedroomHub:
             "light": self.light_out(),
             "night": self.night.out(),
             "pcAlarm": self.wake_sound.playing,
-            "screen": {"darkNights": self.dark_nights, "off": self.awake.dark},
+            "screen": self.screen_try.out(),
             "startWanted": self.start_wanted if self.start_wanted and time.time() * 1000 - self.start_wanted["at"] < 120000 else None,
             "pageOpen": time.time() - self.page_seen_at < 12 or self.night.page_is_there(),
             "armbandSendsBeats": self.armband.sends_beats,
@@ -4585,6 +4696,10 @@ class SolaceBedroomHub:
             self._save_runtime_state()
             return await loop.run_in_executor(None, self.audio_ctrl.set_windows_quiet_mode_sync, False)
 
+        if command_type == "screen_try":
+            minutes = await loop.run_in_executor(None, _windows_screen_minutes) if payload.get("op") == "start" else None
+            return self.screen_try.command(str(payload.get("op") or ""), minutes)
+
         if command_type == "turn_screen_off":
             # The page shows its own black screen at night, and StayAwake holds it on. Kept for pages that still ask.
             return {"ok": True, "screenOff": False, "oledOverlayOnly": True, "minimizedSolace": False}
@@ -4878,6 +4993,7 @@ class SolaceBedroomHub:
                         timeout=12,
                     ) as resp:
                         if resp.status == 200:
+                            self.cloud_at = time.time()
                             data = await resp.json()
                             self.latest_build = int(data.get("latestHubBuild") or 0)
                             beat = max(1.0, min(30.0, float(data.get("nextBeatSec") or 2.0)))
@@ -5185,6 +5301,7 @@ class SolaceBedroomHub:
             pass
         print(f"[Ready] Local Hub active at http://localhost:{port}")
         self._keep_going("Heat and night", self.heat_guard_loop)
+        self._keep_going("Screen", self.screen_try.run)
         self._keep_going("Schedule", self.scheduler.run_forever)
         self._keep_going("Armband", self.band.run_forever, lambda: self.armband is self.band)
         if self.radar:

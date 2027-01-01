@@ -7,7 +7,7 @@
  *
  * RELEASE and FILES are written by scripts/release.mjs. Do not edit them by hand.
  */
-const RELEASE = '2027010102';
+const RELEASE = '2027010103';
 const FILES = {
   '/': '',
   '/css/app.css': 'b5c9636f72f45e26dc80c29462470f1592bb26ded35042fc3bb60ccefe91abdd',
@@ -17,15 +17,15 @@ const FILES = {
   '/js/audio-engine.js': 'bce1190220ecd8171f57d7bc81fcb2ef08a69701fb35f6ef0595db474c3dd000',
   '/js/learning.js': '7781ce0c589cd347c2377334f9efb1f61c8b594fb55605922aa123a535dcea57',
   '/js/link.js': '0d532241e6fcf1bdff9f171219e4c4393db2a549300b5cd71f51d53a9807699c',
-  '/js/main.js': '2a8571625aea04d283d4ebadd8d1456c2772dd53d998a0872ccc3d96157ffa63',
+  '/js/main.js': '722171fa1e74c9d32a6a38161dc231ca6b495ead6d5f6d9c82c5bc8c90f56f74',
   '/js/night-engine.js': '37857b3f9879385abb45cfd08002e76a053fe6e5e9963040f90e9ddc857c256e',
   '/js/night-plan.js': 'fdd9d9900c170e47d3010ede81964916ed9fe8ed1e864ca96b7f5cae61bad135',
-  '/js/night-runner.js': '513f7f10cc418bb30f3ba64ddf18be521b78d8b9689985c1ccec877afd915749',
+  '/js/night-runner.js': 'c74e157b0dcac888d60e274dc6370d4af3c683d4f343e61bc8c5d3d62bc2bf4d',
   '/js/night-sound.js': 'b87e7049c08f87557672a8daec96cfef347bed0ec7a8dbedd035d0ed3399a01b',
   '/js/results.js': '0891456acf070176d0fa78c594f9caf0c23f9a6f0f37649cdf4f2eeff3222282',
   '/js/room.js': '1cac558bc611d728af13e94c6a45be333c43f10a1303293e9b8cd67377425896',
   '/js/science.js': '1c5a228c7c4d66112a90749c936d152f5f88554c863842f6ff6dfaf49d14edbc',
-  '/js/settings.js': '69dbb158968cca960c275b5a2e2eeee23b7bb022f7353a99b4268c83f9ba8265',
+  '/js/settings.js': '918dae9ba697a00ee23453b364f22341827b15100ccc2c23d97f62fea075762e',
   '/js/shopping.js': 'd3573b7ab7382f4c97d73dd7b2dc8b3c977a9ee9d257bbacad494f971a1cb0f6',
   '/js/sleep-detector.js': '4ae0676ef0278bb6776f5ab1135efd7db9723eebcfbda239a55c3ab3d6d2da12',
   '/js/start-check.js': '7b00a50c46dbb66b57820cb124a0b0ae2a7634a9846be65123faafc1cfabde84',
@@ -33,7 +33,7 @@ const FILES = {
   '/js/updates.js': '280b48afd2ec491bfd4d5b9a54645e58203d8286cd680bac5529c7aa74c25080',
   '/js/views/home.js': 'd65a448a0667be7dfaa0e75250d956e61e9c63b0a8979d3838e7db6a83d86fa1',
   '/js/views/nights.js': '7cff0f0b4037345f48e98562682172a9d11c10ff5ed16ad973b70e0965b053ec',
-  '/js/views/settings.js': 'b1c36e82b2c80afe41086dfbf2ccbc8d0dd55b118ad4c16d51c78dd99380405d',
+  '/js/views/settings.js': '68ab8b27a638e5b375861caab49fc35db32fc3fa712e020b4f389c25ba23cdb6',
   '/js/views/setup.js': 'd24006ce02e147a2f16651507ba9ce65e8046308520638730ab1a05b00768d47',
   '/js/views/tonight.js': 'cd1b0cf574cd41a43f518e49ae3e018c4c28a8c3543ef97f6309cf2e4743f901',
   '/js/zone.js': '9941c8e794b8474376a63490c5725c3d9a0c889c27724de637b04d98bb4ddfc3',
