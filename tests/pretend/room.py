@@ -327,7 +327,7 @@ async def night_loop():
 
 def show():
     return {"clock": {"base": clock.base, "real": clock.real, "speed": clock.speed}, "now": datetime.fromtimestamp(clock()).isoformat(timespec="seconds"),
-            "stage": who.stage(clock()), "heater": room.heater, "light": app.light_out(), "night": app.night.out(), "screen": {"off": app.awake.dark, "held": app.awake.screen, "pcRings": app.wake_sound.playing}, "rows": len(app.armband.epochs), "log": room.log[-60:]}
+            "stage": who.stage(clock()), "heater": room.heater, "light": app.light_out(), "night": app.night.out(), "screen": {"off": app.awake.dark, "held": app.awake.screen, "pcRings": app.wake_sound.playing, "pageAge": round(clock() - app.page_seen_at, 1)}, "rows": len(app.armband.epochs), "log": room.log[-60:]}
 
 
 async def answer(method, path, data):

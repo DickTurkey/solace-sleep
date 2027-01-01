@@ -7,7 +7,7 @@
  *
  * RELEASE and FILES are written by scripts/release.mjs. Do not edit them by hand.
  */
-const RELEASE = '2027010103';
+const RELEASE = '2027010104';
 const FILES = {
   '/': '',
   '/css/app.css': 'b5c9636f72f45e26dc80c29462470f1592bb26ded35042fc3bb60ccefe91abdd',

@@ -76,6 +76,7 @@ class Awake(unittest.TestCase):
                     by.add(now)
             return by
         power = hub._WindowsPower()
+        self.assertIsNotNone(power.dark, "Windows says whether the screen is on")
         self.assertTrue(power.hold_screen(False), "nothing held yet")
         self.assertTrue(power.hold_pc())
         self.assertIn("SYSTEM", held())

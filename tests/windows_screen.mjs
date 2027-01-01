@@ -46,25 +46,28 @@ try {
   console.log(`rings by plan: wakes at ${new Date(night.wakeAt).toString().slice(0, 33)}, screen ${(await pretend()).screen.off ? 'off' : 'on'}`);
   execFileSync('powercfg', ['/change', 'monitor-timeout-ac', '1']);
   await pretend({ to: '2026-12-30T06:04:30', speed: 1 });
+  const seen = new Map(); let oldest = 0; // the bedroom keeps only its last 60 notes
   let dark = 0, lit = 0, rang = '', closed = false, darkAtRing = null, hidden = false;
   for (;;) {
     await wait(2000);
     const x = await pretend(), at = x.now.slice(11);
+    for (const e of x.log) if (e.at > '06:04' && !/^lamp/.test(e.what)) seen.set(`${e.at} ${e.what}`, e);
+    if (!closed && dark > 5) oldest = Math.max(oldest, x.screen.pageAge);
     if (x.screen.off) dark++; else if (dark) lit++;
     if (!closed && how !== 'alone') hidden ||= await js('return document.hidden');
     if (how === 'alone' && !closed && dark > 20) { closed = true; try { execFileSync('taskkill', ['/F', '/T', '/IM', 'msedge.exe'], { stdio: 'ignore' }); } catch {} console.log(`window closed at ${at}`); }
     if (!rang && (x.night?.ringing || x.screen.pcRings)) { rang = at; darkAtRing = x.screen.off; console.log(`rings at ${at}, screen ${x.screen.off ? 'off' : 'on'}, by ${x.screen.pcRings ? 'the program' : 'the page'}`); await wait(8000); if (!closed) console.log('heard in the page:', JSON.stringify(await js('return window.__loud.slice(-12)'))); }
     if (at > '06:21:30') {
-      console.log(x.log.filter((e) => e.at > '06:04').map((e) => `${e.at} ${e.what}`).filter((e) => !/ lamp$/.test(e)).join('\n'));
+      const log = [...seen.values()]; console.log([...seen.keys()].join('\n'));
       if (how === 'held') check(!dark, 'the screen stayed on all the time');
       else { check(dark > 60, `the screen was off for ${dark * 2} seconds`); check(darkAtRing === true, 'it was off when the alarm rang'); }
       check(rang >= '06:18:00' && rang <= '06:18:20', `the alarm rang at ${rang || 'no time'}`);
-      check(x.log.some((e) => e.what.includes('sunrise_start') && e.at >= '06:04:58' && e.at <= '06:05:20'), 'the sunrise started on time');
-      check(x.log.some((e) => e.what.includes('light_set') && e.at >= '06:19:55' && e.at <= '06:20:20'), 'full light on time');
+      check(log.some((e) => e.what.includes('sunrise_start') && e.at >= '06:04:58' && e.at <= '06:05:20'), 'the sunrise started on time');
+      check(log.some((e) => e.what.includes('light_set') && e.at >= '06:19:55' && e.at <= '06:20:20'), 'full light on time');
       if (!closed) {
         const [gap, loud] = await js(`const r = window.__loud.filter((x) => x[0] >= '06:18:20' && x[0] < '06:19:20'); return [Math.round(window.__gap), r.filter((x) => x[1] > 0.0005 && x[2] === 'running').length / Math.max(1, r.length)]`);
-        console.log(`longest pause of the page ${gap} ms, page hidden while dark: ${hidden}`);
-        check(gap < 5000, 'the page kept going'); check(loud > 0.5, `sound in ${Math.round(loud * 100)}% of the looks in the first minute of the alarm`);
+        console.log(`longest pause of ordinary timers ${gap} ms, page hidden while dark: ${hidden}`);
+        check(oldest < 15, `the page kept asking the program, at most ${oldest} seconds apart`); check(loud > 0.5, `sound in ${Math.round(loud * 100)}% of the looks in the first minute of the alarm`);
       }
       break;
     }
