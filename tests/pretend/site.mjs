@@ -1,6 +1,7 @@
 /** The real website server on this computer, with a throwaway database, muted, and on the pretend bedroom's clock. */
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../../src/worker.js';
 import { BEFORE_SETUP, OLD_STARTS } from '../../src/before.js';
@@ -20,7 +21,7 @@ const PRETEND = `(() => {
   const real = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...rest) {
     if (to instanceof AudioDestinationNode) {
-      to.context._mute ||= (() => { const g = to.context.createGain(); g.gain.value = 0; real.call(g, to); return g; })();
+      to.context._mute ||= (() => { const g = to.context.createGain(); g.gain.value = 0; real.call(g, to); const a = to.context.createAnalyser(); real.call(a, g); window.__ears = a; return a; })();
       window.__played = (window.__played || 0) + 1;
       return real.call(this, to.context._mute, ...rest);
     }
@@ -39,7 +40,7 @@ const PRETEND = `(() => {
   setInterval(() => fetch('http://localhost:8765/pretend').then((r) => r.json()).then((x) => (c = x.clock)).catch(() => {}), 1000);
 })();`;
 // Which version of the website is served. A test can change it while the pages are open: /pretend-version?dir=...
-let dir = new URL('../../public', import.meta.url).pathname.replace(/%20/g, ' ');
+let dir = fileURLToPath(new URL('../../public', import.meta.url));
 const env = {
   DB: { prepare: (sql) => stmt(sql), batch: async (l) => { const o = []; for (const s of l) o.push(await s.run()); return o; } },
   PUSH_FETCH: async () => new Response(null, { status: 201 }),

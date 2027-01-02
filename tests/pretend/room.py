@@ -165,8 +165,17 @@ async def looks_for(app, command, payload):
         return {"ok": True, "roku": {"ip": app.roku.ip}}
 
 
+class Screen:
+    """A pretend Windows, where there is none: POST /pretend {"screenOff": true}."""
+    dark = False
+    hold_pc = lambda self: True
+    hold_screen = lambda self, on: True
+
+
 def make():
     app = hub.SolaceBedroomHub()
+    if not sys.platform.startswith("win"):
+        app.awake._api = Screen()
     app.config.update(cloud_url="http://localhost:8799")
     app.lifx.lights = {"a": {"label": "Bedside", "ip": "0.0.0.0"}}
     app.lifx.set_hsbk = lambda h, s, b, k, **kw: room.note("lamp", bri=round(b, 1), hue=round(h), sat=round(s))
@@ -290,6 +299,7 @@ async def cloud_loop():
         try:
             beat = lambda: call("/api/hub/heartbeat", {"status": app.get_status_dict(include_live_hr=False)})
             d = await loop.run_in_executor(None, beat)
+            app.cloud_at = clock()
             if d.get("settings"):
                 app._save_cached_settings(d["settings"])
             app.settings_updated_at = d.get("settingsUpdatedAt") or app.settings_updated_at
@@ -306,6 +316,8 @@ async def night_loop():
     while True:
         await asyncio.sleep(2)
         try:
+            app.awake.check()
+            app.screen_try.step()
             await app.night.stand_in()
             await app.run_due_timers()
             await app.heat.tick() if hasattr(app.heat, "tick") else None
@@ -315,7 +327,7 @@ async def night_loop():
 
 def show():
     return {"clock": {"base": clock.base, "real": clock.real, "speed": clock.speed}, "now": datetime.fromtimestamp(clock()).isoformat(timespec="seconds"),
-            "stage": who.stage(clock()), "heater": room.heater, "light": app.light_out(), "night": app.night.out(), "rows": len(app.armband.epochs), "log": room.log[-60:]}
+            "stage": who.stage(clock()), "heater": room.heater, "light": app.light_out(), "night": app.night.out(), "screen": {"off": app.awake.dark, "held": app.awake.screen, "pcRings": app.wake_sound.playing, "pageAge": round(clock() - app.page_seen_at, 1)}, "rows": len(app.armband.epochs), "log": room.log[-60:]}
 
 
 async def answer(method, path, data):
@@ -327,10 +339,13 @@ async def answer(method, path, data):
             if "heater" in data: room.heater = data["heater"]
             if "puck" in data: room.puck = data["puck"]
             if "updates" in data: hub.HUB_BUILD, room.updates, app.update_note = 1 + 2026122500, data["updates"], ""  # an older program, and how each update goes: "ok" or the error
+            if "screenOff" in data: app.awake._api.dark = bool(data["screenOff"])
+            if "dark" in data: app.screen_try.ok = bool(data["dark"])
             if data.get("clear"): room.log.clear()
             to = stamp(data["to"]) if data.get("to") else None
             if to: feed(to)
             clock.set(to, data.get("speed"))
+            if to: app.screen_try._stepped = to  # a jump of the clock is no PC that fell asleep
         return show()
     if path == "/status":
         app.page_seen_at = clock()
