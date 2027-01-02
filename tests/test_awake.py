@@ -76,6 +76,7 @@ class Awake(unittest.TestCase):
                     by.add(now)
             return by
         power = hub._WindowsPower()
+        self.assertIsNotNone(power.dark, "Windows says whether the screen is on")
         self.assertTrue(power.hold_screen(False), "nothing held yet")
         self.assertTrue(power.hold_pc())
         self.assertIn("SYSTEM", held())
@@ -123,6 +124,104 @@ class WholeProgram(Base):
         self.app.heat.on = True
         self.app.timers["light"] = self.clock.t + 3600
         self.through(self.clock.t + 1800, False, "heat and a timer")
+
+
+class DarkTry(Base):
+    """The screen may only go off at night after the alarm was heard that way on this very PC."""
+
+    def make(self):
+        super().make()
+        self.windows = Windows()
+        self.windows.dark = False
+        self.app.awake = hub.StayAwake(self.app.night_needs_screen, self.windows, self.clock)
+        self.app.config["hub_token"] = "solace_hub_test"
+        self.t = self.app.screen_try = hub.ScreenTry(self.app, self.clock)
+        self.alive = True
+
+    async def asyncSetUp(self):
+        hub.SCREEN_FILE.unlink(missing_ok=True)
+        await super().asyncSetUp()
+
+    def after(self, seconds):
+        for _ in range(int(seconds // 5)):
+            self.clock.t += 5
+            if self.alive:
+                self.app.page_seen_at = self.app.cloud_at = self.clock.t
+            self.t.step()
+
+    def until_it_rings(self):
+        self.assertTrue(self.t.command("start", 10)["ok"])
+        self.after(600)
+        self.assertEqual(self.t.state, "waiting")
+        self.windows.dark = True
+        self.after(290)
+        self.assertEqual(self.t.state, "dark")
+        self.after(20)
+        self.assertEqual(self.t.state, "ringing")
+        self.t.command("rings")
+
+    async def test_heard_makes_the_night_dark_and_survives_a_restart(self):
+        self.until_it_rings()
+        self.assertFalse(self.t.ok, "not before the answer")
+        self.t.command("heard")
+        self.make()
+        self.assertTrue(self.t.ok)
+        await self.page()
+        self.app.awake.check()
+        self.assertEqual((self.windows.pc, self.windows.screen), (True, False))
+
+    async def test_everything_else_leaves_the_night_as_it_is(self):
+        self.until_it_rings()
+        self.t.command("not_heard")
+        self.assertFalse(self.t.ok)
+        self.windows.dark = False
+        self.until_it_rings()
+        self.after(400)
+        self.assertEqual((self.t.ok, self.t.state), (False, ""), "no answer")
+        for what in ("window", "asleep"):
+            self.windows.dark = False
+            self.t.command("start", 10)
+            self.after(60)
+            self.windows.dark = True
+            self.after(60)
+            if what == "window":
+                self.alive = False
+                self.after(60)
+                self.alive = True
+            else:
+                self.clock.t += 600
+                self.t.step()
+            self.assertEqual((self.t.ok, self.t.state), (False, ""), what)
+            self.assertTrue(self.t.note)
+        await self.page()
+        self.app.awake.check()
+        self.assertTrue(self.windows.screen)
+
+    async def test_touching_the_pc_starts_the_wait_again(self):
+        self.t.command("start", 10)
+        self.windows.dark = True
+        self.after(200)
+        self.windows.dark = False
+        self.after(10)
+        self.windows.dark = True
+        self.after(200)
+        self.assertEqual(self.t.state, "dark")
+
+    async def test_never_and_a_running_night_are_refused(self):
+        self.assertFalse(self.t.command("start", 0)["ok"])
+        await self.page()
+        self.assertFalse(self.t.command("start", 10)["ok"])
+
+    async def test_taken_back_when_the_pc_drops_off_in_a_dark_night(self):
+        self.until_it_rings()
+        self.t.command("heard")
+        await self.page()
+        self.after(3600)
+        self.assertTrue(self.t.ok)
+        self.clock.t += 900
+        self.t.step()
+        self.assertFalse(self.t.ok)
+        self.assertTrue(self.windows.screen, "held again at once")
 
 
 if __name__ == "__main__":

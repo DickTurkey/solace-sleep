@@ -438,10 +438,16 @@ export class NightRunner {
       this.lock = null;
       return;
     }
+    if (this.link.here && this.link.status.screen?.darkNights) {
+      // This PC has shown that it rings with its screen off, and its own program keeps it awake.
+      this.lock?.release().catch(() => {});
+      this.lock = null;
+      return;
+    }
     try {
       if (!this.lock || this.lock.released) this.lock = await navigator.wakeLock?.request('screen');
     } catch {}
-    if (!this.soundsOnly) this.link.command('turn_screen_off', { delaySec: 1, auto: true }); // on the PC: tells Windows not to go to sleep
+    if (!this.soundsOnly) this.link.command('turn_screen_off', { delaySec: 1, auto: true }); // for a bedroom program from before 2027
   }
   seenAgain() {
     if (this.stayAwake) this._keepAwake(true);
